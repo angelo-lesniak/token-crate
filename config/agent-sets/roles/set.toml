@@ -1,8 +1,8 @@
 schema = 1
-description = "pi-subagents with four roles the session delegates to: scout, planner, worker, and an adversarial reviewer"
+description = "pi-subagents with four roles the session delegates to (scout, worker, reviewer, and an area orchestrator), and the work extension, which keeps a session on a project's work/ files"
 # extension/ loads pi-subagents' extension without the package's skills and
-# prompts, which teach the workflow scripts the configuration turns off, and
-# ships the roles as package agents.
+# prompts, which teach the workflow scripts the configuration turns off,
+# ships the roles as package agents, and loads the work extension (work/).
 pi_packages = ["extension"]
 # The package's built-in agents are removed: the roles replace scout,
 # worker, and reviewer, and the others need web tools or agent CLIs the
@@ -14,27 +14,66 @@ pi_packages = ["extension"]
 # - No schedules, missions, or resuming interrupted runs at session start:
 #   nothing runs on the model unless the session starts it.
 # - asyncByDefault false: a single child runs in the foreground, so the
-#   session sends no request while its child holds the slot.
+#   session sends no request while its child holds the slot. pi-subagents
+#   runs a `tasks` or `chain` call in the background unless it says
+#   `async: false`; the work extension sets that on every such call, also
+#   one that says `async: true`.
 # - intercomBridge off: a child reports in its answer and gets no
 #   supervisor tool or its instructions.
 # - At most two children at once: a preset with two or more slots runs
 #   both in parallel.
+# - timeoutMs 4 hours: a foreground run ends at this deadline, 30 minutes
+#   by default, and an orchestrator child waits on its leaves for longer.
+# - maxSubagentDepth 2, the default, stated: the session, an area
+#   orchestrator, and its leaves; a leaf cannot delegate.
+# The role files set `extensions:` empty, so a child loads none of the
+# session's extensions (pi-subagents warns about the empty list on each
+# start). child-tools.json names the sets whose packages every child
+# loads and the tools each role adds when such a set is selected; the
+# entrypoint turns it into subagents.defaultSubagentOnlyExtensions and
+# subagents.agentOverrides in the agent's settings.
 build = [
   "rm node_modules/pi-subagents/agents/*.md",
   "install -D -m 0644 pi-subagents.json /opt/tokencrate/home-seed/.pi/agent/extensions/subagent/config.json",
 ]
 # pi loads every selected extension without a model and names one that
 # fails, such as a second extension registering the subagent tool, but exits
-# 0 either way.
+# 0 either way. The work extension's handlers then run against a stand-in pi
+# with every call the extension makes and a work tree in a temporary
+# directory.
 check = [
   'out=$(pi --list-models 2>&1)',
   'if grep -F "Failed to load extension" <<<"$out"; then exit 1; fi',
   'test -f "$HOME/.pi/agent/extensions/subagent/config.json"',
-  'echo "pi loads pi-subagents $(jq -r .version /opt/tokencrate/sets/roles/node_modules/pi-subagents/package.json) with the roles $(cd /opt/tokencrate/sets/roles/extension/agents && echo *.md)"',
+  # Every `tasks` or `chain` call runs in the foreground, also one that says
+  # `async: true`; a single child and another tool are left alone.
+  '''node --input-type=module -e 'const on = {}; (await import("/opt/tokencrate/sets/roles/extension/work/index.js")).default({ on: (name, handler) => (on[name] = handler), sendMessage() {}, appendEntry() {} }); const call = (input, toolName = "subagent") => (on.tool_call({ toolName, toolCallId: "c", input }, {}), input.async); if (call({ tasks: [{ agent: "scout", task: "t" }] }) !== false || call({ chain: [{ agent: "scout", task: "t" }] }) !== false || call({ tasks: [{ agent: "scout", task: "t" }], async: true }) !== false || call({ chain: [{ agent: "scout", task: "t" }], async: true }) !== false || call({ agent: "scout", task: "t" }) !== undefined || call({ agent: "scout", task: "t", async: true }) !== true || call({ tasks: [] }, "bash") !== undefined) process.exit(1)'''',
+  # The status counts the tasks work.mjs accepts by status (one with a BOM
+  # counts; one without an area and a directory named like a task file do
+  # not), the ready ones (an unknown dep keeps a task waiting), and the open
+  # blockers; without work/ it is cleared.
+  '''node --input-type=module -e 'const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs"); const { tmpdir } = await import("node:os"); const on = {}; (await import("/opt/tokencrate/sets/roles/extension/work/index.js")).default({ on: (name, handler) => (on[name] = handler), sendMessage() {}, appendEntry() {} }); const cwd = mkdtempSync(`${tmpdir()}/work-check-`); const status = {}; const ctx = { cwd, ui: { setStatus: (key, text) => (status[key] = text) } }; const text = (id, state, deps = "[]") => `---\nid: ${id}\ntitle: Task ${id}\nstatus: ${state}\narea: core\ndeps: ${deps}\nverify:\n---\n`; const task = (id, state, deps) => writeFileSync(`${cwd}/work/tasks/${id}-task.md`, text(id, state, deps)); try { mkdirSync(`${cwd}/work/tasks`, { recursive: true }); task("T-001", "done"); task("T-002", "done"); task("T-003", "todo", "[T-001, T-002]"); task("T-004", "todo", "[T-003]"); task("T-005", "todo", "[T-099]"); task("T-006", "doing"); task("T-007", "review"); task("T-008", "dropped"); writeFileSync(`${cwd}/work/tasks/T-009-task.md`, "\uFEFF" + text("T-009", "done")); writeFileSync(`${cwd}/work/tasks/T-010-task.md`, text("T-010", "todo").replace("area: core\n", "")); mkdirSync(`${cwd}/work/tasks/T-011-task.md`); writeFileSync(`${cwd}/work/BLOCKERS.md`, "# Blockers\n\n## B-001: Licence?\n- Status: open\n\n## B-002: Port?\n- Status: answered\n"); on.session_start({ reason: "startup" }, ctx); const want = "work: 1 ready, 1 doing, 1 review, 3/8 done, 1 blocker"; if (status.work !== want) throw new Error(`status ${status.work}, want ${want}`); on.turn_end({}, { ...ctx, cwd: `${cwd}/work/tasks` }); if (status.work !== undefined) throw new Error("a status without work/"); } finally { rmSync(cwd, { recursive: true }) }'''',
+  # A compaction during a run steers STATE.md, capped, and the ready tasks,
+  # titles capped, back at once. One after the run's final answer or while
+  # idle sends nothing, which would start a run, until the next run starts;
+  # without STATE.md nothing is sent.
+  '''node --input-type=module -e 'const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs"); const { tmpdir } = await import("node:os"); const on = {}; const sent = []; const entries = []; (await import("/opt/tokencrate/sets/roles/extension/work/index.js")).default({ on: (name, handler) => (on[name] = handler), sendMessage: (message, options) => sent.push({ message, options }), appendEntry: (type, data) => entries.push({ type, data }) }); const cwd = mkdtempSync(`${tmpdir()}/work-check-`); const ctx = { cwd, ui: { setStatus() {} } }; const task = (id, state, deps = "[]", title = `Task ${id}`) => writeFileSync(`${cwd}/work/tasks/${id}-task.md`, `---\nid: ${id}\ntitle: ${title}\nstatus: ${state}\narea: core\ndeps: ${deps}\nverify:\n---\n`); const compact = (reason) => on.session_compact({ reason, willRetry: false, fromExtension: false }, ctx); try { mkdirSync(`${cwd}/work/tasks`, { recursive: true }); task("T-001", "done"); task("T-002", "todo", "[T-001]"); task("T-003", "todo", "[]", "y".repeat(300)); writeFileSync(`${cwd}/work/STATE.md`, `# State\n${"x".repeat(10000)}\n`); on.agent_start({}, ctx); compact("threshold"); const steer = sent[0]; const content = steer?.message.content ?? ""; if (sent.length !== 1 || steer.options?.deliverAs !== "steer" || steer.message.customType !== "work" || !content.includes("T-002 Task T-002") || !content.includes(`T-003 ${"y".repeat(97)}...`) || content.includes("y".repeat(98)) || !content.includes("git log") || content.length > 6500 || entries.length !== 1 || entries[0].type !== "work") throw new Error(JSON.stringify(sent).slice(0, 300)); on.agent_end({ messages: [] }, ctx); compact("threshold"); on.agent_settled({ aborted: false }, ctx); compact("manual"); if (sent.length !== 1) throw new Error("a steer outside a run"); on.agent_start({}, ctx); on.agent_start({}, ctx); if (sent.length !== 2 || sent[1].options?.deliverAs !== "steer" || entries.length !== 2) throw new Error("not one steer when the next run starts"); rmSync(`${cwd}/work/STATE.md`); compact("threshold"); on.agent_end({ messages: [] }, ctx); compact("manual"); on.agent_start({}, ctx); compact("threshold"); on.session_compact({ reason: "threshold" }, { ...ctx, cwd: `${cwd}/work/tasks` }); if (sent.length !== 2) throw new Error("a steer without STATE.md"); } finally { rmSync(cwd, { recursive: true }) }'''',
+  # The autopilot nudge: once after a task is done, counted only when pi
+  # continues with it, not without progress, after an abort, beside another
+  # continuation, or without autopilot.
+  '''node --input-type=module -e 'const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs"); const { tmpdir } = await import("node:os"); const on = {}; const entries = []; (await import("/opt/tokencrate/sets/roles/extension/work/index.js")).default({ on: (name, handler) => (on[name] = handler), sendMessage() {}, appendEntry: (type, data) => entries.push({ type, data }) }); const cwd = mkdtempSync(`${tmpdir()}/work-check-`); const ctx = { cwd, ui: { setStatus() {} } }; const task = (id, state, deps = "[]") => writeFileSync(`${cwd}/work/tasks/${id}-task.md`, `---\nid: ${id}\ntitle: Task ${id}\nstatus: ${state}\narea: core\ndeps: ${deps}\nverify:\n---\n`); const project = (autopilot) => writeFileSync(`${cwd}/work/PROJECT.md`, `---\nautopilot: ${autopilot}\n---\n\n# Demo\n`); const offer = (event = {}) => on.agent_before_settle({ outcome: "completed", entries: [], continue: false, ...event }, ctx); const settle = (event) => { const result = offer(event); if (result?.continue) on.agent_start({}, ctx); else on.agent_settled({ aborted: false }, ctx); return result; }; try { mkdirSync(`${cwd}/work/tasks`, { recursive: true }); project(true); task("T-001", "todo"); task("T-002", "todo"); task("T-003", "todo", "[T-002]"); on.session_start({ reason: "startup" }, ctx); on.input({ text: "go", source: "interactive" }, ctx); if (settle() !== undefined) throw new Error("a nudge without progress"); task("T-001", "done"); if (settle({ outcome: "aborted" }) !== undefined || settle({ continue: true }) !== undefined) throw new Error("a nudge after an abort or beside another continuation"); if (offer()?.continue !== true) throw new Error("no nudge"); on.agent_settled({ aborted: false }, ctx); if (entries.length !== 0) throw new Error("a nudge counted that pi did not continue with"); const result = settle(); const message = result?.entries?.[0]; if (result?.continue !== true || result.entries.length !== 1 || message.type !== "custom_message" || message.customType !== "work" || !message.content.includes("T-002") || message.content.includes("T-003")) throw new Error(JSON.stringify(result)); if (settle() !== undefined) throw new Error("a second nudge without progress"); project(false); task("T-002", "done"); if (settle() !== undefined) throw new Error("a nudge without autopilot"); if (entries.length !== 1 || entries[0].type !== "work" || entries[0].data.nudge !== 1) throw new Error(JSON.stringify(entries)); } finally { rmSync(cwd, { recursive: true }) }'''',
+  # At most five nudges per typed prompt, the entries before the nudge kept;
+  # a prompt an extension sends starts no new count.
+  '''node --input-type=module -e 'const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs"); const { tmpdir } = await import("node:os"); const on = {}; (await import("/opt/tokencrate/sets/roles/extension/work/index.js")).default({ on: (name, handler) => (on[name] = handler), sendMessage() {}, appendEntry() {} }); const cwd = mkdtempSync(`${tmpdir()}/work-check-`); const ctx = { cwd, ui: { setStatus() {} } }; const task = (id, state) => writeFileSync(`${cwd}/work/tasks/${id}-task.md`, `---\nid: ${id}\ntitle: Task ${id}\nstatus: ${state}\narea: core\ndeps: []\nverify:\n---\n`); const settle = (event = {}) => { const result = on.agent_before_settle({ outcome: "completed", entries: [], continue: false, ...event }, ctx); if (result?.continue) on.agent_start({}, ctx); else on.agent_settled({ aborted: false }, ctx); return result; }; try { mkdirSync(`${cwd}/work/tasks`, { recursive: true }); writeFileSync(`${cwd}/work/PROJECT.md`, "---\nautopilot: true\n---\n"); for (let n = 1; n <= 9; n++) task(`T-10${n}`, "todo"); on.session_start({ reason: "startup" }, ctx); on.input({ text: "go", source: "interactive" }, ctx); const fired = []; for (let n = 1; n <= 6; n++) { task(`T-10${n}`, "done"); fired.push(settle()?.continue === true); } if (fired.join() !== "true,true,true,true,true,false") throw new Error(fired.join()); on.input({ text: "more", source: "extension" }, ctx); task("T-107", "done"); if (settle() !== undefined) throw new Error("an extension prompt reset the count"); on.input({ text: "more", source: "interactive" }, ctx); task("T-108", "done"); const kept = settle({ entries: [{ type: "custom", customType: "other", data: {} }] }); if (kept?.continue !== true || kept.entries.length !== 2 || kept.entries[0].customType !== "other") throw new Error(JSON.stringify(kept)); } finally { rmSync(cwd, { recursive: true }) }'''',
+  # Every tool the settings add to a role registers when pi loads exactly
+  # the children's extensions; a listed tool that never registers would
+  # fail every child of that role.
+  'settings=$HOME/.pi/agent/settings.json; ext=$(mktemp --suffix .js); printf "%s\n" "export default (pi) => process.on(\"exit\", () => console.error(\"TOOLS \" + pi.getAllTools().map((t) => t.name).join(\",\")));" > "$ext"; args=$(jq -r ".subagents.defaultSubagentOnlyExtensions // [] | map(\"-e \" + .) | join(\" \")" "$settings"); tools=$(pi --no-extensions $args -e "$ext" --list-models 2>&1 | sed -n "s/^TOOLS //p"); rm -f "$ext"; jq -r ".subagents.agentOverrides // {} | .[].tools[]" "$settings" | sort -u | while read -r tool; do case ",$tools," in *",$tool,"*) ;; *) echo "a role lists $tool, which no child extension registers"; exit 1;; esac; done',
+  'echo "pi loads pi-subagents $(jq -r .version /opt/tokencrate/sets/roles/node_modules/pi-subagents/package.json) with the roles $(cd /opt/tokencrate/sets/roles/extension/agents && echo *.md) and the work extension, which holds workflows in the foreground, shows the work/ status, steers STATE.md back after a compaction, and nudges at most five times a prompt"',
 ]
-note = """Delegate with the subagent tool to four roles: scout (read-only recon), planner (read-only plan), worker (edits and runs checks), reviewer (adversarial review, runs tests).
-For a change across files: scout, then planner, then one worker, then reviewer; send blocker and major findings back to a worker and review again. Make small edits yourself.
-A child sees neither this conversation nor these notes: give it a self-contained task with the paths, the goal, and the plan or findings it needs. Read-only roles may run in parallel with tasks; never two workers at once."""
+note = """Delegate with the subagent tool to four roles: scout (answers one question, writes findings), worker (makes one task's change; the only role that edits code), reviewer (checks a change against its acceptance criteria and writes a pass or fail verdict), orchestrator (runs one area of a project that keeps its state in work/).
+A child sees neither this conversation nor these notes: its task text is a brief of at most 20 lines that points to files (the task, the decisions, where to write the report) instead of pasting them. Make small edits yourself; for a change across files dispatch a worker, then a reviewer, and send a fail back to a worker.
+One subagent call per turn; several children go in one call's tasks list, never two workers on the same files. A project that outgrows one context keeps its state in work/ as the orchestrating skill describes."""
 
 [npm]
 omit_peer = true

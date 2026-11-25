@@ -225,16 +225,52 @@ class EntrypointTests(unittest.TestCase):
                 )
                 self.assertEqual(settings.get("subagents"), expected)
 
-    def test_the_guard_set_reaches_every_subagent_when_the_image_ships_it(self) -> None:
-        # A roles child loads no extension of the session; the guard set's
-        # packages are given to every child as its own.
+    def test_children_get_the_listed_sets_extensions_and_their_roles_tools(self) -> None:
+        # A roles child loads no extension of the session; child-tools.json
+        # names the packages every child loads and the tools each role adds
+        # for the sets the image ships.
+        roles = self.image / "sets" / "roles"
+        source = SOURCE_ROOT / "config" / "agent-sets" / "roles"
+        shutil.copytree(source / "extension" / "agents", roles / "extension" / "agents")
+        shutil.copy(source / "child-tools.json", roles / "child-tools.json")
         guard = ["/opt/tokencrate/sets/guard/node_modules/pi-warden", "/opt/tokencrate/sets/guard/loop"]
-        packages = ["/opt/tokencrate/sets/roles/extension", *guard, "/opt/tokencrate/sets/judge/judge"]
+        lens = "/opt/tokencrate/sets/coding/node_modules/pi-lens"
+        search = "/opt/tokencrate/sets/search/node_modules/pi-web-access"
+        packages = [
+            "/opt/tokencrate/sets/roles/extension",
+            *guard,
+            lens,
+            "/opt/tokencrate/sets/coding/node_modules/@narumitw/pi-plan-mode",
+            search,
+            "/opt/tokencrate/sets/judge/judge",
+        ]
         (self.image / "pi-packages.txt").write_text("".join(f"{package}\n" for package in packages))
         result = self.run_entrypoint("pi", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.settings()["subagents"], {"defaultSubagentOnlyExtensions": guard})
-        (self.image / "pi-packages.txt").write_text("/opt/tokencrate/sets/roles/extension\n")
+        subagents = self.settings()["subagents"]
+        self.assertEqual(subagents["defaultSubagentOnlyExtensions"], [*guard, lens, search])
+        overrides = {role: entry["tools"] for role, entry in subagents["agentOverrides"].items()}
+        self.assertEqual(
+            overrides,
+            {
+                "scout": [
+                    "read",
+                    "grep",
+                    "find",
+                    "ls",
+                    "write",
+                    "lsp_navigation",
+                    "ast_grep_search",
+                    "web_search",
+                    "fetch_content",
+                    "get_search_content",
+                ],
+                "worker": ["read", "bash", "edit", "write", "lens_diagnostics"],
+                "reviewer": ["read", "grep", "find", "ls", "bash", "write", "lens_diagnostics"],
+            },
+        )
+        # Without the roles set there are no children to configure.
+        shutil.rmtree(roles)
         self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
         self.assertNotIn("subagents", self.settings())
 

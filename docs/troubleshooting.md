@@ -32,6 +32,25 @@ bash bin/tokencrate up
 
 The warning is gone and `bash bin/tokencrate logs` names the GPU.
 
+## `up` fails with `crun: mount_setattr ...: Operation not permitted`
+
+`up` stops with `podman compose up failed (status 125)` after a line
+such as `crun: mount_setattr /usr/bin/nvidia-cuda-mps-control:
+Operation not permitted: OCI permission denied`, and `doctor` fails
+with `Podman 6.2.0 cannot start a rootless container with an NVIDIA CDI
+device`. Podman 6.2.0 applies each CDI mount in a way a rootless
+container may not, so no GPU service starts; the CPU path is not
+affected. Install Podman 6.1 with your distribution's package manager,
+then check and start again:
+
+```bash
+podman --version
+bash bin/tokencrate doctor
+bash bin/tokencrate up
+```
+
+`doctor` reports no failure and `up` starts the model server.
+
 ## The agent starts but every request fails
 
 The model is still loading, the model server exited after the agent
@@ -64,9 +83,12 @@ conversation it keeps fill about 17K after a compaction, and pi
 compacts again at 24K, so each larger file read starts another
 compaction and a task advances slowly. pi cannot compact between the
 tool calls of one turn: when they return more than the slot holds, the
-turn ends with `exceeds the available context size`. Use a preset with
-a 128K slot for agent work that reads files; the 32K presets suit short
-tasks.
+turn ends with `exceeds the available context size`. An orchestrator
+that runs a project in `work/` is back at about 24K after each
+compaction, so its replies end with `length` and every turn compacts
+until a request exceeds the slot; on a 64K slot the same project ran
+without a compaction. Use a preset with a 128K slot for agent work that
+reads files; the 32K presets suit short tasks.
 
 ## A reply ends with `length` and no answer
 
@@ -88,7 +110,10 @@ Look at the set's status in pi's footer or pi-web's bottom bar:
   run with `LLM_JUDGE_SERVER=true`), a server that does not serve
   `kev-4b`, and three failed requests in a row (refused, dropped, timed
   out, or an HTTP error). A judge that is restarting fails for a moment;
-  one still loading is asked at the next check. The transcript holds the
+  one still loading is asked at the next check. A session or UI with a
+  route out keeps the judge address it got at its start, and a recreated
+  judge gets a new one: after the judge is recreated, restart such a
+  session to get the judge back. The transcript holds the
   first failure as a `custom` entry with `"customType":"judge"`, such as
   `TypeError: EAI_AGAIN`.
 - No status: the set is not in the session's selection, or the session

@@ -1,0 +1,25 @@
+{
+  "extensions": {
+    "guard": ["*"],
+    "metrics": ["*"],
+    "coding": ["node_modules/pi-lens"],
+    "search": ["*"],
+    "browser": ["*"],
+    "debug": ["*"]
+  },
+  "tools": {
+    "scout": {
+      "coding": ["lsp_navigation", "ast_grep_search"],
+      "search": ["web_search", "fetch_content", "get_search_content"]
+    },
+    "worker": {
+      "coding": ["lens_diagnostics"],
+      "debug": ["debug"],
+      "browser": ["chrome_devtools_list_pages", "chrome_devtools_select_page", "chrome_devtools_navigate", "chrome_devtools_screenshot", "chrome_devtools_evaluate"]
+    },
+    "reviewer": {
+      "coding": ["lens_diagnostics"],
+      "browser": ["chrome_devtools_list_pages", "chrome_devtools_select_page", "chrome_devtools_navigate", "chrome_devtools_screenshot", "chrome_devtools_evaluate"]
+    }
+  }
+}

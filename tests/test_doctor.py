@@ -200,6 +200,19 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(engine=podman_facts(rootless="", runtime="")))
         self.assertIn("[fail] rootless Podman with keep-id requires crun (detected: unknown)", lines)
 
+    def test_podman_6_2_0_fails_on_the_gpu_path_only(self) -> None:
+        broken = podman_facts(version_line="podman version 6.2.0")
+        self.assertEqual(
+            failures(evaluate(healthy_facts(engine=broken))),
+            [
+                "[fail] Podman 6.2.0 cannot start a rootless container with an NVIDIA CDI device "
+                "(crun: mount_setattr: Operation not permitted); use Podman 6.1"
+            ],
+        )
+        self.assertEqual(failures(evaluate(healthy_facts(engine=broken, gpu=None), gpu_wanted=False)), [])
+        fixed = podman_facts(version_line="podman version 6.2.1")
+        self.assertEqual(failures(evaluate(healthy_facts(engine=fixed))), [])
+
     def test_docker_skips_the_podman_only_checks(self) -> None:
         lines = evaluate(healthy_facts(engine=docker_facts()))
         self.assertEqual(failures(lines), [])

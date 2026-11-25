@@ -107,7 +107,7 @@ case "$agent" in
     # session model go to the cloud.
     node -e '
       const fs = require("fs");
-      const [seed, preset, packagesFile, modelsFile, target, cloud] = process.argv.slice(1);
+      const [seed, preset, packagesFile, modelsFile, target, cloud, rolesDir] = process.argv.slice(1);
       const settings = JSON.parse(fs.readFileSync(seed, "utf8"));
       settings.defaultProvider = "tokencrate";
       settings.defaultModel = preset;
@@ -131,16 +131,40 @@ case "$agent" in
       settings.packages = fs.existsSync(packagesFile)
         ? fs.readFileSync(packagesFile, "utf8").split("\n").filter(Boolean)
         : [];
-      // A roles child loads no extension of the session, so the guard set
-      // (when the image ships it) is given to every child as its own; a
-      // child that lists only some tools still gets its holds and loop stop.
-      const guard = settings.packages.filter((path) => path.startsWith("/opt/tokencrate/sets/guard/"));
-      if (guard.length > 0) {
-        settings.subagents = { ...settings.subagents, defaultSubagentOnlyExtensions: guard };
+      // A roles child loads no extension of the session. child-tools.json
+      // names the selected sets whose packages every child loads as its own
+      // (the guard holds and loop stop, the timings, the tool sets), and the
+      // tools each role adds when such a set is selected: a role lists
+      // every tool it may call, and a listed tool that never registers
+      // fails the child, so only tools of sets the image ships are added.
+      const set = (path) => path.split("/")[4];
+      const childFile = rolesDir + "/child-tools.json";
+      if (fs.existsSync(childFile)) {
+        const child = JSON.parse(fs.readFileSync(childFile, "utf8"));
+        const shipped = new Set(settings.packages.map(set));
+        const extensions = settings.packages.filter((path) => {
+          const wanted = child.extensions[set(path)] ?? [];
+          return wanted.includes("*") || wanted.some((rel) => path.endsWith("/" + set(path) + "/" + rel));
+        });
+        const agentOverrides = {};
+        for (const [role, bySet] of Object.entries(child.tools)) {
+          const added = Object.entries(bySet).filter(([name]) => shipped.has(name)).flatMap(([, tools]) => tools);
+          const agentFile = rolesDir + "/extension/agents/" + role + ".md";
+          if (added.length === 0 || !fs.existsSync(agentFile)) continue;
+          const line = fs.readFileSync(agentFile, "utf8").match(/^tools:(.*)$/m);
+          const base = line ? line[1].split(",").map((tool) => tool.trim()).filter(Boolean) : [];
+          agentOverrides[role] = { tools: [...new Set([...base, ...added])] };
+        }
+        if (extensions.length > 0) {
+          settings.subagents = { ...settings.subagents, defaultSubagentOnlyExtensions: extensions };
+        }
+        if (Object.keys(agentOverrides).length > 0) {
+          settings.subagents = { ...settings.subagents, agentOverrides };
+        }
       }
       fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n");
     ' "$STATIC_CONFIG/settings.json" "$preset" "$IMAGE_PACKAGES" "$config_dir/models.json" "$config_dir/settings.json" \
-      "${TOKENCRATE_CLOUD:-}"
+      "${TOKENCRATE_CLOUD:-}" "$PREFIX/opt/tokencrate/sets/roles"
     ;;
   omp)
     config_dir="$home/.omp/agent"

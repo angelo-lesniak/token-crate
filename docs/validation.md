@@ -11,13 +11,13 @@ on the date.
 | --- | --- | --- | --- |
 | [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-11-22 in strict mode | does not apply |
 | [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_GPU=true` | 2026-11-22 | 2026-11-09, Engine 29.9.2 with Docker Compose 5.6.1 |
-| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-13 and 2026-11-14, scripted part, for every preset the pinned build loads except the Qwen3.8-27B ones with several slots, and 2026-11-22 `smoke` and `bench` for those (driver 615.78.08, Podman 6.1.4); 2026-11-09 for its hands-on checks | does not apply | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-11-19 for `coding`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `roles,guard,memory,hindsight,metrics`, and oh-my-pi, for `coding,guard,judge` with the judge service, with and without `--egress`, and for `coding` with pi-web running, with and without `--egress`; 2026-11-22 for `coding`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `roles,guard,memory,hindsight,metrics`, and `coding,guard,judge` with the judge service, with and without `--egress`; 2026-11-14 for `coding,metrics` and `coding,web` | 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `roles,memory,hindsight,metrics`, `coding,pi-web`, and oh-my-pi, without the judge and memory services; 2026-11-22 for `coding,guard,judge,roles,todo`, and, with the memory server, for `roles,guard,memory,hindsight,metrics`, `hindsight,search` with and without `--egress`, and oh-my-pi with and without `--egress` | 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, and oh-my-pi |
-| [Agent home check](#agent-home-check) | 2026-11-09 | 2026-11-22 | 2026-11-09 |
-| [Cross-project containment check](#cross-project-containment-check) | 2026-11-09, with a browser UI running and with an `--egress` UI | 2026-11-22, with an `--egress` and a `--cloud` UI and with online `--memory` sessions | 2026-09-20, with a `--cloud` UI, Engine 29.8.1 |
-| [Independent-client check](#independent-client-check) | 2026-11-09 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
+| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-13 and 2026-11-14, scripted part, for every preset the pinned build loads except the Qwen3.8-27B ones with several slots, and 2026-11-22 `smoke` and `bench` for those (driver 615.78.08, Podman 6.1.4); 2026-11-23 scripted part for the default and `qwen3.8-27b-q4-mtp-2x128k`; 2026-11-09 for its hands-on checks | does not apply | does not apply |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-11-25 for `roles` and `coding,guard,judge,roles,todo` without the judge and memory servers, for `coding,guard,judge` beside the judge server, and for `coding,guard,roles` with `--egress`; 2026-11-23 beside the judge and memory servers for `coding`, `coding,metrics`, `coding,web`, `coding,pi-web`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `coding,guard,judge,roles,todo`, `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi, and with `--egress` for `coding`, `coding,guard,judge`, `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi; 2026-11-23 for `coding` with pi-web running, with and without `--egress` | 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `roles,memory,hindsight,metrics`, `coding,pi-web`, and oh-my-pi, without the judge and memory services; 2026-11-22 for `coding,guard,judge,roles,todo`, and, with the memory server, for `roles,guard,memory,hindsight,metrics`, `hindsight,search` with and without `--egress`, and oh-my-pi with and without `--egress` | 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, and oh-my-pi |
+| [Agent home check](#agent-home-check) | 2026-11-23 | 2026-11-22 | 2026-11-09 |
+| [Cross-project containment check](#cross-project-containment-check) | 2026-11-23, with pi-web running, with and without `--egress`, and with online `--memory` sessions | 2026-11-22, with an `--egress` and a `--cloud` UI and with online `--memory` sessions | 2026-09-20, with a `--cloud` UI, Engine 29.8.1 |
+| [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
 | [Cloud check](#cloud-check) | 2026-11-09, a free OpenRouter model through `agent pi --cloud` | 2026-11-22, placeholder key | 2026-09-20, `ui --cloud` with a placeholder key only, Engine 29.8.1 |
-| [Dashboard and stats check](#dashboard-and-stats-check) | 2026-11-09, with the GPU exporter, except Grafana's access checks (step 2) | 2026-11-22, on the CPU fixture preset, without an agent turn | not run |
+| [Dashboard and stats check](#dashboard-and-stats-check) | 2026-11-23 scripted, with the GPU exporter; 2026-11-09 for the rendered dashboard and the live panel during an agent turn | 2026-11-22, on the CPU fixture preset, without an agent turn | not run |
 
 Each run used the pins of its date.
 
@@ -59,15 +59,13 @@ No run covers:
 - a reverse proxy in front of the loopback ports;
 - the loop guard's thresholds in real sessions, the `mcp` set with a
   server, and `roles` on a live cloud provider;
-- pi-web started with `--egress` on the GPU host, and pi-web on Docker
-  Engine and with `--cloud`;
-- how well Kev-4B's verdicts fit agent work;
-- a `--memory` session with `hindsight` and a route out on the GPU host
-  and on Docker Engine;
+- pi-web on Docker Engine and with `--cloud`;
+- Kev-4B's verdicts in real agent sessions;
+- a `--memory` session with `hindsight` and a route out on Docker
+  Engine;
 - the memory server over real sessions: what it extracts, and its
   requests competing with the session for a one-slot preset;
-- on the Qwen3.8-27B presets with several slots: agent sessions, and a
-  long prompt's return from the cache in system memory after more or
+- on the Qwen3.8-27B presets with several slots: a long prompt's return from the cache in system memory after more or
   longer requests than two of 50K;
 - pi's `edit` tool on agent work with the Qwen presets;
 - answer quality, refusals included: what three bits cost the 27B on

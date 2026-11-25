@@ -51,6 +51,7 @@ DOCKER_MIN_MAJOR = 28
 # cannot reach an internal peer. `smoke --agent <pi|omp> --egress` is what
 # proves that on a given host.
 PODMAN_MIN_MAJOR = 6
+PODMAN_CDI_BROKEN = "6.2.0"
 # The memory server's embedded PostgreSQL refuses to initialise as a user
 # its image's passwd lacks, and the image names one (UID 1000). Podman adds
 # the caller to the container's passwd; Docker does not.
@@ -359,6 +360,18 @@ def _engine_findings(engine: EngineFacts, gpu_wanted: bool) -> list[Finding]:
             f"rootless Podman with keep-id requires crun (detected: {engine.runtime or 'unknown'})",
         )
     )
+    # Podman 6.2.0's crun applies every CDI bind mount as an idmapped mount,
+    # which a rootless keep-id container may not create, so the model server
+    # fails to start with `crun: mount_setattr ...: Operation not permitted`
+    # (podman-container-tools/podman#30233). The CPU path has no CDI device.
+    if gpu_wanted and engine.version_line.removeprefix("podman version ") == PODMAN_CDI_BROKEN:
+        findings.append(
+            Finding(
+                "fail",
+                f"Podman {PODMAN_CDI_BROKEN} cannot start a rootless container with an NVIDIA CDI device "
+                "(crun: mount_setattr: Operation not permitted); use Podman 6.1",
+            )
+        )
     if engine.keeps_cdi:
         findings.append(Finding("ok", "the Podman compose provider keeps CDI device requests"))
     elif gpu_wanted:

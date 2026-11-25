@@ -234,6 +234,17 @@ against its reason.
 - **`roles` is the only subagent provider.** pi fails to load a second
   extension that registers the `subagent` tool, so `coding` ships none.
   Reconsider if the manifest gains a key that declares conflicting sets.
+- **Roles are contracts, and a long project's state is plain files.**
+  Persona prompts measure no gain, while a brief that points to files
+  and a return block of a few lines keep the orchestrator's context
+  small; a separate planner on the same model as its worker gains
+  nothing, so the orchestrator writes the tasks. `work/` is Markdown that
+  the human reads in a diff and both pi and Claude Code read without a
+  tool: with 2 to 4 slots the orchestrator assigns every task, so no
+  atomic claim is needed ([Long projects](docs/agents.md#long-projects)).
+  Reconsider if many agents must claim their own tasks at once, which
+  favors beads or Backlog.md, or if a planner on a stronger model is the
+  common setup.
 - **The loop guard is our own.** pi-warden's notice of a repeated
   failing call reaches only the user, and the pi loop-guard extensions
   have one author and a few stars each. Reconsider if pi-warden or pi

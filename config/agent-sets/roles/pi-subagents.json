@@ -31,5 +31,7 @@
   "intercomBridge": {
     "mode": "off"
   },
-  "asyncByDefault": false
+  "asyncByDefault": false,
+  "timeoutMs": 14400000,
+  "maxSubagentDepth": 2
 }

@@ -99,8 +99,8 @@ the refusal names the line and the variable, and the `case` list in
 
 A session starts on the local preset; pick a cloud model with `/model`,
 or start on one with `-- --model <provider>/<model>`. The `roles` set's
-planner and reviewer run on the session's model, its scout and worker
-on the local preset. A provider is offered as soon as its key variable
+orchestrator and reviewer run on the session's model, its scout and
+worker on the local preset. A provider is offered as soon as its key variable
 is set, with the regional and plan variants that read the same
 variable; `HF_TOKEN` in the file enables pi's Hugging Face provider.
 The wrapper does not set up a provider that needs a login or a second
@@ -166,6 +166,47 @@ lasts until the container stops and `hindsight` is inert.
 An instruction planted in a memory reaches later sessions, and with
 `global` other projects. [Networks](privacy.md#networks) says which
 sessions can read and change a bank.
+
+## Long projects
+
+A project larger than one context keeps its state in files under
+`work/` in the project: the goal, one file per task with its
+acceptance criteria, the decisions, and the questions for you. The
+`orchestrating` skill of
+[SkillCrate](https://github.com/angelo-lesniak/skill-crate) defines the
+files and the loop; copy its directory to
+`LLM_LOCAL_SKILLS_DIR/orchestrating`. The session then delegates each
+task to a `roles` worker, has a reviewer check it, and commits it after
+a pass.
+
+```bash
+bash bin/tokencrate agent pi --sets coding,roles,guard --dir ~/src/my-project
+```
+
+With a `work/` directory, the `roles` set's work extension:
+
+- shows a status such as `work: 2 ready, 1 doing, 5/12 done, 1 blocker`
+  in pi's footer and pi-web's bottom bar;
+- puts `work/STATE.md` and the ready tasks back into the conversation
+  after every compaction;
+- when `work/PROJECT.md` sets `autopilot: true`, continues a run that
+  ends while tasks are ready or in review, at most five times for each
+  prompt you send and only after a stretch that finished a task.
+
+Questions the agent cannot decide go to `work/BLOCKERS.md`, each with
+its recommended answer, while the work they do not block continues;
+answer under the entry and send a prompt. The `orchestrator` role runs
+one area of the project as a child that starts its own scouts,
+workers, and reviewers, one level deep. A child that waits for its
+children holds no slot, so on a two-slot preset one area orchestrator at
+a time keeps both slots busy with its children; two at once queue four
+requests on two slots. An orchestrator needs a slot of 64K or more
+([32K slots](troubleshooting.md#pi-compacts-after-almost-every-tool-call-on-a-32k-preset)).
+
+`memory: true` in `work/PROJECT.md`, in a session with the `hindsight`
+set and `--memory project`, makes the orchestrator keep your preferences
+and feedback in the memory server and ask it before decisions of taste;
+project state stays in the files.
 
 ## MCP servers
 

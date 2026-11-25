@@ -24,7 +24,7 @@ the pinned versions. What decides a selection:
 | Set | Select it for |
 | --- | --- |
 | `coding` | Code intelligence, `/plan`, and `/advisor` |
-| `roles` | Subagents: a read-only scout and planner, a worker, and an adversarial reviewer; two children run in parallel on a preset with several slots |
+| `roles` | Subagents (a scout, a worker, a reviewer, and an area orchestrator) and the state of a long project in `work/` ([Long projects](agents.md#long-projects)); two children run in parallel on a preset with several slots; a child loads only these selected sets: `guard`, `metrics`, and the tools its role uses from `coding` (pi-lens), `search`, `browser`, and `debug` |
 | `guard` | Holds on destructive commands, masked credentials, and a loop guard the model sees; also in `roles` children |
 | `judge` | Advice from the judge service (`LLM_JUDGE_SERVER=true`) on unverified work, repeated failures, and edits off the task |
 | `todo` | A todo list for multi-step work, shown above the editor |
@@ -36,7 +36,7 @@ the pinned versions. What decides a selection:
 | `dotnet` | .NET; NuGet restores from a read-only cache warmed with four project templates, and other packages need `--egress`, an explicit source, and a writable `NUGET_PACKAGES` |
 | `web` | TypeScript and Vue; `npm install` needs `--egress` |
 | `browser` | Chrome DevTools tools against headless Chromium, which runs without its own sandbox (the container is the sandbox) |
-| `metrics` | The [`stats`](cli.md#stats) Timings table; it adds no tool |
+| `metrics` | The [`stats`](cli.md#stats) Timings table; it adds no tool; also in `roles` children |
 | `odin` | Odin with SDL2 and Vulkan; there is no display, so SDL uses its dummy drivers |
 | `pi-web` | The pi-web browser UI (`ui pi-web`) |
 
@@ -46,6 +46,12 @@ in pi-web's bottom bar, such as `guard: 2 reminders, 1 steer` or
 stopped run of the guard, and each question the judge answered with its
 verdicts, is also a `loop-guard` or `judge` entry in the session file,
 which the model never reads.
+
+The judge is a 4B model, and its advice has gaps. It sends a run back
+when the run's last check failed. It lets a run end unchecked when the
+run ran no check, only listed or copied files, or checked before its
+last edit. It also does not call three refused edits of one file a
+stall.
 
 Every tool schema is sent with every request, so select a set only for
 projects that need it: `roles`, `memory`, `todo`, and `search` each add

@@ -39,7 +39,7 @@ shell_files=(
 for file in "${shell_files[@]}"; do
   bash -n "$file"
 done
-for file in config/agent-sets/guard/loop/*.js config/agent-sets/judge/judge/*.js; do
+for file in config/agent-sets/guard/loop/*.js config/agent-sets/judge/judge/*.js config/agent-sets/roles/extension/work/*.js; do
   node --check "$file"
 done
 node --check config/agent-sets/metrics/timings/index.js
