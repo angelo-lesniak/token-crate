@@ -3,11 +3,11 @@
 `agents` opens a terminal session, `uis` starts a browser UI, and
 `smoke --agent` runs the containment check; all three mount the same
 project, use the same per-project home, pass the same pre-flight, and run
-the image the selected agent sets render. `plan` is the one pre-flight:
-it checks the keys file, resolves the preset and the home, prepares the
+the image the selected features render. `plan` is the one pre-flight:
+it checks the keys file, resolves the profile and the home, prepares the
 mounts, renders the image, and warns once, and returns a `Launch` whose
 `build` and `run` are the only way a start reaches Compose. Every `run`
-names its container, stops it on any unwind, and carries the profiles,
+names its container, stops it on any unwind, and carries the Compose profiles,
 the egress, the keys mount (`run_arguments`), and with a route out the
 addresses of the judge (`judge_url`) and the memory server
 (`memory_address`) of the plan; a caller
@@ -27,24 +27,24 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import TokenCrateError, agentsets, presets, runtime, skills, warn
+from . import TokenCrateError, features, profiles, runtime, skills, warn
 from .agenthome import GLOBAL_MEMORY, MEMORY_DIRECTORY, persistent_directories
 from .engine import Engine
 from .env import Settings, require_private
-from .names import parse_list
 
 # Refused by the `agent` and `smoke --agent` handlers before the pre-flight.
-SETS_ARE_PI_ONLY = "--sets applies to pi only; oh-my-pi has no agent sets"
+FEATURES_ARE_PI_ONLY = "--features applies to pi only; oh-my-pi has no features"
+UI_IS_PI_ONLY = "--ui applies to pi only; a browser UI is built into the pi image"
 # oh-my-pi fills unset variables from the project's `.env` files, base URLs
 # included, so a project could send a key elsewhere; pi reads no such file.
 CLOUD_IS_PI_ONLY = (
     "--cloud applies to pi only; oh-my-pi reads provider settings from the project's .env files, "
     "which could redirect a key"
 )
-MEMORY_IS_PI_ONLY = "--memory applies to pi only; the memory sets are pi agent sets"
-# The sets whose store `--memory` retains; the memory server is the
-# hindsight set's.
-MEMORY_SETS = ("memory", "hindsight")
+MEMORY_IS_PI_ONLY = "--memory applies to pi only; the memory features are pi features"
+# The features whose store `--memory` retains; the memory server is the
+# hindsight feature's.
+MEMORY_FEATURES = ("memory", "hindsight")
 NO_MEMORY_SERVER = "no memory server is on the memory network (run: bash bin/tokencrate up)"
 UNSAFE_PATH_CHARACTERS = set(" \t\n,:$\"'")
 # Where `--cloud` mounts the keys file, read-only; the entrypoint exports
@@ -140,7 +140,7 @@ def judge_url(settings: Settings, engine: Engine) -> str:
     container's IPv4 address on the default network, never its name,
     which that container's resolver could send off the machine; empty
     when LLM_JUDGE_SERVER is off or the judge is not running, and the
-    judge set then stays silent."""
+    judge feature then stays silent."""
     if not settings.judge_server:
         return ""
     address = service_address(engine, "judge", "default")
@@ -234,43 +234,56 @@ def agent_home_directory(settings: Settings, agent: str, project_dir: Path) -> P
     return settings.agents_dir / agent / f"{project_dir.name}-{digest}"
 
 
-def require_skill_sets(settings: Settings) -> list[str]:
-    """Every set named in LLM_SKILL_SETS must be known, fetched, and complete;
-    the names as parsed (each once) are what the container gets, so the
-    entrypoint never links a set twice."""
-    names = parse_list(settings.get("LLM_SKILL_SETS"), "skill set")
-    if not names:
-        return names
-    catalog = skills.catalog(settings.config_dir)
-    for name in names:
-        if name not in catalog:
-            raise TokenCrateError(f"unknown skill set: {name} (run: bash bin/tokencrate skills list)")
-        if not (settings.skills_dir / name).is_dir():
-            raise TokenCrateError(f"skill set {name} is not fetched; run: bash bin/tokencrate skills fetch {name}")
-        missing = skills.missing_skills(catalog[name], settings.skills_dir)
-        if missing:
-            raise TokenCrateError(
-                f"skill set {name} is incomplete (missing: {', '.join(missing)}); "
-                f"run: bash bin/tokencrate skills fetch {name}"
-            )
-    return names
+@dataclass(frozen=True)
+class SkillRequest:
+    """The skills a start asked for: `--skills` and `--skill-sets`, each
+    None when not given. Either flag replaces both settings, so what was
+    typed is exactly what loads."""
+
+    skills: str | None = None
+    skill_sets: str | None = None
+
+    def values(self, settings: Settings) -> tuple[str, str]:
+        if self.skills is None and self.skill_sets is None:
+            return settings.get("LLM_SKILLS"), settings.get("LLM_SKILL_SETS")
+        return self.skills or "", self.skill_sets or ""
+
+
+def resolve_skills(settings: Settings, request: SkillRequest) -> skills.Selection:
+    """The resolved selection, without the network: every name known, every
+    skill-set member and required skill added, no two skills with one name."""
+    skills_value, sets_value = request.values(settings)
+    selection = skills.resolve(
+        skills.catalog(settings.config_dir),
+        skills.skill_sets(settings.root),
+        skills.local_skills(settings.local_skills_dir),
+        skills_value,
+        sets_value,
+    )
+    skills.check_private(selection, settings.local_skills_dir)
+    if selection.added:
+        print(f"Skills required by the selection: {', '.join(selection.added)}", flush=True)
+    return selection
 
 
 def require_session_ready(
-    settings: Settings, engine: Engine, configuration: presets.Configuration, preset: str
-) -> list[str]:
-    """What every agent container needs before it starts: a preset the running
-    llama service knows, every set in LLM_SKILL_SETS fetched (the entrypoint
-    refuses to start otherwise), the llama service itself, and internal
-    networks that carry no host address."""
-    configuration.require(preset)
-    if preset not in presets.rendered_model_ids(settings.build_dir):
+    settings: Settings,
+    engine: Engine,
+    configuration: profiles.Configuration,
+    profile: str,
+    request: SkillRequest | None = None,
+) -> skills.Selection:
+    """What every agent container needs before it starts: a profile the
+    running llama service knows, a skill selection that resolves, the llama
+    service itself, and internal networks that carry no host address."""
+    configuration.require(profile)
+    if profile not in profiles.rendered_model_ids(settings.build_dir):
         raise TokenCrateError(
-            f"preset {preset} is not rendered as loadable; fetch its model set "
-            f"(bash bin/tokencrate models fetch {configuration.find(preset).model_set}) "
+            f"profile {profile} is not rendered as loadable; fetch its weights "
+            f"(bash bin/tokencrate weights fetch {configuration.find(profile).weights}) "
             "and run: bash bin/tokencrate up"
         )
-    skill_sets = require_skill_sets(settings)
+    selection = resolve_skills(settings, request or SkillRequest())
     container_id = engine.running_llama_id()
     digest = engine.command(
         "inspect", "--format", '{{index .Config.Labels "io.tokencrate.config-sha256"}}', container_id, capture=True
@@ -280,16 +293,16 @@ def require_session_ready(
             "the running llama configuration differs from the rendered files; run: bash bin/tokencrate up"
         )
     runtime.require_isolated_networks(engine)
-    return skill_sets
+    return selection
 
 
-def chosen_preset(settings: Settings, preset: str) -> str:
-    """`--preset`, else LLM_DEFAULT_PRESET; a command that acts on a preset
+def chosen_profile(settings: Settings, profile: str) -> str:
+    """`--profile`, else LLM_DEFAULT_PROFILE; a command that acts on a profile
     needs one of the two."""
-    preset = preset or settings.default_preset
-    if not preset:
-        raise TokenCrateError("no preset selected; set LLM_DEFAULT_PRESET in .env or pass --preset")
-    return preset
+    profile = profile or settings.default_profile
+    if not profile:
+        raise TokenCrateError("no profile selected; set LLM_DEFAULT_PROFILE in .env or pass --profile")
+    return profile
 
 
 def symlink_in_path(path: Path) -> Path | None:
@@ -319,7 +332,7 @@ def memory_arguments(settings: Settings, home: Path, project: Path, scope: str, 
     """The `run` arguments of `agent pi --memory <scope>`: the pi-memory
     store bound from the project's home, or for `global` the one store of
     every project, readable by the calling user only. With `server` the
-    hindsight set gets its bank (one per project home, or one for all) and
+    hindsight feature gets its bank (one per project home, or one for all) and
     the project's approval, without which it stays inert."""
     if scope == "project":
         store, bank = home / MEMORY_DIRECTORY, home.name
@@ -333,51 +346,54 @@ def memory_arguments(settings: Settings, home: Path, project: Path, scope: str, 
     return arguments
 
 
-def selected_sets(settings: Settings, sets: str | None) -> list[agentsets.AgentSet]:
-    return agentsets.select(settings.root, settings.get("LLM_AGENT_SETS") if sets is None else sets)
+def selected_features(settings: Settings, feature_names: str | None) -> list[features.Feature]:
+    return features.select(settings.root, settings.get("LLM_FEATURES") if feature_names is None else feature_names)
 
 
-def render_image(settings: Settings, selected: list[agentsets.AgentSet]) -> dict[str, str]:
-    """The pi image is rendered from the selected agent sets; its tag names
+def render_image(settings: Settings, selected: list[features.Feature]) -> dict[str, str]:
+    """The pi image is rendered from the selected features; its tag names
     the selection."""
-    tag = agentsets.render(settings.root, settings.build_dir, selected)
-    names = ", ".join(entry.name for entry in selected) or "none"
-    print(f"Agent sets: {names} (image tag suffix {tag}).", flush=True)
-    return {"TOKENCRATE_AGENT_SETS_TAG": tag}
+    tag = features.render(settings.root, settings.build_dir, selected)
+    names = ", ".join(entry.name for entry in selected if entry.kind == "feature") or "none"
+    shown = "".join(f"; UI: {entry.name}" for entry in selected if entry.kind == "ui")
+    print(f"Features: {names}{shown} (image tag suffix {tag}).", flush=True)
+    return {"TOKENCRATE_FEATURES_TAG": tag}
 
 
-def session_variables(project: Path, home: Path, preset: str) -> dict[str, str]:
+def session_variables(project: Path, home: Path, profile: str) -> dict[str, str]:
     """The variables every agent container start hands Compose."""
     return {
         "LLM_AGENT_PROJECT_DIR": str(project),
         "TOKENCRATE_AGENT_HOME": str(home),
-        "TOKENCRATE_PRESET": preset,
+        "TOKENCRATE_PROFILE": profile,
     }
 
 
 def prepare(
     settings: Settings,
     engine: Engine,
-    configuration: presets.Configuration,
+    configuration: profiles.Configuration,
     agent: str,
-    preset: str,
+    profile: str,
     project: Path,
     home: Path,
     *,
-    selected: list[agentsets.AgentSet] | None = None,
-    ui: agentsets.AgentSet | None = None,
+    selected: list[features.Feature] | None = None,
+    ui: features.Feature | None = None,
+    request: SkillRequest | None = None,
 ) -> dict[str, str]:
-    """The pre-flight every start shares (a preset the running service
-    knows, the skill sets, the llama service), the directories its mounts
-    need, the image its agent sets render, and the variables those add up
-    to. `selected` is the pi selection (oh-my-pi has none); with `ui`, the
-    start is a browser UI of that set, whose state directory is mounted
+    """The pre-flight every start shares (a profile the running service
+    knows, the skills, the llama service), the skills it lacks, fetched
+    now, the directories its mounts need, the image its features render,
+    and the variables those add up to. `selected` is the pi selection (oh-my-pi has none); with `ui`, the
+    start is that browser UI, whose state directory is mounted
     too."""
-    skill_sets = require_session_ready(settings, engine, configuration, preset)
+    selection = require_session_ready(settings, engine, configuration, profile, request)
+    skills.ensure(skills.catalog(settings.config_dir), selection, settings.skills_dir)
     prepare_mountpoints(home, agent, ui.ui.state if ui is not None else None)
     settings.local_skills_dir.mkdir(parents=True, exist_ok=True)
-    variables = session_variables(project, home, preset)
-    variables["LLM_SKILL_SETS"] = ",".join(skill_sets)
+    variables = session_variables(project, home, profile)
+    variables["TOKENCRATE_SKILLS"] = selection.value
     if agent == "pi":
         variables.update(render_image(settings, selected or []))
     return variables
@@ -397,16 +413,16 @@ def stop_container(engine: Engine, name: str) -> None:
 
 @dataclass(frozen=True)
 class Launch:
-    """One planned agent container start: the service and profiles, the
+    """One planned agent container start: the service and Compose profiles, the
     mounted project and home, the egress and the keys file it was granted,
     and the variables every Compose call of the start carries."""
 
     agent: str
     service: str
-    profiles: tuple[str, ...]
+    compose_profiles: tuple[str, ...]
     project: Path
     home: Path
-    preset: str
+    profile: str
     egress: bool
     keys: Path | None
     variables: dict[str, str]
@@ -422,7 +438,7 @@ class Launch:
     def build(self, engine: Engine) -> None:
         """The image, from the rendered Dockerfile. The egress overlay only
         changes networks, so a build never needs it."""
-        engine.compose("build", self.service, profiles=self.profiles, **self.variables)
+        engine.compose("build", self.service, compose_profiles=self.compose_profiles, **self.variables)
 
     def run(
         self,
@@ -434,7 +450,7 @@ class Launch:
         tty: bool = False,
         no_deps: bool = False,
     ) -> subprocess.CompletedProcess:
-        """The container, started under `name` with the plan's profiles,
+        """The container, started under `name` with the plan's Compose profiles,
         egress, keys mount, and service addresses, so no start can leave
         one out. `command`
         replaces the image command. Compose gets `-T` and attaches no
@@ -461,7 +477,7 @@ class Launch:
                 *(("-e", f"TOKENCRATE_JUDGE_URL={self.judge}") if self.judge else ()),
                 self.service,
                 *command,
-                profiles=self.profiles,
+                compose_profiles=self.compose_profiles,
                 egress=self.egress,
                 memory_network=bool(self.memory_server),
                 check=detach,
@@ -477,62 +493,71 @@ class Launch:
 def plan(
     settings: Settings,
     engine: Engine,
-    configuration: presets.Configuration,
+    configuration: profiles.Configuration,
     agent: str,
-    preset: str,
+    profile: str,
     project: Path,
     *,
-    sets: str | None = None,
-    ui: agentsets.AgentSet | None = None,
+    feature_names: str | None = None,
+    ui: features.Feature | None = None,
     egress: bool = False,
     cloud: bool = False,
     home: Path | None = None,
     memory: str = "",
+    skill_request: SkillRequest | None = None,
+    checked_ui: features.Feature | None = None,
 ) -> Launch:
     """The one pre-flight of every agent container start. `project` is the
     resolved project directory (`resolve_project_directory`, or a scratch
     directory the wrapper made). With `cloud` the start gets the keys
     file, which needs the route out, so it implies `egress`; `egress`
-    alone mounts no keys. `sets` is the pi selection (`--sets`, else
-    LLM_AGENT_SETS; oh-my-pi has none), to which a browser UI's set `ui`
-    is added. The home is the per-project one unless the caller has one
+    alone mounts no keys. `skill_request` holds `--skills` and
+    `--skill-sets` (`SkillRequest`). `checked_ui` adds a UI to the image
+    of a terminal start (the containment check of `smoke --agent --ui`).
+    `feature_names` is the pi selection (`--features`, else LLM_FEATURES;
+    oh-my-pi has none), to which the browser UI `ui` is added. The home is the per-project one unless the caller has one
     of its own (the containment check uses a scratch home). `memory` is
     the scope of `--memory` (`project` or `global`), which needs a memory
-    set; the memory server serves a session on the default preset alone,
+    feature; the memory server serves a session on the default profile alone,
     the model it extracts with. An offline session reaches it on the
     agents network; one with a route out gets its address on the memory
     network (`memory_address`). With a route out, a pi start with the
-    judge set gets the judge's address (`judge_url`). The keys file is
-    checked first, before the preset and the pre-flight, which all cost
+    judge feature gets the judge's address (`judge_url`). The keys file is
+    checked first, before the profile and the pre-flight, which all cost
     something."""
     keys = cloud_keys_file(settings, project) if cloud else None
     egress = egress or cloud
-    preset = chosen_preset(settings, preset)
+    profile = chosen_profile(settings, profile)
     home = home or agent_home_directory(settings, agent, project)
-    selected = selected_sets(settings, sets) if agent == "pi" else None
-    if ui is not None and all(entry.name != ui.name for entry in selected):
-        selected.append(ui)
+    selected = selected_features(settings, feature_names) if agent == "pi" else None
+    for added in (ui, checked_ui):
+        if added is not None and all(entry.name != added.name for entry in selected):
+            selected.append(added)
     names = {entry.name for entry in selected or []}
-    if memory and not names & set(MEMORY_SETS):
-        raise TokenCrateError("--memory needs the memory or hindsight agent set (--sets or LLM_AGENT_SETS)")
+    if memory and not names & set(MEMORY_FEATURES):
+        raise TokenCrateError("--memory needs the memory or hindsight feature (--features or LLM_FEATURES)")
     hindsight = bool(memory) and "hindsight" in names
     server = hindsight and settings.memory_server
     if hindsight and not server:
-        warn("the hindsight set stays inert in this session: LLM_MEMORY_SERVER is false.")
-    if server and preset != settings.default_preset:
+        warn("the hindsight feature stays inert in this session: LLM_MEMORY_SERVER is false.")
+    if server and profile != settings.default_profile:
         raise TokenCrateError(
-            f"the memory server extracts memories with LLM_DEFAULT_PRESET ({settings.default_preset or 'unset'}); "
-            f"a --memory session with the hindsight set on {preset} would swap the model at every extraction "
-            "(start it without --preset, or without the hindsight set)"
+            f"the memory server extracts memories with LLM_DEFAULT_PROFILE ({settings.default_profile or 'unset'}); "
+            f"a --memory session with the hindsight feature on {profile} would swap the model at every extraction "
+            "(start it without --profile, or without the hindsight feature)"
         )
-    variables = prepare(settings, engine, configuration, agent, preset, project, home, selected=selected, ui=ui)
+    variables = prepare(
+        settings, engine, configuration, agent, profile, project, home, selected=selected, ui=ui, request=skill_request
+    )
     address = memory_address(engine) if server and egress else ""
     if server and egress and not address:
         server = False
-        warn(f"the hindsight set stays inert in this session: {NO_MEMORY_SERVER}.")
+        warn(f"the hindsight feature stays inert in this session: {NO_MEMORY_SERVER}.")
     arguments = memory_arguments(settings, home, project, memory, server) if memory else ()
     judge = judge_url(settings, engine) if egress and "judge" in names else ""
     warn_about(egress, keys, memory, address)
     service = "agent-ui" if ui is not None else f"agent-{agent}"
-    profiles = ("ui",) if ui is not None else (service,)
-    return Launch(agent, service, profiles, project, home, preset, egress, keys, variables, arguments, judge, address)
+    compose_profiles = ("ui",) if ui is not None else (service,)
+    return Launch(
+        agent, service, compose_profiles, project, home, profile, egress, keys, variables, arguments, judge, address
+    )

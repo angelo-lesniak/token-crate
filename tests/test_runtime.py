@@ -66,7 +66,7 @@ class WaitTests(unittest.TestCase):
         return "\n".join(str(call.args[0]) for call in printed.call_args_list)
 
     def test_an_exited_container_fails_immediately(self) -> None:
-        # Exited before the first poll (a router that fails on its preset
+        # Exited before the first poll (a router that fails on its profile
         # file): the container is found in that state, not reported as
         # "not running". A crash loop under a restart policy is `restarting`.
         with self.assertRaisesRegex(TokenCrateError, "container is exited before it was ready"):
@@ -83,25 +83,25 @@ class WaitTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "container is removed before it was ready"):
             self.wait(self.settings(), FakeEngine(["removed"]), {"models": None})
 
-    def test_healthy_without_a_default_preset_returns(self) -> None:
-        output = self.wait(self.settings(LLM_DEFAULT_PRESET=""), FakeEngine(["running"]), {"models": listing()})
+    def test_healthy_without_a_default_profile_returns(self) -> None:
+        output = self.wait(self.settings(LLM_DEFAULT_PROFILE=""), FakeEngine(["running"]), {"models": listing()})
         self.assertIn("TokenCrate is healthy at http://127.0.0.1:4208/", output)
 
-    def test_waits_for_the_default_preset_to_be_loaded(self) -> None:
+    def test_waits_for_the_default_profile_to_be_loaded(self) -> None:
         output = self.wait(
-            self.settings(LLM_DEFAULT_PRESET="qwen3.8-27b-q4-mtp-2x128k"),
+            self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k"),
             FakeEngine(["running"]),
             {"models": listing(**{"qwen3.8-27b-q4-mtp-2x128k": "loaded", "gpt-oss-20b-2x128k": "unloaded"})},
         )
         self.assertIn(
-            "TokenCrate is ready at http://127.0.0.1:4208/ with preset qwen3.8-27b-q4-mtp-2x128k loaded", output
+            "TokenCrate is ready at http://127.0.0.1:4208/ with profile qwen3.8-27b-q4-mtp-2x128k loaded", output
         )
 
-    def test_times_out_while_the_preset_is_loading(self) -> None:
+    def test_times_out_while_the_profile_is_loading(self) -> None:
         # The container keeps loading after the refusal; the message says so.
         with self.assertRaisesRegex(TokenCrateError, "did not become ready within 5s; it keeps loading, and status"):
             self.wait(
-                self.settings(LLM_DEFAULT_PRESET="qwen3.8-27b-q4-mtp-2x128k"),
+                self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k"),
                 FakeEngine(["running"]),
                 {"models": listing(**{"qwen3.8-27b-q4-mtp-2x128k": "loading"})},
                 timeout=5,
@@ -156,11 +156,11 @@ class WaitTests(unittest.TestCase):
             runtime.wait_until_ready(settings, FakeEngine(["running"]), 10, sleep=self.tick, clock=lambda: self.clock)
         return "\n".join(str(call.args[0]) for call in printed.call_args_list)
 
-    def test_a_preset_whose_server_exited_fails_immediately(self) -> None:
+    def test_a_profile_whose_server_exited_fails_immediately(self) -> None:
         # `loading` then `unloaded` is the router's report of a model server
-        # that exited; a preset the router does not list was never rendered.
-        settings = self.settings(LLM_DEFAULT_PRESET="qwen3.8-27b-q4-mtp-2x128k")
-        with self.assertRaisesRegex(TokenCrateError, "preset qwen3.8-27b-q4-mtp-2x128k is unloaded instead of loaded"):
+        # that exited; a profile the router does not list was never rendered.
+        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
+        with self.assertRaisesRegex(TokenCrateError, "profile qwen3.8-27b-q4-mtp-2x128k is unloaded instead of loaded"):
             self.wait_through(
                 settings,
                 [
@@ -169,33 +169,34 @@ class WaitTests(unittest.TestCase):
                 ],
             )
         with self.assertRaisesRegex(
-            TokenCrateError, "preset qwen3.8-27b-q4-mtp-2x128k is not listed instead of loaded"
+            TokenCrateError, "profile qwen3.8-27b-q4-mtp-2x128k is not listed instead of loaded"
         ):
             self.wait(settings, FakeEngine(["running"]), {"models": listing()})
 
-    def test_a_kept_container_with_another_preset_loaded_is_reported_as_running(self) -> None:
-        # Compose keeps a running container; after a swap the default preset
+    def test_a_kept_container_with_another_profile_loaded_is_reported_as_running(self) -> None:
+        # Compose keeps a running container; after a swap the default profile
         # is `unloaded` while another holds the slot, and the router loads
-        # the default on its first request. A sleeping preset counts as loaded.
-        settings = self.settings(LLM_DEFAULT_PRESET="qwen3.8-27b-q4-mtp-2x128k")
+        # the default on its first request. A sleeping profile counts as loaded.
+        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
         output = self.wait_through(
             settings, [listing(**{"qwen3.8-27b-q4-mtp-2x128k": "unloaded", "gpt-oss-20b-2x128k": "loaded"})]
         )
         self.assertIn(
-            "with preset gpt-oss-20b-2x128k loaded; preset qwen3.8-27b-q4-mtp-2x128k loads on its first request", output
+            "with profile gpt-oss-20b-2x128k loaded; profile qwen3.8-27b-q4-mtp-2x128k loads on its first request",
+            output,
         )
         output = self.wait_through(settings, [listing(**{"qwen3.8-27b-q4-mtp-2x128k": "sleeping"})])
-        self.assertIn("with preset qwen3.8-27b-q4-mtp-2x128k loaded", output)
+        self.assertIn("with profile qwen3.8-27b-q4-mtp-2x128k loaded", output)
 
-    def test_a_kept_container_with_nothing_loaded_is_asked_to_load_the_preset(self) -> None:
+    def test_a_kept_container_with_nothing_loaded_is_asked_to_load_the_profile(self) -> None:
         # Nothing loaded and nothing loading: an earlier load failed, so `up`
         # asks the router once and then judges the load it started.
-        settings = self.settings(LLM_DEFAULT_PRESET="qwen3.8-27b-q4-mtp-2x128k")
+        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
         post = mock.Mock(return_value="")
         states = [listing(**{"qwen3.8-27b-q4-mtp-2x128k": value}) for value in ("unloaded", "loading", "loaded")]
         output = self.wait_through(settings, states, post)
         post.assert_called_once_with("http://127.0.0.1:4208/models/load", {"model": "qwen3.8-27b-q4-mtp-2x128k"})
-        self.assertIn("with preset qwen3.8-27b-q4-mtp-2x128k loaded", output)
+        self.assertIn("with profile qwen3.8-27b-q4-mtp-2x128k loaded", output)
         # The router answers the load request before its model server is
         # spawned, so the listing may still read unloaded for a few polls;
         # a load that never begins within that grace has failed.
@@ -203,7 +204,7 @@ class WaitTests(unittest.TestCase):
         post = mock.Mock(return_value="")
         output = self.wait_through(settings, [unloaded] * (runtime.LOAD_GRACE_POLLS + 1) + states[1:], post)
         post.assert_called_once()
-        self.assertIn("with preset qwen3.8-27b-q4-mtp-2x128k loaded", output)
+        self.assertIn("with profile qwen3.8-27b-q4-mtp-2x128k loaded", output)
         with self.assertRaisesRegex(TokenCrateError, "is unloaded instead of loaded"):
             self.wait_through(settings, [unloaded] * (runtime.LOAD_GRACE_POLLS + 2))
         # A refused load says so, on the next poll: the state alone cannot
@@ -243,7 +244,7 @@ class InitAndListingTests(unittest.TestCase):
         # agents directory.
         root = self.scratch.root
         for path in (
-            settings.models_dir,
+            settings.weights_dir,
             settings.agents_dir / "pi",
             settings.agents_dir / "omp",
             settings.skills_dir,
@@ -291,7 +292,7 @@ class InitAndListingTests(unittest.TestCase):
         # The lock covers the Compose `up` and the stack record; a `down`
         # during the image build goes first (the build is content-addressed
         # and may take long), one during `up` waits for it.
-        settings = self.settings(LLM_DEFAULT_PRESET="")
+        settings = self.settings(LLM_DEFAULT_PROFILE="")
         engine = Engine("docker", settings)
         engine.containers = mock.Mock(return_value=[])
         engine.command = mock.Mock(return_value=mock.Mock(stdout=""))
@@ -340,7 +341,7 @@ class InitAndListingTests(unittest.TestCase):
         self.assertFalse(engine.stack_record.exists())
 
     def test_up_records_the_engine_and_down_forgets_it(self) -> None:
-        settings = self.settings(LLM_DEFAULT_PRESET="")
+        settings = self.settings(LLM_DEFAULT_PROFILE="")
         engine = Engine("docker", settings)
         engine.containers = mock.Mock(return_value=[])
         engine.command = mock.Mock(return_value=mock.Mock(stdout=""))
@@ -356,22 +357,22 @@ class InitAndListingTests(unittest.TestCase):
         runtime.stop_stack(engine)
         self.assertFalse(engine.stack_record.exists())
 
-    def test_the_memory_server_follows_the_model_and_needs_the_default_preset(self) -> None:
-        settings = self.settings(LLM_DEFAULT_PRESET="", LLM_MEMORY_SERVER="true")
+    def test_the_memory_server_follows_the_model_and_needs_the_default_profile(self) -> None:
+        settings = self.settings(LLM_DEFAULT_PROFILE="", LLM_MEMORY_SERVER="true")
         engine = Engine("docker", settings)
         engine.compose = mock.Mock()
         with (
             mock.patch.object(engine, "require_port"),
-            self.assertRaisesRegex(TokenCrateError, "^LLM_MEMORY_SERVER needs LLM_DEFAULT_PRESET"),
+            self.assertRaisesRegex(TokenCrateError, "^LLM_MEMORY_SERVER needs LLM_DEFAULT_PROFILE"),
         ):
             runtime.start_stack(settings, engine, None, 1)
         engine.compose.assert_not_called()
-        settings = self.settings(LLM_DEFAULT_PRESET="qwen3.8-27b-q4-mtp-2x128k", LLM_MEMORY_SERVER="true")
+        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_MEMORY_SERVER="true")
         engine = Engine("docker", settings)
         engine.command = mock.Mock(return_value=mock.Mock(stdout=""))
         engine.compose = mock.Mock()
         loadable = mock.Mock(loadable=True)
-        loadable.preset.name = "qwen3.8-27b-q4-mtp-2x128k"
+        loadable.profile.name = "qwen3.8-27b-q4-mtp-2x128k"
         with (
             mock.patch.object(engine, "require_port"),
             mock.patch.object(runtime, "render", return_value=[loadable]),
@@ -382,15 +383,15 @@ class InitAndListingTests(unittest.TestCase):
             runtime.start_stack(settings, engine, None, 1)
         self.assertEqual(
             engine.compose.call_args_list[-1],
-            mock.call("up", "--no-build", "--detach", "hindsight", profiles=("memory",)),
+            mock.call("up", "--no-build", "--detach", "hindsight", compose_profiles=("memory",)),
         )
         self.assertIn(f"{settings.agents_dir}/hindsight", out.getvalue())
 
     def test_the_judge_service_needs_its_model_files_and_follows_the_model(self) -> None:
-        settings = self.settings(LLM_DEFAULT_PRESET="", LLM_JUDGE_SERVER="true")
-        settings.models_dir.mkdir(parents=True, exist_ok=True)
-        model_set = models.catalog(SOURCE_ROOT / "config")[runtime.JUDGE_MODEL_SET]
-        configuration = mock.Mock(model_sets={runtime.JUDGE_MODEL_SET: model_set})
+        settings = self.settings(LLM_DEFAULT_PROFILE="", LLM_JUDGE_SERVER="true")
+        settings.weights_dir.mkdir(parents=True, exist_ok=True)
+        weights = models.catalog(SOURCE_ROOT / "config")[runtime.JUDGE_WEIGHTS]
+        configuration = mock.Mock(weights_catalog={runtime.JUDGE_WEIGHTS: weights})
         engine = Engine("docker", settings)
         engine.command = mock.Mock(return_value=mock.Mock(stdout=""))
         engine.compose = mock.Mock()
@@ -398,15 +399,15 @@ class InitAndListingTests(unittest.TestCase):
             mock.patch.object(engine, "require_port"),
             self.assertRaisesRegex(
                 TokenCrateError,
-                "^LLM_JUDGE_SERVER needs the model set kev-4b-q4-k-m "
-                r"\(run: bash bin/tokencrate models fetch kev-4b-q4-k-m, or set LLM_JUDGE_SERVER=false\)$",
+                "^LLM_JUDGE_SERVER needs the weights kev-4b-q4-k-m "
+                r"\(run: bash bin/tokencrate weights fetch kev-4b-q4-k-m, or set LLM_JUDGE_SERVER=false\)$",
             ),
         ):
             runtime.start_stack(settings, engine, configuration, 1)
         engine.compose.assert_not_called()
-        weights = settings.models_dir / model_set.weights.destination
-        weights.parent.mkdir(parents=True)
-        weights.touch()
+        main_file = settings.weights_dir / weights.main.destination
+        main_file.parent.mkdir(parents=True)
+        main_file.touch()
         trace: list[str] = []
         engine.compose = mock.Mock(side_effect=lambda *args, **_: trace.append(args[-1]))
         with (
@@ -421,9 +422,9 @@ class InitAndListingTests(unittest.TestCase):
         self.assertEqual(trace, ["llama", "llama", "ready", "judge", "judge ready"])
         self.assertEqual(
             engine.compose.call_args_list[-1],
-            mock.call("up", "--no-build", "--detach", "judge", profiles=("judge",)),
+            mock.call("up", "--no-build", "--detach", "judge", compose_profiles=("judge",)),
         )
-        self.assertIn("Judge service ready for the judge agent set", out.getvalue())
+        self.assertIn("Judge service ready for the judge feature", out.getvalue())
 
 
 class IsolatedNetworkTests(unittest.TestCase):
@@ -496,7 +497,7 @@ class IsolatedNetworkTests(unittest.TestCase):
 
 
 class DashboardStartTests(unittest.TestCase):
-    """The dashboard profile's services are started by name, and the GPU
+    """The dashboard services's services are started by name, and the GPU
     exporter's profile follows the GPU setting (the CLI test covers the
     CPU path through the fake engine; the doctor refuses a GPU `up` there)."""
 
@@ -521,7 +522,7 @@ class DashboardStartTests(unittest.TestCase):
             [
                 (
                     ("up", "--no-build", "--detach", "llama-exporter", "victoriametrics", "grafana"),
-                    {"profiles": ("dashboard",)},
+                    {"compose_profiles": ("dashboard",)},
                 )
             ],
         )
@@ -530,7 +531,7 @@ class DashboardStartTests(unittest.TestCase):
             [
                 (
                     ("up", "--no-build", "--detach", "llama-exporter", "victoriametrics", "grafana", "gpu-exporter"),
-                    {"profiles": ("dashboard", "dashboard-gpu")},
+                    {"compose_profiles": ("dashboard", "dashboard-gpu")},
                 )
             ],
         )

@@ -3,7 +3,7 @@
 pi reads `models.json` and oh-my-pi reads `models.yml`; both name the
 router, the context, and the thinking levels, and each spells them its
 own way, with its own `compat` flags. The renderer builds one plain model
-list (`presets.agent_models`) and this module turns it into each agent's
+list (`profiles.agent_models`) and this module turns it into each agent's
 file, so a change to either dialect -- or the removal of one agent --
 stays here.
 """
@@ -12,9 +12,9 @@ from __future__ import annotations
 
 # The router as the agent containers reach it, on the internal network.
 LLAMA_URL_FOR_AGENTS = "http://llama:8080"
-# The thinking levels pi and oh-my-pi know, in order; presets declare their
+# The thinking levels pi and oh-my-pi know, in order; profiles declare their
 # efforts with these names so the agents can map levels onto them, and
-# presets.py validates a preset's declared efforts against them.
+# profiles.py validates a profile's declared efforts against them.
 AGENT_THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
 

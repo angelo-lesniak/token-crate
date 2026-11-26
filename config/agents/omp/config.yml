@@ -1,10 +1,10 @@
 # Static oh-my-pi settings. The entrypoint writes them into the agent home
-# with modelRoles.default for the selected preset, and names this file in
+# with modelRoles.default for the selected profile, and names this file in
 # PI_CONFIG_FILES, whose values outrank the home copy and the project.
 autolearn:
   enabled: false
 # Start at the highest thinking level; the generated model list clamps it to
-# what the preset accepts (xhigh on Qwen presets, high on gpt-oss).
+# what the profile accepts (xhigh on Qwen profiles, high on gpt-oss).
 defaultThinkingLevel: xhigh
 # The shell of the bash tool. A key set here cannot be changed in-app.
 shellPath: /bin/bash

@@ -11,7 +11,7 @@ import urllib.request
 from .. import TokenCrateError
 from .manifest import ModelFile
 
-USER_AGENT = "TokenCrate-model-set-tool/1"
+USER_AGENT = "TokenCrate-weights-tool/1"
 HUB_URL = "https://huggingface.co"
 REDIRECT_CODES = (301, 302, 303, 307, 308)
 MAX_REDIRECTS = 10

@@ -170,7 +170,7 @@ class Engine:
     def compose(
         self,
         *args: str,
-        profiles: tuple[str, ...] = (),
+        compose_profiles: tuple[str, ...] = (),
         egress: bool = False,
         memory_network: bool = False,
         capture: bool = False,
@@ -192,7 +192,7 @@ class Engine:
             files += ["--file", "compose.agent-egress.yaml"]
         if memory_network:
             files += ["--file", "compose.agent-memory.yaml"]
-        for profile in profiles:
+        for profile in compose_profiles:
             files += ["--profile", profile]
         env = self.settings.subprocess_env(**extra)
         # A user's Compose environment must not turn a targeted start into

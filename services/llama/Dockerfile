@@ -25,7 +25,7 @@ RUN rm -rf /usr/local/cuda*/compat \
     && ldconfig \
     && /app/llama-server --version 2>&1 | grep -E "build ${LLAMA_CPP_TAG##*-b}([^0-9]|$)"
 
-# Router mode: llama-server starts without a model, reads the preset file the
+# Router mode: llama-server starts without a model, reads the profile file the
 # wrapper renders and mounts at the path below, and spawns one child server
 # per requested model (at most one loaded at a time). The runtime user is set
 # by compose.yaml; every writable path lives on tmpfs or a host mount.

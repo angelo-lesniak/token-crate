@@ -34,10 +34,10 @@ DEFINITIONS = (
     ),
     (
         "Slot",
-        "the context one request may use on a rendered preset: `ctx-size` / `parallel` "
-        "(the preset's `ctx_size` and `parallel`), read back from the rendered model list. "
-        '"Would not fit" counts every request in the report against that slot, whichever preset or provider served '
-        "it; a preset fits when none of them exceeds its slot.",
+        "the context one request may use on a rendered profile: `ctx-size` / `parallel` "
+        "(the profile's `ctx_size` and `parallel`), read back from the rendered model list. "
+        '"Would not fit" counts every request in the report against that slot, whichever profile or provider served '
+        "it; a profile fits when none of them exceeds its slot.",
     ),
     ("First request", "input + cacheRead + cacheWrite of a session's first assistant message."),
     ("Cache-read share", "cacheRead / (input + cacheRead)."),
@@ -53,15 +53,15 @@ DEFINITIONS = (
     ("Thinking level", "the last level change before a request."),
     (
         "TTFT, Duration",
-        "oh-my-pi records `ttft` and `duration` itself; pi records them through the `metrics` agent set, from the "
+        "oh-my-pi records `ttft` and `duration` itself; pi records them through the `metrics` feature, from the "
         "moment the request is sent (provider retries included) to the first streamed content and to the final "
         "message, for completed answers only. The two agents measure differently, so their rows stay apart.",
     ),
 )
-NO_PRESETS = "No rendered presets: `up` renders them and writes the model list the wrapper reads back."
+NO_PROFILES = "No rendered profiles: `up` renders them and writes the model list the wrapper reads back."
 NO_TIMINGS = (
     "No timed requests: oh-my-pi transcripts carry `ttft` and `duration`; pi transcripts carry them when the "
-    "`metrics` agent set is loaded."
+    "`metrics` feature is loaded."
 )
 NO_LEVELS = "No thinking levels: no transcript carries a `thinking_level_change` entry before its requests."
 # The per-request columns, shared by the Requests and the Providers tables.
@@ -138,7 +138,7 @@ def fit_verdict(sessions: list[Session], slot: int) -> tuple[int, int, bool]:
     """How the report's requests measure against one slot: the requests and
     the sessions (by peak context) that exceed it, and whether it fits (none
     does). A request the server refused for its size is not in a transcript,
-    so the counts are what a preset of this slot would have refused."""
+    so the counts are what a profile of this slot would have refused."""
     requests = [request for session in sessions for request in session.requests]
     over = sum(request.context > slot for request in requests)
     return over, sum(session.peak_context > slot for session in sessions), over == 0
@@ -146,9 +146,9 @@ def fit_verdict(sessions: list[Session], slot: int) -> tuple[int, int, bool]:
 
 def fit_rows(sessions: list[Session], slots: dict[str, int]) -> list[list[str]]:
     rows = []
-    for preset, slot in sorted(slots.items()):
+    for profile, slot in sorted(slots.items()):
         over, sessions_over, fits = fit_verdict(sessions, slot)
-        rows.append([preset, str(slot), str(over), str(sessions_over), "fits" if fits else "too small"])
+        rows.append([profile, str(slot), str(over), str(sessions_over), "fits" if fits else "too small"])
     return rows
 
 
@@ -175,13 +175,13 @@ def by_provider_and_model(requests: list[Request]) -> list[tuple[tuple[str, str]
     return sorted(grouped.items(), key=lambda item: -len(item[1]))
 
 
-def preset_fit_table(sessions: list[Session], slots: dict[str, int]) -> Table:
+def profile_fit_table(sessions: list[Session], slots: dict[str, int]) -> Table:
     return Table(
-        "Preset fit",
-        ("Preset", "Slot", "Requests over slot", "Sessions over slot", "Fit"),
+        "Profile fit",
+        ("Profile", "Slot", "Requests over slot", "Sessions over slot", "Fit"),
         (False, True, True, True, False),
         fit_rows(sessions, slots),
-        empty_note=NO_PRESETS,
+        empty_note=NO_PROFILES,
     )
 
 
@@ -325,13 +325,13 @@ def timings_table(present: dict[str, list[Session]]) -> Table:
 
 def build_tables(sessions: list[Session], slots: dict[str, int] | None = None) -> list[Table]:
     """Every table of the report, in the order both renderers show them;
-    `slots` (preset -> context per slot, from the rendered preset file)
-    fills the Preset fit table."""
+    `slots` (profile -> context per slot, from the rendered pi model list)
+    fills the Profile fit table."""
     by_agent = {agent: [session for session in sessions if session.agent == agent] for agent in AGENTS}
     present = {agent: grouped for agent, grouped in by_agent.items() if grouped}
     requests = [request for session in sessions for request in session.requests]
     return [
-        preset_fit_table(sessions, slots or {}),
+        profile_fit_table(sessions, slots or {}),
         sessions_table(present),
         requests_table(present, requests),
         providers_table(requests),

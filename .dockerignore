@@ -1,11 +1,15 @@
-# The build context is an allowlist: only what a Dockerfile copies. A set
-# installs its packages in the image with `npm ci`; a node_modules a
-# maintainer left in a set directory would be copied over that install.
+# The build context is an allowlist: only what a Dockerfile copies. A feature
+# or UI installs its packages in the image with `npm ci`; a node_modules a
+# maintainer left in its directory would be copied over that install.
 *
 !services/
-!config/agent-sets/
-!local/agent-sets/
+!config/features/
+!local/features/
+!config/uis/
+!local/uis/
 !build/agents/pi/
 build/agents/pi/.staging-*
-config/agent-sets/*/node_modules
-local/agent-sets/*/node_modules
+config/features/*/node_modules
+local/features/*/node_modules
+config/uis/*/node_modules
+local/uis/*/node_modules

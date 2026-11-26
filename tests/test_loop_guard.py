@@ -1,4 +1,4 @@
-"""The `guard` set's loop guard, driven under node with a fake `pi`: when it
+"""The `guard` feature's loop guard, driven under node with a fake `pi`: when it
 appends a reminder to a tool result, steers, blocks a call, and ends the run."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-EXTENSION = PROJECT_ROOT / "config" / "agent-sets" / "guard" / "loop" / "index.js"
+EXTENSION = PROJECT_ROOT / "config" / "features" / "guard" / "loop" / "index.js"
 
 # Replays pi's hook sequence for each turn (message_end, then tool_call and
 # tool_result per call, then turn_end) and records what the guard returned.
@@ -225,7 +225,7 @@ const editOf = (oldText, result) => ["edit", { path: "src/a.ts", edits: [{ oldTe
   out.afterInvalid = s.turn([["read", { path: "b.ts" }, ok("fine")]]);
 }
 
-// pi's edit with the coding set's pi-lens, as pi 1.5.2 reports it: pi-lens
+// pi's edit with the coding feature's pi-lens, as pi 1.5.2 reports it: pi-lens
 // refuses an edit whose text is missing before tool_call and tool_result.
 {
   const absent = (path, n) => [

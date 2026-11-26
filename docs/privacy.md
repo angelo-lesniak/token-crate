@@ -14,29 +14,30 @@ says what such a session exposes.
 
 | Activity | Destination | When |
 | --- | --- | --- |
-| `models fetch` and `models draft` | huggingface.co and, for `fetch`, the Hugging Face CDN hosts it redirects to (`*.cdn.hf.co` and similar) | Only when you run them |
-| `skills fetch` | The allowlisted Git hosts in `config/skill-sets/allowed-git-hosts.txt` | Only when you run it |
+| `weights fetch` and `weights draft` | huggingface.co and, for `fetch`, the Hugging Face CDN hosts it redirects to (`*.cdn.hf.co` and similar) | Only when you run them |
+| `skills fetch` | The allowlisted Git hosts in `config/skill-sources/allowed-git-hosts.txt` | Only when you run it, for each skill not at its pin |
+| An `agent`, `ui`, or `smoke --agent` start | The same allowlisted Git hosts | Only when a selected skill is not fetched yet |
 | `pins check` | api.github.com and ghcr.io (llama.cpp releases and images), registry.npmjs.org, hub.docker.com | Only when you run it |
 | The runtime image build | ghcr.io (the llama.cpp server image) | At `up`, when the image is missing or its inputs changed |
-| An agent image build | docker.io (the Node or Bun base image), the Debian and npm mirrors, and the `url` of every asset and Git checkout in the selected [agent sets](agent-sets.md), with the hosts those URLs redirect to | At the first `agent`, `smoke --agent`, or `ui <set>` with that selection |
-| The forwarder's base image pull | docker.io (the Node image) | At the first `ui <set>` |
+| An agent image build | docker.io (the Node or Bun base image), the Debian and npm mirrors, and the `url` of every asset and Git checkout in the selected [features](features.md) and UI, with the hosts those URLs redirect to | At the first `agent`, `smoke --agent`, or `ui <name>` with that selection |
+| The forwarder's base image pull | docker.io (the Node image) | At the first `ui <name>` |
 | The [dashboard](configuration.md#dashboard) image pulls | docker.io (the VictoriaMetrics, Grafana, and Node images) and, with `LLM_GPU=true`, nvcr.io (the DCGM exporter image) | At the first `up` with `LLM_DASHBOARD=true` |
 | The memory server's image pull | ghcr.io (the Hindsight API image) | At the first `up` with `LLM_MEMORY_SERVER=true` |
 | `--egress` and `--cloud` sessions and browser UIs | Whatever the agent, the UI, or your commands contact | Only when you ask for it |
-| The `search` set's tools | `web_search`: Exa's keyless endpoint (`mcp.exa.ai`), or Exa, Brave, Tavily, or Jina with a key from the keys file; `fetch_content`: the page's host, or Firecrawl or Crawl4AI when the keys file sets one up | When the model calls them in an `--egress` or `--cloud` session |
-| The conversation so far: every prompt, file content, and tool output of the session, the turns the local model answered included; with `--memory`, the memory store's notes; with the `roles` set, what its orchestrator and reviewer read | The provider whose model you picked in the agent, over its own endpoint | Only in a `--cloud` session or browser UI, with each request to that model |
+| The `search` feature's tools | `web_search`: Exa's keyless endpoint (`mcp.exa.ai`), or Exa, Brave, Tavily, or Jina with a key from the keys file; `fetch_content`: the page's host, or Firecrawl or Crawl4AI when the keys file sets one up | When the model calls them in an `--egress` or `--cloud` session |
+| The conversation so far: every prompt, file content, and tool output of the session, the turns the local model answered included; with `--memory`, the memory store's notes; with the `roles` feature, what its orchestrator and reviewer read | The provider whose model you picked in the agent, over its own endpoint | Only in a `--cloud` session or browser UI, with each request to that model |
 
 Commands not listed above reach only loopback ports or use no network;
 requests to local APIs bypass host HTTP proxy settings.
 
 The llama container and the UI forwarders have a route out through the
 networks that publish their loopback ports; forwarders send requests
-only to their UI backend. With the shipped text-only presets, the model
+only to their UI backend. With the shipped text-only profiles, the model
 server and its built-in chat UI make no outbound requests of their own;
 the chat UI keeps conversations in the browser. llama.cpp runs in
 offline mode (`LLAMA_ARG_OFFLINE=1` in `compose.yaml`), which stops
-model downloads at startup, and the preset renderer passes only a short
-list of `[server.extra]` options through, so a preset cannot enable the
+model downloads at startup, and the profile renderer passes only a short
+list of `[server.extra]` options through, so a profile cannot enable the
 server's tools, MCP proxy, file serving, or remote compute. The
 [dashboard](configuration.md#dashboard) stores the server's numeric
 counters, never prompt text, under `data/dashboard`; of its containers,
@@ -46,23 +47,23 @@ Grafana alone has a route out.
 
 TokenCrate switches off the known telemetry and update checks of its
 bundled components, so they stay off even with a route out. The agent
-`Dockerfile`, the entrypoint, `config/agents/`, the set manifests and UI
-launchers in `config/agent-sets/`, and the `grafana` service in
-`compose.yaml` set the switches. Not switched off, and able to reach
-the internet with a route out: what you start in pi-web's settings
-(skill search, installs, and update checks, plugin installs, model
-discovery and the models.dev catalogue, provider usage) and its browser
-notifications, the `browser` set's browser tool, and the
-`search` set's tools.
+`Dockerfile`, the entrypoint, `config/agents/`, the feature manifests in
+`config/features/`, the UI manifests and launchers in `config/uis/`,
+and the `grafana` service in `compose.yaml` set the switches. Not
+switched off, and able to reach the internet with a route out: what you
+start in pi-web's settings (skill search, installs, and update checks,
+plugin installs, model discovery and the models.dev catalogue, provider
+usage) and its browser notifications, the `browser` feature's browser tool, and the
+`search` feature's tools.
 
 | Component | Switched off |
 | --- | --- |
-| pi and oh-my-pi | The install ping, the update checks, package installs, and the model-catalogue refresh, so a cloud provider offers the model list bundled with the pinned package; pi's prompt-cache warming (`cacheWarming`), which sends extra requests to a cloud model; pi's MCP client, unless the `mcp` set or a trusted project's settings turn it on; oh-my-pi's automatic skill learning |
-| pi-warden (`guard` set) | Jev judgments, until `/warden enable` in a session with a route out (for that container) or `PI_WARDEN_ENABLED=1` and `TYPESAFE_API_KEY` in the keys file; pi-warden then sends redacted summaries of requests, commands, written content, and tool output to `api.typesafe.ai` |
-| pi-lens (`coding` set) | On-demand installs of language servers and tools |
-| .NET SDK (`dotnet` set) | Usage telemetry and the workload update check; NuGet sources point at the image cache |
-| pi-web (`pi-web` set) | The release check, Next.js telemetry, the model-catalogue refresh, and plugin update checks |
-| Grafana (dashboard profile) | Usage reporting, update checks, the news feed, plugin preinstalls and key retrieval, external snapshot publishing, Gravatar lookups |
+| pi and oh-my-pi | The install ping, the update checks, package installs, and the model-catalogue refresh, so a cloud provider offers the model list bundled with the pinned package; pi's prompt-cache warming (`cacheWarming`), which sends extra requests to a cloud model; pi's MCP client, unless the `mcp` feature or a trusted project's settings turn it on; oh-my-pi's automatic skill learning |
+| pi-warden (`guard` feature) | Jev judgments, until `/warden enable` in a session with a route out (for that container) or `PI_WARDEN_ENABLED=1` and `TYPESAFE_API_KEY` in the keys file; pi-warden then sends redacted summaries of requests, commands, written content, and tool output to `api.typesafe.ai` |
+| pi-lens (`coding` feature) | On-demand installs of language servers and tools |
+| .NET SDK (`dotnet` feature) | Usage telemetry and the workload update check; NuGet sources point at the image cache |
+| pi-web (`pi-web` UI) | The release check, Next.js telemetry, the model-catalogue refresh, and plugin update checks |
+| Grafana (dashboard services) | Usage reporting, update checks, the news feed, plugin preinstalls and key retrieval, external snapshot publishing, Gravatar lookups |
 
 ## Defaults and their limits
 
@@ -80,7 +81,7 @@ llama API does not ([llama API](#llama-api)).
 pi-web runs without a password. Every process on the host can use the UI
 port, and with it the agent's access to the project. Inside the
 container, the agent's own commands can use pi-web's API too, so in
-pi-web they can answer the `guard` set's hold dialogs themselves.
+pi-web they can answer the `guard` feature's hold dialogs themselves.
 
 ### Forwarder
 
@@ -115,7 +116,7 @@ rendered `[*]` section).
 Offline terminal sessions share the internal `agents` network with each
 other and the model, so sessions of different projects reach each
 other's listeners. All browser UIs, their forwarders, and the model
-share the internal `ui` network. The dashboard profile's containers
+share the internal `ui` network. The dashboard services
 share the internal `dashboard` network with the model; no agent or UI
 container is on it. A session without a route out
 cannot reach any UI; an `--egress` or `--cloud` session can resolve the
@@ -130,7 +131,7 @@ their mounted projects.
 
 The memory server (`hindsight`) is on the internal `agents` and
 `memory` networks, has no route out, and calls only the model. An
-`agent pi --memory` session with the `hindsight` set and `--egress` or
+`agent pi --memory` session with the `hindsight` feature and `--egress` or
 `--cloud` joins `memory` beside the default network; no other session
 does. The server has no authentication between banks: every offline
 session, and every session on `memory`, can read and change every
@@ -143,8 +144,8 @@ network, publishes no port, and calls out to nothing. A session or UI
 with a route out gets its address from the wrapper at start and never
 asks for it by name, which that container's resolver could send off the
 machine. When the judge is recreated, that address can pass to another
-container on the default network, so the set checks before every
-question that the server serves `kev-4b`, and never asks again one that
+container on the default network, so the `judge` feature checks before
+every question that the server serves `kev-4b`, and never asks again one that
 does not. A container there that impersonates the judge still receives
 the request and the edits.
 
@@ -200,7 +201,7 @@ same is expected through `host.containers.internal`.
 ### Router API
 
 Agent and browser UI containers reach the router's whole API, its
-management endpoints included: an agent can load another preset
+management endpoints included: an agent can load another profile
 (`POST /models/load`, or a request that names it), which unloads the one
 in use.
 

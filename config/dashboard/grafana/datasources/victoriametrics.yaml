@@ -1,4 +1,4 @@
-# Provisioned once at start: the VictoriaMetrics of the dashboard profile,
+# Provisioned once at start: the VictoriaMetrics of the dashboard services,
 # read through the exporter's query gate, which forwards the Prometheus
 # read paths only, so Grafana's datasource proxy (open to the anonymous
 # viewer) cannot import, delete, or snapshot the samples.

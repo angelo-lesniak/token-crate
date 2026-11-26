@@ -18,7 +18,7 @@
       "id": 1,
       "type": "stat",
       "title": "Requests processing",
-      "description": "The router's gauge for the loaded preset.",
+      "description": "The router's gauge for the loaded profile.",
       "datasource": {
         "type": "prometheus",
         "uid": "tokencrate-victoriametrics"
@@ -54,7 +54,7 @@
         {
           "refId": "A",
           "expr": "llamacpp:requests_processing",
-          "legendFormat": "processing {{preset}}"
+          "legendFormat": "processing {{profile}}"
         }
       ]
     },
@@ -98,7 +98,7 @@
         {
           "refId": "A",
           "expr": "llamacpp:requests_deferred",
-          "legendFormat": "queued {{preset}}"
+          "legendFormat": "queued {{profile}}"
         }
       ]
     },
@@ -142,7 +142,7 @@
         {
           "refId": "A",
           "expr": "rate(llamacpp:tokens_predicted_total[1m])",
-          "legendFormat": "generated {{preset}}"
+          "legendFormat": "generated {{profile}}"
         }
       ]
     },
@@ -150,7 +150,7 @@
       "id": 4,
       "type": "stat",
       "title": "Draft acceptance",
-      "description": "Accepted over drafted tokens of an MTP preset, five-minute rate.",
+      "description": "Accepted over drafted tokens of an MTP profile, five-minute rate.",
       "datasource": {
         "type": "prometheus",
         "uid": "tokencrate-victoriametrics"
@@ -186,7 +186,7 @@
         {
           "refId": "A",
           "expr": "rate(llamacpp:spec_decode_num_accepted_tokens_total[5m]) / rate(llamacpp:spec_decode_num_draft_tokens_total[5m])",
-          "legendFormat": "{{preset}}"
+          "legendFormat": "{{profile}}"
         }
       ]
     },
@@ -269,12 +269,12 @@
         {
           "refId": "A",
           "expr": "llamacpp:requests_processing",
-          "legendFormat": "processing {{preset}}"
+          "legendFormat": "processing {{profile}}"
         },
         {
           "refId": "B",
           "expr": "llamacpp:requests_deferred",
-          "legendFormat": "queued {{preset}}"
+          "legendFormat": "queued {{profile}}"
         }
       ]
     },
@@ -356,12 +356,12 @@
         {
           "refId": "A",
           "expr": "rate(llamacpp:prompt_tokens_total[1m])",
-          "legendFormat": "prompt {{preset}}"
+          "legendFormat": "prompt {{profile}}"
         },
         {
           "refId": "B",
           "expr": "rate(llamacpp:tokens_predicted_total[1m])",
-          "legendFormat": "generated {{preset}}"
+          "legendFormat": "generated {{profile}}"
         }
       ]
     },
@@ -369,7 +369,7 @@
       "id": 7,
       "type": "state-timeline",
       "title": "Busy slots per decode",
-      "description": "How many of the preset's parallel slots one decode step served.",
+      "description": "How many of the profile's parallel slots one decode step served.",
       "datasource": {
         "type": "prometheus",
         "uid": "tokencrate-victoriametrics"
@@ -426,15 +426,15 @@
         {
           "refId": "A",
           "expr": "llamacpp:n_busy_slots_per_decode",
-          "legendFormat": "{{preset}}"
+          "legendFormat": "{{profile}}"
         }
       ]
     },
     {
       "id": 8,
       "type": "state-timeline",
-      "title": "Loaded preset",
-      "description": "1 while the named preset was loaded on two consecutive polls of the exporter, which scrapes only then; the router row is 1 while the router answered.",
+      "title": "Loaded profile",
+      "description": "1 while the named profile was loaded on two consecutive polls of the exporter, which scrapes only then; the router row is 1 while the router answered.",
       "datasource": {
         "type": "prometheus",
         "uid": "tokencrate-victoriametrics"
@@ -490,8 +490,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (preset) (tokencrate_preset_loaded{preset!=\"\"})",
-          "legendFormat": "{{preset}}"
+          "expr": "max by (profile) (tokencrate_profile_loaded{profile!=\"\"})",
+          "legendFormat": "{{profile}}"
         },
         {
           "refId": "B",
@@ -504,7 +504,7 @@
       "id": 9,
       "type": "timeseries",
       "title": "GPU utilization and memory (LLM_GPU=true)",
-      "description": "From dcgm-exporter, only with the dashboard-gpu profile; a CPU host shows no data.",
+      "description": "From dcgm-exporter, only with the dashboard-gpu Compose profile; a CPU host shows no data.",
       "datasource": {
         "type": "prometheus",
         "uid": "tokencrate-victoriametrics"
@@ -591,7 +591,7 @@
       "id": 10,
       "type": "timeseries",
       "title": "GPU power and temperature",
-      "description": "From dcgm-exporter, only with the dashboard-gpu profile.",
+      "description": "From dcgm-exporter, only with the dashboard-gpu Compose profile.",
       "datasource": {
         "type": "prometheus",
         "uid": "tokencrate-victoriametrics"

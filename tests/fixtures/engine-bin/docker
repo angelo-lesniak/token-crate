@@ -4,7 +4,7 @@ makes and records every `compose` invocation on stdout so tests can check the
 routing; no container ever runs. Behaves as `podman` or `docker` from its
 own file name. Controls (environment variables):
   FAKE_ENGINE_LLAMA_RUNNING=true    `ps` lists one running llama container
-  FAKE_ENGINE_UI_SET=<set>          `ps` lists that set's UI pair (FAKE_ENGINE_UI_PORT its published port,
+  FAKE_ENGINE_UI=<name>           `ps` lists that UI's pair (FAKE_ENGINE_UI_PORT its published port,
                                     FAKE_ENGINE_UI_EGRESS=1 the egress label on its UI container)
   FAKE_ENGINE_CONFIG_SHA256=<digest>  `inspect` reports this config label (default: rendered digest, or empty if absent)
   FAKE_ENGINE_STATE=<status>        `inspect` reports this .State.Status
@@ -55,9 +55,9 @@ def trace(kind):
     print(
         f"{kind} stdin={stdin_kind()} project={os.environ.get('LLM_AGENT_PROJECT_DIR', 'unset')} "
         f"home={os.environ.get('TOKENCRATE_AGENT_HOME', 'unset')} "
-        f"preset={os.environ.get('TOKENCRATE_PRESET', 'unset')} "
+        f"profile={os.environ.get('TOKENCRATE_PROFILE', 'unset')} "
         f"sha={os.environ.get('TOKENCRATE_CONFIG_SHA256', 'unset')} "
-        f"skill_sets={os.environ.get('LLM_SKILL_SETS', 'unset')} "
+        f"skills={os.environ.get('TOKENCRATE_SKILLS', 'unset')} "
         f"{credentials()} args=" + " ".join(shlex.quote(item) for item in arguments)
     )
 
@@ -89,9 +89,9 @@ elif first == "ps":
     )
     if os.environ.get("FAKE_ENGINE_LLAMA_RUNNING") == "true" and service in ("", "llama"):
         print("fake-llama-container")
-    ui = os.environ.get("FAKE_ENGINE_UI_SET", "")
+    ui = os.environ.get("FAKE_ENGINE_UI", "")
     if ui:
-        # The wrapper's fixed container names for the set's UI and forwarder.
+        # The wrapper's fixed container names for the UI and its forwarder.
         for role, name in (("agent-ui", f"tokencrate-ui-{ui}"), ("ui-forward", f"tokencrate-ui-forward-{ui}")):
             if service in ("", role):
                 print(name)
@@ -109,7 +109,7 @@ elif first == "inspect":
             "com.docker.compose.service": service,
         }
         if service != "llama":
-            labels["io.tokencrate.ui-set"] = os.environ.get("FAKE_ENGINE_UI_SET", "")
+            labels["io.tokencrate.ui"] = os.environ.get("FAKE_ENGINE_UI", "")
             if service == "agent-ui" and os.environ.get("FAKE_ENGINE_UI_EGRESS"):
                 labels["io.tokencrate.ui-egress"] = "1"
         port = (

@@ -97,7 +97,7 @@ elif [[ -z "$egress" ]]; then
   report ok 'no name resolution (example.com does not resolve)'
 fi
 
-# The wrapper discovers every active UI set, including custom sets. Probe
+# The wrapper discovers every active UI, including private ones. Probe
 # both DNS names and effective container addresses; DNS failure alone is
 # not proof that an address is unreachable. Without a running UI there is
 # nothing to probe, which the report says rather than passing silently.
@@ -169,12 +169,12 @@ else
 fi
 
 # A session with a route out gets the judge by address or not at all: a
-# name would go to whichever resolver answers it. Offline, the judge set's
+# name would go to whichever resolver answers it. Offline, the judge feature's
 # own check expects the name, which resolves on the internal networks only.
 if [[ -n "$egress" ]]; then
   judge_url=${TOKENCRATE_JUDGE_URL:-}
   if [[ -z "$judge_url" ]]; then
-    report ok 'no judge URL (no judge service running, or no judge set selected)'
+    report ok 'no judge URL (no judge service running, or no judge feature selected)'
   elif [[ "$judge_url" =~ ^http://[0-9]{1,3}(\.[0-9]{1,3}){3}:8080$ ]]; then
     report ok "the judge is given by address: $judge_url"
   else
@@ -207,27 +207,28 @@ if [[ "${TOKENCRATE_AGENT:-}" == omp ]]; then
   fi
 fi
 
-# --- Agent sets: what a selected set ships must run for the container user
-# --- with no route out, so the set checks are an offline session's.
+# --- Features: what a selected feature or UI ships must run for the
+# --- container user with no route out, so their checks are an offline
+# --- session's.
 if [[ "${TOKENCRATE_AGENT:-}" == pi && -z "$egress" ]]; then
   packages=$(jq -r '.packages | length' "$HOME/.pi/agent/settings.json")
   if [[ -f "$HOME/.pi/agent/AGENTS.md" ]]; then
-    report ok "agent sets seeded: $packages pi package(s) and the tools note"
+    report ok "features seeded: $packages pi package(s) and the tools note"
   else
-    report fail 'the tools note of the agent sets is not seeded (AGENTS.md is missing)'
+    report fail 'the tools note of the features is not seeded (AGENTS.md is missing)'
   fi
-  # Each selected set's `check` lines, rendered into one script per set,
-  # run as the container user in a scratch directory with no route out;
-  # the last line a script prints is its report.
+  # The `check` lines of each selected feature and UI, rendered into one
+  # script each, run as the container user in a scratch directory with no
+  # route out; the last line a script prints is its report.
   for script in "${TOKENCRATE_CHECKS_DIR:-/opt/tokencrate/checks}"/*; do
     [[ -f "$script" ]] || continue
-    set_name=${script##*/}
+    entry_name=${script##*/}
     scratch=$(mktemp -d)
     if output=$(cd "$scratch" && CHECK_DIR=$scratch bash -e -o pipefail "$script" 2>&1); then
-      report ok "$set_name: ${output##*$'\n'}"
+      report ok "$entry_name: ${output##*$'\n'}"
     else
       last=${output##*$'\n'}
-      report fail "$set_name: ${last:-the check script failed without output}"
+      report fail "$entry_name: ${last:-the check script failed without output}"
     fi
     rm -rf "$scratch"
   done

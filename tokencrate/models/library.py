@@ -44,7 +44,7 @@ def destination_path(models_root: Path, destination: str, roots: tuple[Path, ...
         raise TokenCrateError(f"destination uses a dangling directory symlink: {destination}")
     if not is_within(ancestor.resolve(strict=True), roots):
         raise TokenCrateError(
-            f"destination escapes the model storage: {destination}; keep symlink targets below the models directory"
+            f"destination escapes the model storage: {destination}; keep symlink targets below the weights directory"
         )
     if path.is_symlink():
         resolved = path.resolve(strict=False)
@@ -55,7 +55,7 @@ def destination_path(models_root: Path, destination: str, roots: tuple[Path, ...
 
 @contextlib.contextmanager
 def model_download_lock(models_root: Path):
-    lock_path = models_root / ".tokencrate-model-set.lock"
+    lock_path = models_root / ".tokencrate-weights.lock"
     if lock_path.is_symlink():
         raise TokenCrateError(f"refusing unsafe lock symlink: {lock_path}")
     flags = os.O_RDWR | os.O_CREAT
@@ -64,11 +64,11 @@ def model_download_lock(models_root: Path):
     descriptor = os.open(lock_path, flags, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            raise TokenCrateError(f"model-set lock is not a regular file: {lock_path}")
+            raise TokenCrateError(f"weights lock is not a regular file: {lock_path}")
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise TokenCrateError("another model-set download is using this models directory") from error
+            raise TokenCrateError("another weights download is using this weights directory") from error
         yield
     finally:
         os.close(descriptor)
@@ -240,5 +240,5 @@ def require_free_space(models_root: Path, pending: list[PendingFile]) -> None:
     if needed > free:
         raise TokenCrateError(
             f"the selected files need {needed / 1_000_000_000:.1f} GB but only "
-            f"{free / 1_000_000_000:.1f} GB are free below {models_root}; make room or fetch fewer sets"
+            f"{free / 1_000_000_000:.1f} GB are free below {models_root}; make room or fetch fewer weights"
         )

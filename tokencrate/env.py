@@ -40,7 +40,7 @@ TOKEN_KEY = "HF_TOKEN"
 # Host paths, resolved from the repository root when relative and to their
 # real path always, so the mounts below them and the symbolic-link checks
 # above them see one spelling of a directory.
-PATH_KEYS = ("LLM_MODELS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE")
+PATH_KEYS = ("LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE")
 # The switches the wrapper itself reads (Compose reads the rest as text):
 # a misspelling must not silently mean false.
 BOOLEAN_KEYS = ("LLM_GPU", "LLM_DASHBOARD", "LLM_MEMORY_SERVER", "LLM_JUDGE_SERVER")
@@ -74,8 +74,8 @@ WRAPPER_PIN_KEYS = ("LLAMA_CPP_TAG", "CUDA_MIN_DRIVER_MAJOR")
 PIN_VALUE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 # The llama.cpp build number at the end of the server image tag
 # (server-cuda13-b10920); services/llama/Dockerfile asserts the same suffix
-# against the pulled image, and the renderer compares it with what a model
-# set requires.
+# against the pulled image, and the renderer compares it with what
+# weights require.
 LLAMA_BUILD_SUFFIX_RE = re.compile(r"-b([1-9][0-9]*)$")
 
 
@@ -230,8 +230,8 @@ class Settings:
         return self.values.get(key, default)
 
     @property
-    def models_dir(self) -> Path:
-        return Path(self.values["LLM_MODELS_DIR"])
+    def weights_dir(self) -> Path:
+        return Path(self.values["LLM_WEIGHTS_DIR"])
 
     @property
     def agents_dir(self) -> Path:
@@ -250,8 +250,8 @@ class Settings:
         return Path(self.values["LLM_CLOUD_KEYS_FILE"])
 
     @property
-    def default_preset(self) -> str:
-        return self.values["LLM_DEFAULT_PRESET"]
+    def default_profile(self) -> str:
+        return self.values["LLM_DEFAULT_PROFILE"]
 
     @property
     def gpu(self) -> bool:
@@ -303,15 +303,16 @@ class Settings:
         shared = {"mounted": True, "created_by_init": True, "refuses_projects": True, "refuses_keys": True}
         return (
             HostPath("the TokenCrate checkout", root, refuses_projects=True),
-            HostPath("the models directory", self.models_dir, "LLM_MODELS_DIR", writable=True, **shared),
+            HostPath("the weights directory", self.weights_dir, "LLM_WEIGHTS_DIR", writable=True, **shared),
             HostPath("the agents directory", self.agents_dir, "LLM_AGENTS_DIR", writable=True, **shared),
             HostPath("the skills directory", self.skills_dir, "LLM_SKILLS_DIR", writable=True, **shared),
             HostPath("the private skills directory", self.local_skills_dir, "LLM_LOCAL_SKILLS_DIR", **shared),
             # Agent containers mount config/agents; the image build's context
-            # is the .dockerignore allowlist: services, config/agent-sets,
-            # local/agent-sets, build/agents/pi.
+            # is the .dockerignore allowlist: services, config/features,
+            # local/features, config/uis, local/uis, build/agents/pi.
             HostPath("the shipped configuration", root / "config", refuses_keys=True),
-            HostPath("the private agent sets", root / "local" / "agent-sets", refuses_keys=True),
+            HostPath("the private features", root / "local" / "features", refuses_keys=True),
+            HostPath("the private UIs", root / "local" / "uis", refuses_keys=True),
             HostPath("the services directory", root / "services", refuses_keys=True),
             HostPath("the rendered pi images", root / "build" / "agents" / "pi", refuses_keys=True),
             HostPath("the cloud keys file", self.cloud_keys_file, "LLM_CLOUD_KEYS_FILE", refuses_projects=True),
@@ -327,8 +328,8 @@ class Settings:
         value, and the calling user as the container identity. The token is
         in none of those (`load` moved it into `hf_token`). Exporting the
         effective values keeps Compose from applying a default of its own;
-        otherwise an omitted `LLM_SKILL_SETS` line would make pre-flight
-        require the default sets while the entrypoint links none."""
+        otherwise an omitted `LLM_SKILL_SETS` line would make the pre-flight
+        resolve the default skill sets while Compose saw another value."""
         env = dict(self.file_values)
         env.update(self.environ)
         for key in PIN_KEYS:

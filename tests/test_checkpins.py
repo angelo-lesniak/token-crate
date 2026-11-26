@@ -190,8 +190,8 @@ class RegistryResolverTests(unittest.TestCase):
             return answer
 
         cases = {
-            "pi-web 0.20.0 pins pi 0.87.0: upgrade the pi-web set to it with PI_VERSION": {"version": "0.20.0"},
-            "pi-web 0.19.0 pins pi 0.86.0: raise PI_VERSION only to 0.86.0, with the pi-web set upgraded to 0.19.0": {
+            "pi-web 0.20.0 pins pi 0.87.0: upgrade the pi-web UI to it with PI_VERSION": {"version": "0.20.0"},
+            "pi-web 0.19.0 pins pi 0.86.0: raise PI_VERSION only to 0.86.0, with the pi-web UI upgraded to 0.19.0": {
                 "version": "0.19.0"
             },
             "pi-web 0.18.0, its newest release, pins pi 0.85.1: keep PI_VERSION until pi-web pins a newer pi": {
@@ -412,18 +412,18 @@ class ReportTests(unittest.TestCase):
             "The resolved pins are the latest eligible.\n",
         )
 
-    def test_model_sets_waiting_for_a_newer_build_are_listed_under_llama_cpp(self) -> None:
+    def test_weights_catalog_waiting_for_a_newer_build_are_listed_under_llama_cpp(self) -> None:
         newer = checkpins.Resolution(
             "LLAMA_CPP_TAG", "server-cuda13-b1", "server-cuda13-b2", ("  llama.cpp build b1 -> b2: x",)
         )
-        waits = ("model set glm waits for an unreleased llama.cpp build (pinned: b1)",)
+        waits = ("weights glm waits for an unreleased llama.cpp build (pinned: b1)",)
         with mock.patch.dict(checkpins.RESOLVERS, {"LLAMA_CPP_TAG": mock.Mock(return_value=newer)}, clear=True):
             output = checkpins.check("llama-cpp", PINS, waits=waits)
         self.assertTrue(
             output.startswith(
                 "llama-cpp: server-cuda13-b1 -> server-cuda13-b2\n"
                 "  llama.cpp build b1 -> b2: x\n"
-                "  model set glm waits for an unreleased llama.cpp build (pinned: b1)\n"
+                "  weights glm waits for an unreleased llama.cpp build (pinned: b1)\n"
                 "\nPaste into pins.env:\n"
             ),
             output,
@@ -434,13 +434,13 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(
             output,
             "llama-cpp: server-cuda13-b1 (latest eligible)\n"
-            "  model set glm waits for an unreleased llama.cpp build (pinned: b1)\n"
+            "  weights glm waits for an unreleased llama.cpp build (pinned: b1)\n"
             "pins.env has the latest eligible pins.\n",
         )
         # The wait concerns the llama.cpp pin only.
         resolvers = {"NODE_TAG": mock.Mock(return_value=current("NODE_TAG", "24.21.0-trixie-slim"))}
         with mock.patch.dict(checkpins.RESOLVERS, resolvers, clear=True):
-            self.assertNotIn("model set", checkpins.check("node", PINS, waits=waits))
+            self.assertNotIn("weights", checkpins.check("node", PINS, waits=waits))
 
     def test_reports_latest_eligible_pins_without_a_paste_block(self) -> None:
         resolver = mock.Mock(return_value=current("NODE_TAG", "24.21.0-trixie-slim"))

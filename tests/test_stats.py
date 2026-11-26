@@ -66,7 +66,7 @@ PI_SESSION = "\n".join(
             message={"role": "toolResult", "toolName": "read", "isError": False},
         ),
         "{not json",
-        # Timed by the metrics set's extension, in oh-my-pi's fields.
+        # Timed by the metrics feature's extension, in oh-my-pi's fields.
         assistant("tokencrate", "qwen-fixture", "stop", tokens(400, 100, 16000), "16:01:00", ttft=300, duration=900),
         entry(type="compaction", id="c", tokensBefore=16500, summary="TOPSECRET-SUMMARY"),
         # Another extension's entry, and timing fields that are not numbers.
@@ -155,9 +155,9 @@ class StatsReportTests(unittest.TestCase):
         self.assertIn("| Context p50 | Context p90 | Context max | over 16K | over 32K | over 48K |", text)
         self.assertIn("| TTFT p50 ms | TTFT p90 ms | Duration p50 ms | Duration p90 ms |", text)
         self.assertIn("\n## Definitions\n\n- **Context**: one request as the server saw it", text)
-        self.assertIn("\n- **Slot**: the context one request may use on a rendered preset", text)
-        # Without a rendered preset file the fit table is its note.
-        self.assertIn("## Preset fit\n\nNo rendered presets: `up` renders them", text)
+        self.assertIn("\n- **Slot**: the context one request may use on a rendered profile", text)
+        # Without a rendered pi model list the fit table is its note.
+        self.assertIn("## Profile fit\n\nNo rendered profiles: `up` renders them", text)
         # Requests: input and output are summed once per request; the context
         # columns are nearest-rank percentiles and the >16K/32K/48K shares.
         self.assertIn("| pi | 4 | 5900 | 450 | 74% | 2050 | 16500 | 16500 | 25% | 0% | 0% |", text)
@@ -195,16 +195,16 @@ class StatsReportTests(unittest.TestCase):
             "3 sessions, 6 requests, all agents, all time; 3 sessions and 6 requests in the last 24 h",
         )
 
-    def test_the_preset_fit_table_judges_every_rendered_slot(self) -> None:
+    def test_the_profile_fit_table_judges_every_rendered_slot(self) -> None:
         # The fixture's contexts reach 19,160 tokens: a 16K slot would have
         # refused three of the six requests (two sessions' peaks), a 32K
-        # slot none. Rows are sorted by preset name.
+        # slot none. Rows are sorted by profile name.
         sessions = stats.read_sessions(self.agents_dir)
         self.assertEqual(tables.fit_verdict(sessions, 16384), (3, 2, False))
         self.assertEqual(tables.fit_verdict(sessions, 32768), (0, 0, True))
         text = stats.report(sessions, slots={"ci-small": 32768, "ci-tiny": 16384})
         self.assertIn(
-            "| Preset | Slot | Requests over slot | Sessions over slot | Fit |\n| --- | ---: | ---: | ---: | --- |\n"
+            "| Profile | Slot | Requests over slot | Sessions over slot | Fit |\n| --- | ---: | ---: | ---: | --- |\n"
             "| ci-small | 32768 | 0 | 0 | fits |\n| ci-tiny | 16384 | 3 | 2 | too small |",
             text,
         )
@@ -376,8 +376,8 @@ class StatsCommandTests(unittest.TestCase):
         result = self.scratch.run("stats", PATH="/usr/bin:/bin")
         self.assertEqual(result.returncode, 1)
         self.assertIn("no agent transcripts below", result.stderr)
-        result = self.scratch.run("stats", "--preset", "x")
-        self.assertIn("--preset is only valid with doctor, smoke, agent, or ui", result.stderr)
+        result = self.scratch.run("stats", "--profile", "x")
+        self.assertIn("--profile is only valid with doctor, smoke, agent, or ui", result.stderr)
         result = self.scratch.run("stats", "extra")
         self.assertIn("unexpected argument for stats: extra", result.stderr)
         result = self.scratch.run("stats", "--port", "4210")

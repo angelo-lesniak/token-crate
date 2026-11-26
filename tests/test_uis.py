@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tests.support import Scratch, free_port
-from tokencrate import TokenCrateError, agentsets, engine, env, uis
+from tokencrate import TokenCrateError, engine, env, features, uis
 
 
 def container(name: str, role: int = 0, port: str = "4224", project: str = "tokencrate", access: str = "") -> dict:
@@ -43,21 +43,21 @@ class UiTests(unittest.TestCase):
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
         self.settings = env.load(
-            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PRESET="qwen3.8-27b-q4-mtp-2x128k")
+            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
         )
         self.engine = engine.Engine("docker", self.settings)
 
     def test_the_host_port_is_the_manifests_unless_port_names_one(self):
-        # --port for one launch, else the manifest's host_port; a set
+        # --port for one launch, else the manifest's host_port; a UI
         # without one needs --port. No setting takes part.
         entry = uis.ui_entry(self.settings, "pi-web")
         self.assertEqual(uis.host_port(entry, ""), "4224")
         self.assertEqual(uis.host_port(entry, "54224"), "54224")
         custom = dataclasses.replace(entry, name="custom", ui=dataclasses.replace(entry.ui, host_port=None))
-        with self.assertRaisesRegex(TokenCrateError, "^UI set custom declares no host_port; pass --port$"):
+        with self.assertRaisesRegex(TokenCrateError, "^UI custom declares no host_port; pass --port$"):
             uis.host_port(custom, "")
         self.assertEqual(uis.host_port(custom, "4444"), "4444")
-        with self.assertRaisesRegex(TokenCrateError, "agent set coding is not a UI set"):
+        with self.assertRaisesRegex(TokenCrateError, "coding is a feature, not a ui"):
             uis.ui_entry(self.settings, "coding")
         local = self.scratch.root / ".env"
         local.write_text("LLM_UI_PORT_PI_WEB=4444\n")
@@ -198,7 +198,7 @@ class UiTests(unittest.TestCase):
             self.engine.compose = Mock()
             with self.assertRaisesRegex(TokenCrateError, "failed readiness"):
                 uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project))
-            # The set's own pair is replaced after the build; the UI and the
+            # The UI's own pair is replaced after the build; the UI and the
             # forwarder start under their fixed names, the UI alone under
             # the overlay when asked; a failed pair stays for logs.
             removed.assert_called_once_with(running)
@@ -212,9 +212,9 @@ class UiTests(unittest.TestCase):
             )
             self.assertNotIn("egress", calls[2].kwargs)
             self.assertFalse(any("down" in call.args for call in calls))
-            self.assertEqual(calls[1].kwargs["TOKENCRATE_UI_SET"], "pi-web")
+            self.assertEqual(calls[1].kwargs["TOKENCRATE_UI"], "pi-web")
             self.assertEqual(calls[2].kwargs["TOKENCRATE_UI_HOST_PORT"], "4224")
-            self.assertEqual(agentsets.load_set(self.scratch.root, "pi-web").ui.host_port, 4224)
+            self.assertEqual(features.load_ui(self.scratch.root, "pi-web").ui.host_port, 4224)
 
     def test_the_printed_address_opens_the_project(self):
         entry = uis.ui_entry(self.settings, "pi-web")
@@ -228,8 +228,8 @@ class UiTests(unittest.TestCase):
         self.assertEqual(uis.address(plain, "4224", Path("/srv/x")), "http://127.0.0.1:4224/")
 
     def test_a_name_held_by_another_checkout_is_refused_and_its_container_kept(self):
-        # The fixed names are not project-scoped. This project owns no UI
-        # of the set, yet another project's container holds the name: the
+        # The fixed names are not project-scoped. This project owns no
+        # pi-web container, yet another project's container holds the name: the
         # failed `run` would stop that UI in its unwind, so the launch
         # refuses before removing or running anything.
         ui_name = uis.container_names("pi-web")[0]
@@ -272,7 +272,7 @@ class UiTests(unittest.TestCase):
         )
 
     def test_all_ui_names_and_addresses_are_containment_targets(self):
-        # The UI of a set started with --egress or --cloud marks its name
+        # A UI started with --egress or --cloud marks its name
         # and its default-network address for expected DNS resolution.
         # Every target must still refuse TCP connections.
         owned = [container("custom", access="egress"), container("custom", 1), container("other", 1)]

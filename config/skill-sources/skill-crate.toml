@@ -1,0 +1,30 @@
+schema = 1
+description = "SkillCrate: documentation, orchestration, game design, and UX design skills (MIT)"
+repository = "https://github.com/angelo-lesniak/skill-crate"
+# TODO(pin): the SkillCrate commit that adds orchestrating, game-design, and
+# ux-design; the digests below are those of that tree.
+commit = "0000000000000000000000000000000000000000"
+license = "MIT"
+
+# Refresh with: bash bin/tokencrate skills status skill-crate, and recompute
+# the digests for a new commit as CONTRIBUTING.md describes.
+
+[[skill]]
+name = "documentation-guidelines"
+path = "skills/documentation-guidelines"
+sha256 = "a7b72db2d63ad421cadee2faba4e4e11f256b8fb0cb090f4771984bc09bf9e48"
+
+[[skill]]
+name = "orchestrating"
+path = "skills/orchestrating"
+sha256 = "90ffda44b65b9a6ea2b87fd13b9c016ae585f567638b283d14dc6480d21fc32c"
+
+[[skill]]
+name = "game-design"
+path = "skills/game-design"
+sha256 = "e7b067e3110e592c11a40d6d6ac6862d854208db47d08d1f366af9f4e50158ff"
+
+[[skill]]
+name = "ux-design"
+path = "skills/ux-design"
+sha256 = "8a72803a710c39de5ad72c5b5f3bc18d28c4bc6c44a046881d9db57e22a9943c"

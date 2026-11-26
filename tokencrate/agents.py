@@ -16,10 +16,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import presets
+from . import features, profiles
 from .engine import Engine
 from .env import Settings
-from .session import plan, resolve_project_directory
+from .session import SkillRequest, plan, resolve_project_directory
 
 
 def terminal_is_ours() -> bool:
@@ -38,16 +38,17 @@ def terminal_is_ours() -> bool:
 def run_agent(
     settings: Settings,
     engine: Engine,
-    configuration: presets.Configuration,
+    configuration: profiles.Configuration,
     agent: str,
     *,
-    preset: str,
+    profile: str,
     project_dir: str,
     egress: bool,
     arguments: list[str],
-    sets: str | None = None,
+    feature_names: str | None = None,
     cloud: bool = False,
     memory: str = "",
+    skill_request: SkillRequest | None = None,
 ) -> int:
     """One foreground session; its status is the agent's. The CLI has
     refused `cloud` and `memory` for oh-my-pi before this. Nothing here holds the stack
@@ -55,7 +56,17 @@ def run_agent(
     the build is content-addressed, and the session is the user's."""
     project = resolve_project_directory(settings, project_dir)
     launch = plan(
-        settings, engine, configuration, agent, preset, project, sets=sets, egress=egress, cloud=cloud, memory=memory
+        settings,
+        engine,
+        configuration,
+        agent,
+        profile,
+        project,
+        feature_names=feature_names,
+        egress=egress,
+        cloud=cloud,
+        memory=memory,
+        skill_request=skill_request,
     )
     launch.build(engine)
     # Compose `run` replaces the image command, so name the agent binary
@@ -67,13 +78,15 @@ def run_agent(
 def agent_check(
     settings: Settings,
     engine: Engine,
-    configuration: presets.Configuration,
+    configuration: profiles.Configuration,
     agent: str,
-    preset: str,
+    profile: str,
     *,
     ui_targets: str,
-    sets: str | None = None,
+    feature_names: str | None = None,
     egress: bool = False,
+    skill_request: SkillRequest | None = None,
+    ui_name: str = "",
 ) -> int:
     """Prove from inside an agent container that the model is reachable and
     that there is no route out, no browser-UI peer, and on Docker no gateway
@@ -89,7 +102,10 @@ def agent_check(
     finding, the gateway probe does not apply, and what still must not be
     reachable is a browser UI, including one started with --egress or
     --cloud. No provider key is passed
-    either way, so the check never carries a credential."""
+    either way, so the check never carries a credential.
+
+    `ui_name` builds that UI into the checked image, so its `check` lines
+    run too; the container is still a terminal agent's, not the UI's."""
     # A real path: the retained mounts below it refuse a linked ancestor.
     scratch = Path(os.path.realpath(tempfile.mkdtemp(prefix="tokencrate-agent-check-")))
     try:
@@ -99,11 +115,13 @@ def agent_check(
             engine,
             configuration,
             agent,
-            preset,
+            profile,
             scratch / "project",
-            sets=sets,
+            feature_names=feature_names,
             egress=egress,
             home=scratch / "home",
+            skill_request=skill_request,
+            checked_ui=features.load_ui(settings.root, ui_name) if ui_name else None,
         )
         launch.build(engine)
         gateway = "" if egress else engine.network_gateway("agents")

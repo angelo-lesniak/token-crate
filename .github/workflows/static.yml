@@ -35,7 +35,7 @@ jobs:
         run: bash tests/static.sh
 
       - name: Lint Dockerfiles
-        # The pi Dockerfile the gate rendered above (the empty agent-set
+        # The pi Dockerfile the gate rendered above (the empty feature
         # selection) is the artifact the pi image builds from.
         run: |
           for dockerfile in services/llama/Dockerfile services/agents/Dockerfile build/agents/pi/*/Dockerfile; do

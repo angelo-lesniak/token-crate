@@ -21,8 +21,8 @@ it cannot use literally (an unquoted `$` or ` #`, or a leading `~`), a
 key set twice, and an empty `LLM_*_DIR` or `LLM_CLOUD_KEYS_FILE`; each
 refusal names the key and the rule. A key that `.env.example` does not
 list is reported as ignored at every start. The comma-separated lists
-(`LLM_SKILL_SETS`, `LLM_AGENT_SETS`, and `--sets`) ignore spaces, empty
-entries, and repeats.
+(`LLM_FEATURES`, `LLM_SKILL_SETS`, `LLM_SKILLS`, and the flags that
+replace them) ignore spaces, empty entries, and repeats.
 
 A storage directory must not be or contain the checkout, whose `.env`
 would otherwise be mounted into every agent container. The container
@@ -38,11 +38,11 @@ so select a local Docker context or Podman connection first.
 | `LLM_DASHBOARD`, `LLM_DASHBOARD_PORT`, `LLM_MEMORY_SERVER`, `LLM_JUDGE_SERVER` | The next `up`; `up` with a service off leaves a running one in place, and `down` removes it. `agent pi --memory` reads `LLM_MEMORY_SERVER` at its start |
 | `COMPOSE_PROJECT_NAME` | The next command, which addresses a new project and leaves the old stack running on its ports; run `down` before changing it |
 | `LLM_PORT` | The next `up`; `status`, `smoke`, and `bench` use the new value at once, so run `up` first |
-| `LLM_DEFAULT_PRESET` | The next `up` for the preset loaded at start; the next command for the commands that use it without `--preset` |
-| `LLM_SKILL_SETS`, `LLM_AGENT_SETS`, `LLM_PROJECT_ROOTS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `UMASK`, `LLM_AGENT_TMPFS_SIZE`, and the [agent settings files](agents.md#agent-configuration) | The next `agent`, `ui`, or `smoke --agent` start; running sessions keep their values |
+| `LLM_DEFAULT_PROFILE` | The next `up` for the profile loaded at start; the next command for the commands that use it without `--profile` |
+| `LLM_FEATURES`, `LLM_SKILL_SETS`, `LLM_SKILLS`, `LLM_PROJECT_ROOTS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `UMASK`, `LLM_AGENT_TMPFS_SIZE`, and the [agent settings files](agents.md#agent-configuration) | The next `agent`, `ui`, or `smoke --agent` start; running sessions keep their values |
 | `LLM_CLOUD_KEYS_FILE` and the file's contents | The next `agent --cloud` or `ui --cloud` start |
-| `LLM_MODELS_DIR`, `LLM_AGENTS_DIR`, `LLM_SKILLS_DIR`, `LLM_LOCAL_SKILLS_DIR`, `CONTAINER_ENGINE` | The next command; a running llama container keeps its mounts until `up` recreates it. While a stack runs, a `CONTAINER_ENGINE` other than the one in `build/stack.json` is refused until `down` |
-| `HF_TOKEN` | The next `models fetch`, `models draft`, or `up --model-sets` |
+| `LLM_WEIGHTS_DIR`, `LLM_AGENTS_DIR`, `LLM_SKILLS_DIR`, `LLM_LOCAL_SKILLS_DIR`, `CONTAINER_ENGINE` | The next command; a running llama container keeps its mounts until `up` recreates it. While a stack runs, a `CONTAINER_ENGINE` other than the one in `build/stack.json` is refused until `down` |
+| `HF_TOKEN` | The next `weights fetch`, `weights draft`, or `up --weights` |
 
 ## Ports
 
@@ -54,7 +54,7 @@ does not.
 | --- | --- | --- | --- |
 | API | The model server's API and the built-in chat UI | `LLM_PORT` | `4207` |
 | Dashboard | Grafana, with `LLM_DASHBOARD=true` | `LLM_DASHBOARD_PORT`, which must differ from `LLM_PORT` | `4211` |
-| Browser UI | One UI set's forwarder | `--port` of [`ui <set>`](cli.md#ui), else the manifest's `host_port` | `4224` for `pi-web` |
+| Browser UI | One UI's forwarder | `--port` of [`ui <name>`](cli.md#ui), else the manifest's `host_port` | `4224` for `pi-web` |
 | Stats page | `stats --serve`, a host process | `--port` of [`stats`](cli.md#stats) | `4210` |
 
 ## Built-in chat UI
@@ -67,14 +67,14 @@ reads the file at startup, so after editing it run `down`, then `up`;
 
 ## Dashboard
 
-With `LLM_DASHBOARD=true`, [`up`](cli.md#up) starts the Compose profile
-`dashboard` beside the model server: Grafana on `LLM_DASHBOARD_PORT`,
+With `LLM_DASHBOARD=true`, [`up`](cli.md#up) starts the dashboard
+services beside the model server: Grafana on `LLM_DASHBOARD_PORT`,
 VictoriaMetrics, which keeps the samples under `data/dashboard/victoria/`
 for 90 days, an exporter for the model server's counters, and, with
 `LLM_GPU=true`, NVIDIA's dcgm-exporter, without which the GPU panels show
-no data. The exporter reads the counters only of a preset the router
+no data. The exporter reads the counters only of a profile the router
 reported loaded on two consecutive polls, because a request for another
-preset would load it. It is also Grafana's only way to the samples: a
+profile would load it. It is also Grafana's only way to the samples: a
 query gate that forwards the Prometheus read paths and refuses
 everything else.
 
@@ -85,7 +85,7 @@ query gate refuses writes and deletions. A dashboard is a JSON file
 under `config/dashboard/grafana/dashboards/`; after editing or adding
 one, run `down`, then `up`. [Privacy and
 containment](privacy.md#telemetry-switches) lists what TokenCrate
-switches off in Grafana. Without the profile, the
+switches off in Grafana. Without the dashboard, the
 live panel of [`stats --serve`](cli.md#stats) shows the same counters
 for the last ten minutes.
 
@@ -101,23 +101,24 @@ reach each service.
 
 | Default path | Contents |
 | --- | --- |
-| `data/models/<owner>/<repository>/<source>` | Model library (`LLM_MODELS_DIR`); `<source>` is the manifest's path of the file |
-| `data/models/.../<file>.tokencrate-verified` | Verification stamp of a model file ([`models`](cli.md#models) says when it is trusted) |
+| `data/weights/<owner>/<repository>/<source>` | Model library (`LLM_WEIGHTS_DIR`); `<source>` is the manifest's path of the file |
+| `data/weights/.../<file>.tokencrate-verified` | Verification stamp of a model file ([`weights`](cli.md#weights) says when it is trusted) |
 | `data/agents/<agent>/<project>-<hash>/` | Retained state per agent and project; only the subdirectories listed below are mounted |
 | `data/agents/pi/memory/` | The memory store of `agent pi --memory global`, shared by all projects |
 | `data/agents/hindsight/` | The [memory server](#memory-server-and-judge-service)'s database |
-| `data/skills/<set>/<skill>/` | Fetched skill sets |
-| `local/skills/<skill>/SKILL.md` | Private skills, read-only in agents |
+| `data/skills/<source>/<skill>/` | Fetched skills (`LLM_SKILLS_DIR`) |
+| `local/skills/<skill>/SKILL.md` | Private skills (`LLM_LOCAL_SKILLS_DIR`), read-only in agents |
+| `local/features/<name>/`, `local/uis/<name>/`, `local/skill-sets/<set>.toml` | Private [features and UIs](features.md) and skill sets, beside the shipped ones in `config/` |
 | `local/cloud-keys.env` | The cloud keys file (`LLM_CLOUD_KEYS_FILE`); mounted only by `agent --cloud` and `ui --cloud` |
-| `build/models.ini`, `build/agents/` | Generated router presets, agent model lists, and one `build/agents/pi/<digest>/` directory per agent-set selection |
+| `build/models.ini`, `build/agents/` | Generated router profiles, agent model lists, and one `build/agents/pi/<digest>/` directory per feature selection |
 | `build/locks/` | Locks for the steps that change the stack; never delete them ([CLI reference](cli.md) says why) |
 | `build/stack.json` | The engine and project of the running stack, written by `up` and removed by `down` |
 | `reports/` | Smoke, bench, and stats reports |
 | `data/dashboard/victoria/` | The [dashboard](#dashboard)'s samples |
 
 `data/`, `local/`, `build/`, and `reports/` are ignored by Git. To keep
-the model library on another disk, point `LLM_MODELS_DIR` at it;
-symbolic links below `LLM_MODELS_DIR` are followed only when they stay
+the model library on another disk, point `LLM_WEIGHTS_DIR` at it;
+symbolic links below `LLM_WEIGHTS_DIR` are followed only when they stay
 below that directory.
 
 Neither a `build/agents/pi/<digest>/` directory nor its image is removed
@@ -131,10 +132,10 @@ host directory are bound read-write at the same relative paths below
 
 | Agent | Retained subdirectories | Purpose |
 | --- | --- | --- |
-| pi, terminal and UI | `.pi/agent/sessions` | Transcripts shared by terminal and browser sessions; with the `roles` set, also the child sessions and `subagent-artifacts/` |
+| pi, terminal and UI | `.pi/agent/sessions` | Transcripts shared by terminal and browser sessions; with the `roles` feature, also the child sessions and `subagent-artifacts/` |
 | pi with `--memory project` | `.pi/agent/memory` | The project's memory store |
 | oh-my-pi | `.omp/agent/sessions`, `.omp/agent/blobs`, `.omp/agent/terminal-sessions`, `.omp/agent/custom-session-files` | Transcripts, their images, and the state of session selection |
-| pi UI only | The UI set's `state` directory: `.pi-web` | pi-web's sidebar state (pins, archive, project names) |
+| pi UI only | The UI's `state` directory: `.pi-web` | pi-web's sidebar state (pins, archive, project names) |
 
 The home and the two directories above the transcript directory
 (`.pi` and `.pi/agent`, or `.omp` and `.omp/agent`) are separate
@@ -194,7 +195,7 @@ reproducible: pi's dependency tree is locked by its
 packages change between rebuilds.
 
 The `tokencrate/*` image tags carry the pins and, for pi, the `<digest>`
-of the agent-set selection, which pairs the image with its
+of the feature selection, which pairs the image with its
 `build/agents/pi/<digest>/` directory. Checkouts on one engine share the
 images of equal pins and selections.
 
@@ -206,23 +207,23 @@ images of equal pins and selections.
    | --- | --- |
    | `LLAMA_CPP_TAG`, `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG`, `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
    | Every pin `pins check` prints as `no resolver`, and a new CUDA family or VictoriaMetrics/Grafana major | By hand: the image's repository is in its `image:` line in `compose.yaml` or its `FROM` line in the Dockerfile, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
-   | The versions an agent set pins | Its manifest and lockfile ([Upgrade a set](agent-sets.md#upgrade-a-set)), never `pins.env` |
+   | The versions a feature or UI pins | Its manifest and lockfile ([Features](features.md)), never `pins.env` |
 
    Update an image's tag and digest together; changing only the tag leaves
    the build on the old image. For llama.cpp, review the
    [release changes](https://github.com/ggml-org/llama.cpp/releases)
-   between the two builds, and if the new build loads a model set that
-   waits behind the [build gate](models.md#build-gate), write the build
-   number into that set.
+   between the two builds, and if the new build loads weights that
+   wait behind the [build gate](models.md#build-gate), write the build
+   number into their weights manifest.
 2. Run the checks for the changed pin:
 
    | Changed pin | Run |
    | --- | --- |
    | Every pin | `bash tests/static.sh` and `python3 tests/integration.py` |
-   | `LLAMA_CPP_TAG` | The [NVIDIA host baseline](validation.md#nvidia-host-baseline); the [router observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on); for a model set whose gate the new build opens, its presets' fallback ladder with `smoke` and `bench` |
-   | `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` (with each `--sets` selection you use) and `bash bin/tokencrate smoke --agent omp`; for `NODE_TAG`, which also runs the UI forwarder and the dashboard's exporter, also one `ui <set>` launch and, if you use it, the dashboard |
+   | `LLAMA_CPP_TAG` | The [NVIDIA host baseline](validation.md#nvidia-host-baseline); the [router observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on); for weights whose gate the new build opens, their profiles' fallback ladder with `smoke` and `bench` |
+   | `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` (with each `--features` selection you use) and `bash bin/tokencrate smoke --agent omp`; for `NODE_TAG`, which also runs the UI forwarder and the dashboard's exporter, also one `ui pi-web` launch and, if you use it, the dashboard |
    | `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `DCGM_EXPORTER_TAG` | `up` with `LLM_DASHBOARD=true`, then open Grafana |
-   | `HINDSIGHT_TAG` | `up` with `LLM_MEMORY_SERVER=true`, then an `agent pi --sets hindsight --memory project` session |
+   | `HINDSIGHT_TAG` | `up` with `LLM_MEMORY_SERVER=true`, then an `agent pi --features hindsight --memory project` session |
 
 3. Record the run as [Validation](validation.md#record-a-run)
    describes.
@@ -231,11 +232,12 @@ images of equal pins and selections.
 
 1. Run `git pull`, then `bash bin/tokencrate init` to create missing
    directories while keeping `.env`. `git diff ORIG_HEAD -- pins.env
-   .env.example config/skill-sets` shows whether a pin, a default, or a
-   skill set moved.
-2. Copy any new setting you want to override from `.env.example` into
+   .env.example config/skill-sources` shows whether a pin, a default, or
+   a skill pin moved.
+2. Copy any setting you want to override from `.env.example` into
    `.env`.
-3. When a skill set moved, run `skills fetch` for the sets in
-   `LLM_SKILL_SETS` to apply changed pins and remove obsolete skills.
+3. When a skill pin moved, run `skills fetch` for that source to apply
+   the changed pins and remove obsolete skills; until then, a start
+   warns about each selected skill that is not at its pin.
 4. Run `down`, then `up` to apply the new configuration; `up` rebuilds
    the image when its inputs changed.

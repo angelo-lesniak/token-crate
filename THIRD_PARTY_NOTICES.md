@@ -11,10 +11,10 @@ upstream software under its own licenses:
   (`@earendil-works/pi-coding-agent`, MIT) or oh-my-pi
   (`@oh-my-pi/pi-coding-agent`, MIT with vendored components under their own
   licenses);
-- the pi image adds what its selected agent sets pin, listed below; a
-  private set under `local/agent-sets` is the user's own.
+- the pi image adds what its selected features and its UI pin, listed
+  below; a private feature or UI under `local/` is the user's own.
 
-| Set | Software | License |
+| Feature or UI | Software | License |
 | --- | --- | --- |
 | `coding` | pi-lens | MIT, with bundled tree-sitter grammars and ast-grep under their own licenses |
 | `coding` | `@narumitw/pi-plan-mode`, `@juicesharp/rpiv-advisor`, and the dependencies the lockfile names | MIT |
@@ -42,10 +42,10 @@ upstream software under its own licenses:
 Anyone redistributing an image is responsible for preserving required notices
 and reviewing the licenses introduced by the pinned packages.
 
-Model-set manifests refer to model weights under their upstream licenses. Those
+Weights manifests refer to model weights under their upstream licenses. Those
 weights are downloaded to user-controlled storage and are not distributed
 under TokenCrate's MIT license. Users must review and accept each model
-license; `models fetch` prints them before writing files.
+license; `weights fetch` prints them before writing files.
 
 The repository vendors uPlot 1.6.32 under `tokencrate/stats/pages/vendor/`
 (`uPlot.iife.js` and `uPlot.min.css`; MIT; <https://github.com/leeoniya/uPlot>):
@@ -55,7 +55,7 @@ byte-for-byte the files of the published npm artifact
 saved or served stats page, so sharing a page redistributes uPlot; its
 license header opens `uPlot.iife.js` and therefore every page's copy.
 
-The [dashboard](docs/configuration.md#dashboard) profile runs two
+The [dashboard](docs/configuration.md#dashboard) Compose profile runs two
 upstream images as pinned in `pins.env`, without modifying or
 redistributing them: VictoriaMetrics (`victoriametrics/victoria-metrics`,
 Apache-2.0; <https://github.com/VictoriaMetrics/VictoriaMetrics>) and
@@ -77,5 +77,5 @@ with PostgreSQL and pgvector (PostgreSQL License).
 The shipped chat template under `config/chat-templates/` is a modified copy of
 the template embedded in the Qwen3.8 GGUF files (Apache License 2.0).
 
-Skill sets refer to third-party Agent Skills under their own licenses; the
-license identifier is recorded next to each pin.
+Skill sources refer to third-party Agent Skills under their own licenses;
+the license identifier is recorded next to each pin.

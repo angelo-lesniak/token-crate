@@ -21,8 +21,8 @@ class FakeRouter(BaseHTTPRequestHandler):
     Behavior is switched through class attributes so one server serves
     several test cases."""
 
-    MODELS = ("fixture-preset", "other")
-    N_CTX = {"fixture-preset": 4096, "other": 8192}
+    MODELS = ("fixture-profile", "other")
+    N_CTX = {"fixture-profile": 4096, "other": 8192}
     reject_mid_system = False
     tool_call = True
     ignore_effort = False
@@ -205,12 +205,12 @@ from tokencrate import probe, runtime
 
 url = sys.argv[1]
 assert json.loads(runtime.http_get(url + '/health')) == {'status': 'ok'}
-assert runtime.http_post(url + '/tokenize', {'model': 'fixture-preset'}) == ''
+assert runtime.http_post(url + '/tokenize', {'model': 'fixture-profile'}) == ''
 assert runtime.http_post(url + '/tokenize', {'model': 'missing'}) == 'HTTP 400'
 assert probe.request(url + '/health') == {'status': 'ok'}
-answer = probe.chat(url, 'fixture-preset', [{'role': 'user', 'content': 'hello'}])
+answer = probe.chat(url, 'fixture-profile', [{'role': 'user', 'content': 'hello'}])
 assert probe.message_text(answer) == 'Hello from Python.'
-assert probe.streamed_tool_call(url, 'fixture-preset')['name'] == 'get_weather'
+assert probe.streamed_tool_call(url, 'fixture-profile')['name'] == 'get_weather'
 # The ordinary urllib transport still honors the proxy for other callers.
 try:
     urllib.request.urlopen(url + '/proxy-check', timeout=5)
@@ -230,10 +230,10 @@ else:
         self.assertEqual(proxy_requests, [f"{self.url}/proxy-check"])
 
     def test_smoke_and_bench_pass_against_a_healthy_server(self):
-        results = probe.smoke(self.url, "fixture-preset", efforts=["low", "xhigh"])
+        results = probe.smoke(self.url, "fixture-profile", efforts=["low", "xhigh"])
         self.assertTrue(all(result.passed for result in results), [r.detail for r in results if not r.passed])
         # Every proxied request names the model in its body, as the router requires.
-        self.assertTrue(all(request["payload"].get("model") == "fixture-preset" for request in FakeRouter.requests))
+        self.assertTrue(all(request["payload"].get("model") == "fixture-profile" for request in FakeRouter.requests))
         self.assertEqual(
             {request["path"] for request in FakeRouter.requests},
             {"/v1/chat/completions", "/apply-template", "/tokenize"},
@@ -249,7 +249,7 @@ else:
         self.assertEqual(
             by_name["metrics counters"].detail, "3 llamacpp metric(s), including llamacpp:n_busy_slots_per_decode"
         )
-        basic = [result.name for result in probe.smoke(self.url, "fixture-preset", basic=True)]
+        basic = [result.name for result in probe.smoke(self.url, "fixture-profile", basic=True)]
         self.assertNotIn("streamed tool call", basic)
         # A toy model never emits the end-of-turn token, so judging
         # termination on it would always fail.
@@ -257,43 +257,43 @@ else:
         self.assertIn("template keeps later system messages", basic)
         # The counters are transport-level, so the tiny CI model checks them too.
         self.assertIn("metrics counters", basic)
-        facts = probe.server_facts(self.url, "fixture-preset")
+        facts = probe.server_facts(self.url, "fixture-profile")
         self.assertEqual(facts["build"], "b10920")
-        text, status = probe.smoke_report("fixture-preset", self.url, results, facts)
+        text, status = probe.smoke_report("fixture-profile", self.url, results, facts)
         self.assertEqual(status, 0)
         self.assertTrue(text.startswith("# TokenCrate smoke report\n\n- Date: "), text)
-        self.assertIn("- Preset: `fixture-preset`\n", text)
+        self.assertIn("- Profile: `fixture-profile`\n", text)
         self.assertIn(f"- Endpoint: {self.url}\n", text)
-        self.assertIn("- build: b10920\n- model_path: /models/fixture-preset.gguf\n- n_ctx: 4096\n", text)
+        self.assertIn("- build: b10920\n- model_path: /models/fixture-profile.gguf\n- n_ctx: 4096\n", text)
         self.assertIn("\n| Check | Result | Detail |\n| --- | --- | --- |\n| model listing | pass |", text)
         self.assertIn("| streamed tool call | pass |", text)
         self.assertTrue(text.endswith("|\n\nAll checks passed.\n"), text)
 
         FakeRouter.requests = []
-        rows = probe.bench(self.url, ["fixture-preset", "other"], iterations=2, long=True)
+        rows = probe.bench(self.url, ["fixture-profile", "other"], iterations=2, long=True)
         self.assertEqual(
-            [(row.preset, row.run) for row in rows],
-            [("fixture-preset", "short"), ("fixture-preset", "long"), ("other", "short"), ("other", "long")],
+            [(row.profile, row.run) for row in rows],
+            [("fixture-profile", "short"), ("fixture-profile", "long"), ("other", "short"), ("other", "long")],
         )
-        # Every row carries its own preset's facts: the second preset's
+        # Every row carries its own profile's facts: the second profile's
         # context size, not the first's.
         self.assertEqual([row.n_ctx for row in rows], [4096, 4096, 8192, 8192])
-        self.assertEqual([row.model_path for row in rows[1:3]], ["/models/fixture-preset.gguf", "/models/other.gguf"])
+        self.assertEqual([row.model_path for row in rows[1:3]], ["/models/fixture-profile.gguf", "/models/other.gguf"])
         self.assertEqual({row.build for row in rows}, {"b10920"})
         self.assertEqual(rows[0].generation_tps, 42.0)
         self.assertEqual(rows[0].iterations, 2)
         # One timings sample per iteration feeds the JSON report.
         self.assertEqual(len(rows[0].samples), 2)
         self.assertEqual(rows[0].samples[0]["predicted_per_second"], 42.0)
-        # The facts are read once per preset, right after its warm-up, so the
-        # loaded preset answers and nothing is reloaded after the measurement.
+        # The facts are read once per profile, right after its warm-up, so the
+        # loaded profile answers and nothing is reloaded after the measurement.
         sequence = [(request["path"], request["payload"]["model"]) for request in FakeRouter.requests]
-        per_preset = 1 + 1 + 2 * 2
-        self.assertEqual(len(sequence), 2 * per_preset)
-        for index, preset in ((0, "fixture-preset"), (per_preset, "other")):
-            self.assertEqual(sequence[index], ("/v1/chat/completions", preset))
-            self.assertEqual(sequence[index + 1], ("/props", preset))
-            self.assertEqual(set(sequence[index + 2 : index + per_preset]), {("/v1/chat/completions", preset)})
+        per_profile = 1 + 1 + 2 * 2
+        self.assertEqual(len(sequence), 2 * per_profile)
+        for index, profile in ((0, "fixture-profile"), (per_profile, "other")):
+            self.assertEqual(sequence[index], ("/v1/chat/completions", profile))
+            self.assertEqual(sequence[index + 1], ("/props", profile))
+            self.assertEqual(set(sequence[index + 2 : index + per_profile]), {("/v1/chat/completions", profile)})
         bench_requests = [request for request in FakeRouter.requests if request["path"] == "/v1/chat/completions"]
         # Every iteration must process the whole prompt again, or the prompt
         # speed measures one cached token.
@@ -303,11 +303,11 @@ else:
         self.assertTrue(text.startswith("# TokenCrate bench report\n\n- Date: "), text)
         self.assertIn(
             f"- Endpoint: {self.url}\n"
-            "- fixture-preset: n_ctx 4096 per slot, build b10920, /models/fixture-preset.gguf\n"
-            "- other: n_ctx 8192 per slot, build b10920, /models/other.gguf\n\n| Preset | Run |",
+            "- fixture-profile: n_ctx 4096 per slot, build b10920, /models/fixture-profile.gguf\n"
+            "- other: n_ctx 8192 per slot, build b10920, /models/other.gguf\n\n| Profile | Run |",
             text,
         )
-        self.assertIn("| fixture-preset | short | 12 | 8 | 500.0 | 42.0 | 2 |", text)
+        self.assertIn("| fixture-profile | short | 12 | 8 | 500.0 | 42.0 | 2 |", text)
         self.assertIn("| other | long | 12 | 8 | 500.0 | 42.0 | 2 |", text)
         self.assertTrue(text.endswith("prompt caching disabled for the request.\n"), text)
         document = json.loads(probe.bench_json(self.url, rows))
@@ -315,24 +315,24 @@ else:
         # The facts are the rows', not the document's.
         self.assertEqual(set(document) - {"date"}, {"schema", "endpoint", "rows"})
         self.assertEqual(
-            [(row["preset"], row["n_ctx"], row["build"]) for row in document["rows"][1:3]],
-            [("fixture-preset", 4096, "b10920"), ("other", 8192, "b10920")],
+            [(row["profile"], row["n_ctx"], row["build"]) for row in document["rows"][1:3]],
+            [("fixture-profile", 4096, "b10920"), ("other", 8192, "b10920")],
         )
         self.assertEqual(document["rows"][0]["samples"][1]["prompt_ms"], 24.0)
 
     def test_completion_checks_ask_for_the_lowest_effort_and_room_for_an_answer(self):
         FakeRouter.requests.clear()
-        results = {r.name: r for r in probe.smoke(self.url, "fixture-preset", basic=True, efforts=["low", "xhigh"])}
+        results = {r.name: r for r in probe.smoke(self.url, "fixture-profile", basic=True, efforts=["low", "xhigh"])}
         self.assertTrue(results["chat completion"].passed)
         completions = [r["payload"] for r in FakeRouter.requests if r["path"] == "/v1/chat/completions"]
         self.assertEqual(len(completions), 2)
         for payload in completions:
             self.assertEqual(payload["max_tokens"], probe.ANSWER_TOKENS)
             self.assertEqual(payload["chat_template_kwargs"], {"reasoning_effort": "low"})
-        # A set that uses the model's own template is not asked to keep a
+        # Weights that use the model's own template are not asked to keep a
         # later system message.
         names = [
-            r.name for r in probe.smoke(self.url, "fixture-preset", basic=True, efforts=[], patched_template=False)
+            r.name for r in probe.smoke(self.url, "fixture-profile", basic=True, efforts=[], patched_template=False)
         ]
         self.assertNotIn("template keeps later system messages", names)
         self.assertIn("mid-conversation system message", names)
@@ -343,7 +343,7 @@ else:
         FakeRouter.reject_mid_system = True
         FakeRouter.tool_call = False
         FakeRouter.ignore_effort = True
-        results = {r.name: r for r in probe.smoke(self.url, "fixture-preset", efforts=["low", "xhigh"])}
+        results = {r.name: r for r in probe.smoke(self.url, "fixture-profile", efforts=["low", "xhigh"])}
         self.assertFalse(results["mid-conversation system message"].passed)
         self.assertIn("HTTP 500", results["mid-conversation system message"].detail)
         self.assertFalse(results["template keeps later system messages"].passed)
@@ -351,29 +351,29 @@ else:
         self.assertFalse(results["reasoning effort reaches the template"].passed)
         self.assertIn("identically", results["reasoning effort reaches the template"].detail)
         self.assertTrue(results["chat completion"].passed)
-        text, status = probe.smoke_report("fixture-preset", self.url, list(results.values()), {})
+        text, status = probe.smoke_report("fixture-profile", self.url, list(results.values()), {})
         self.assertEqual(status, 1)
         self.assertIn("| mid-conversation system message | FAIL | HTTP 500 from", text)
         self.assertIn("| chat completion | pass |", text)
         self.assertTrue(text.endswith("|\n\n4 check(s) failed.\n"), text)
 
-        # A preset with fewer than two efforts skips the comparison; a preset
+        # A profile with fewer than two efforts skips the comparison; a profile
         # the router does not know fails the listing and every routed request.
         FakeRouter.ignore_effort = False
-        results = {r.name: r for r in probe.smoke(self.url, "fixture-preset", basic=True, efforts=["low"])}
+        results = {r.name: r for r in probe.smoke(self.url, "fixture-profile", basic=True, efforts=["low"])}
         self.assertTrue(results["reasoning effort reaches the template"].passed)
         self.assertIn("nothing to compare", results["reasoning effort reaches the template"].detail)
-        results = {result.name: result for result in probe.smoke(self.url, "missing-preset")}
+        results = {result.name: result for result in probe.smoke(self.url, "missing-profile")}
         self.assertFalse(results["model listing"].passed)
-        self.assertIn("missing-preset is not listed", results["model listing"].detail)
+        self.assertIn("missing-profile is not listed", results["model listing"].detail)
         self.assertIn("HTTP 400", results["tokenize"].detail)
-        self.assertIn("HTTP 400", probe.server_facts(self.url, "missing-preset")["error"])
+        self.assertIn("HTTP 400", probe.server_facts(self.url, "missing-profile")["error"])
 
     def test_a_reply_that_runs_into_the_token_budget_fails_the_termination_check(self):
         # A thinking loop ends with finish_reason length; the answer itself
         # may still look fine, so the completion check alone would pass.
         FakeRouter.finish_reason = "length"
-        results = {r.name: r for r in probe.smoke(self.url, "fixture-preset")}
+        results = {r.name: r for r in probe.smoke(self.url, "fixture-profile")}
         self.assertTrue(results["chat completion"].passed)
         self.assertFalse(results["reply terminates"].passed)
         self.assertIn(
@@ -382,11 +382,11 @@ else:
         self.assertIn(f"ran into the {probe.ANSWER_TOKENS}-token budget", results["reply terminates"].detail)
         # Without any completion there is nothing to judge.
         FakeRouter.finish_reason = "stop"
-        results = {r.name: r for r in probe.smoke(f"{self.url}/nope", "fixture-preset")}
+        results = {r.name: r for r in probe.smoke(f"{self.url}/nope", "fixture-profile")}
         self.assertFalse(results["reply terminates"].passed)
         self.assertEqual(results["reply terminates"].detail, "no completion to judge")
         # The completions wait longer than the other probes: the first one
-        # loads the model, and the answer budget at a slow preset takes minutes.
+        # loads the model, and the answer budget at a slow profile takes minutes.
         self.assertGreater(probe.COMPLETION_TIMEOUT, localhttp.LOAD_TIMEOUT)
 
     def test_request_failures_are_user_facing_errors(self):
@@ -396,7 +396,7 @@ else:
         # The fake answers any model name, so an unknown path stands in for a
         # server that rejects the request.
         with self.assertRaises(TokenCrateError) as caught:
-            probe.bench(f"{self.url}/nope", ["fixture-preset"], iterations=1, long=False)
+            probe.bench(f"{self.url}/nope", ["fixture-profile"], iterations=1, long=False)
         self.assertIn("HTTP 404 from", str(caught.exception))
 
 

@@ -70,7 +70,7 @@ class EngineTests(unittest.TestCase):
         )
         self.assertNotIn("compose.podman.yaml", trace)
         podman = engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_GPU="false"))
-        trace = podman.compose("ps", profiles=("agent-pi",), egress=True, capture=True).stdout
+        trace = podman.compose("ps", compose_profiles=("agent-pi",), egress=True, capture=True).stdout
         self.assertIn(
             "--file compose.yaml --file compose.podman.yaml --file compose.agent-egress.yaml "
             "--profile agent-pi --env-file pins.env ps",
@@ -82,7 +82,7 @@ class EngineTests(unittest.TestCase):
         # The memory overlay comes last: it replaces the networks the egress overlay set.
         trace = podman.compose(
             "ps",
-            profiles=("agent-pi",),
+            compose_profiles=("agent-pi",),
             egress=True,
             memory_network=True,
             TOKENCRATE_MEMORY_ADDRESS="10.89.3.2",

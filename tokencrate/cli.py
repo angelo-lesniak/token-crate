@@ -26,13 +26,13 @@ from . import (
     TokenCrateError,
     agenthome,
     agents,
-    agentsets,
     checkpins,
     doctor,
     env,
+    features,
     models,
-    presets,
     probe,
+    profiles,
     runtime,
     session,
     skills,
@@ -41,7 +41,7 @@ from . import (
     warn,
 )
 from . import engine as engines
-from .names import PRESET_NAME_RE, parse_list, select_sets
+from .names import PROFILE_NAME_RE, parse_list, select_entries
 from .stats import page as statspage
 from .stats import server as statsserver
 
@@ -52,8 +52,8 @@ POSITIVE_INTEGER_RE = re.compile(r"^[1-9][0-9]*$")
 class Context:
     """What every handler may need: the settings, and the pins and the
     model configuration read once, on first use. Commands that do not act
-    on a preset never read the configuration, so a broken preset file
-    cannot stop `init`, or `doctor` without a selected or default preset."""
+    on a profile never read the configuration, so a broken profile or
+    weights manifest cannot stop `init`, or `doctor` without a selected or default profile."""
 
     settings: env.Settings
 
@@ -62,8 +62,8 @@ class Context:
         return env.load_pins(PROJECT_ROOT / "pins.env")
 
     @cached_property
-    def configuration(self) -> presets.Configuration:
-        return presets.load(self.settings.config_dir, env.pinned_llama_build(self.pinned))
+    def configuration(self) -> profiles.Configuration:
+        return profiles.load(self.settings.config_dir, env.pinned_llama_build(self.pinned))
 
 
 Options = dict[str, Any]
@@ -82,7 +82,7 @@ class Flag:
 @dataclass(frozen=True)
 class Command:
     """One usage line. `name` is the command and, after a space, either its
-    subcommand (`models fetch`) or the flag that selects a mode of it
+    subcommand (`weights fetch`) or the flag that selects a mode of it
     (`stats --serve`); `synopsis` is the rest of the usage line; `arguments`
     bounds the positional arguments (None: unbounded)."""
 
@@ -108,19 +108,30 @@ class Command:
 
 
 SWITCH = Flag()
-PRESET = Flag("a preset id", PRESET_NAME_RE.fullmatch)
-PRESETS = Flag("a comma-separated list of preset ids", bool)
-MODEL_SETS = Flag("a comma-separated list of model set names", bool)
+PROFILE = Flag("a profile id", PROFILE_NAME_RE.fullmatch)
+PROFILES = Flag("a comma-separated list of profile ids", bool)
+WEIGHTS = Flag("a comma-separated list of weights names", bool)
 POSITIVE = Flag("a positive integer", POSITIVE_INTEGER_RE.fullmatch)
 PORT = Flag("a port from 1 to 65535", partial(env.validate_port, label="--port"))
 AGENT = Flag("pi or omp", agenthome.AGENTS.__contains__)
-SETS = Flag("a comma-separated list of agent sets (or an empty string)")
+FEATURES = Flag("a comma-separated list of features (or an empty string)")
+SKILLS = Flag("a comma-separated list of skills, each <skill> or <source>/<skill> (or an empty string)")
+UI = Flag("a UI name", bool)
+SKILL_SETS = Flag("a comma-separated list of skill sets (or an empty string)")
 DIRECTORY = Flag("a directory", bool)
 SINCE = Flag("a duration (30m, 12h, 7d, 2w) or an ISO date or date-time")
 MEMORY = Flag("project or global", ("project", "global").__contains__)
 
 
 # -- Parsing -------------------------------------------------------------------
+
+
+class CommandHelp(Exception):
+    """`--help` after a command: print the usage lines of its family."""
+
+    def __init__(self, command: Command) -> None:
+        super().__init__(command.name)
+        self.command = command
 
 
 def usage_error(name: str) -> TokenCrateError:
@@ -192,6 +203,8 @@ def parse(command: Command, arguments: list[str]) -> tuple[Options, list[str]]:
         if argument == "--" and "--" in command.flags:
             options["--"] = arguments[index + 1 :]
             break
+        if argument in ("--help", "-h") and argument not in command.flags:
+            raise CommandHelp(command)
         if not argument.startswith("--"):
             if most == 0:
                 raise TokenCrateError(f"unexpected argument for {command.name}: {argument}")
@@ -219,20 +232,20 @@ def parse(command: Command, arguments: list[str]) -> tuple[Options, list[str]]:
 # -- Shared steps --------------------------------------------------------------
 
 
-def print_set_list(catalog: dict) -> None:
+def print_catalog(catalog: dict) -> None:
     """One line per manifest with its description."""
     for name, entry in catalog.items():
         print(f"{name} - {entry.description}")
 
 
-def run_model_sets(settings: env.Settings, action: str, names: list[str], verify: bool = False) -> int:
+def run_weights(settings: env.Settings, action: str, names: list[str], verify: bool = False) -> int:
     catalog = models.catalog(settings.config_dir)
-    selected = select_sets(catalog, names, "model set")
-    models_dir = runtime.models_directory(settings)
+    selected = select_entries(catalog, names, "weights")
+    weights_dir = runtime.weights_directory(settings)
     if action == "status":
-        return models.status(selected, models_dir, verify=verify)
-    with models.model_download_lock(models_dir):
-        models.fetch(selected, models_dir, settings.hf_token)
+        return models.status(selected, weights_dir, verify=verify)
+    with models.model_download_lock(weights_dir):
+        models.fetch(selected, weights_dir, settings.hf_token)
     return 0
 
 
@@ -248,20 +261,20 @@ def run_probe(context: Context, kind: str, selected: list[str], options: Options
     settings = context.settings
     engine = engines.detect(settings)
     configuration = context.configuration
-    # The preset is judged before the stack is asked for, so a name that does
+    # The profile is judged before the stack is asked for, so a name that does
     # not exist is that message and not "the llama container is not running".
-    selected = selected or [session.chosen_preset(settings, "")]
+    selected = selected or [session.chosen_profile(settings, "")]
     for name in selected:
         configuration.require(name)
     engine.running_llama_id()
     url = settings.service_url
     if kind == "smoke":
-        preset = selected[0]
-        found = configuration.find(preset)
+        profile = selected[0]
+        found = configuration.find(profile)
         efforts = found.reasoning_efforts if found else []
-        patched = bool(found and configuration.model_sets[found.model_set].chat_template_file)
-        results = probe.smoke(url, preset, basic="--basic" in options, efforts=efforts, patched_template=patched)
-        text, status = probe.smoke_report(preset, url, results, probe.server_facts(url, preset))
+        patched = bool(found and configuration.weights_catalog[found.weights].chat_template_file)
+        results = probe.smoke(url, profile, basic="--basic" in options, efforts=efforts, patched_template=patched)
+        text, status = probe.smoke_report(profile, url, results, probe.server_facts(url, profile))
         rows = None
     else:
         rows = probe.bench(url, selected, int(options.get("--iterations", 3)), "--long" in options)
@@ -279,28 +292,28 @@ def run_probe(context: Context, kind: str, selected: list[str], options: Options
     return status
 
 
-def run_doctor(context: Context, preset: str, facts: doctor.HostFacts | None = None) -> int:
-    """The host checks, with the named preset's requirements when one is
-    named; the configuration is read only then, so a broken preset file does
-    not stop the host checks."""
+def run_doctor(context: Context, profile: str, facts: doctor.HostFacts | None = None) -> int:
+    """The host checks, with the named profile's requirements when one is
+    named; the configuration is read only then, so a broken profile or weights
+    manifest does not stop the host checks."""
     settings = context.settings
-    preset = preset or settings.default_preset or None
+    profile = profile or settings.default_profile or None
     vram = ram = wait = None
-    if preset:
+    if profile:
         configuration = context.configuration
-        found = configuration.find(preset)
+        found = configuration.find(profile)
         if found is None:
-            # The host checks are worth more than the preset requirements.
-            warn(f"unknown preset {preset}, so its host requirements were not checked")
-            preset = None
+            # The host checks are worth more than the profile requirements.
+            warn(f"unknown profile {profile}, so its host requirements were not checked")
+            profile = None
         else:
             vram = found.requires.get("vram_gib")
             ram = found.requires.get("ram_gib")
-            wait = configuration.wait(preset) or None
+            wait = configuration.wait(profile) or None
     return doctor.run(
         settings,
         min_driver_major=int(context.pinned["CUDA_MIN_DRIVER_MAJOR"]),
-        preset=preset,
+        profile=profile,
         required_vram_gib=vram,
         required_ram_gib=ram,
         build_wait=wait,
@@ -322,34 +335,34 @@ def cmd_init(context: Context, _options: Options, _names: list[str]) -> None:
 
 
 def cmd_doctor(context: Context, options: Options, _names: list[str]) -> int:
-    return run_doctor(context, options.get("--preset", ""))
+    return run_doctor(context, options.get("--profile", ""))
 
 
 def cmd_up(context: Context, options: Options, _names: list[str]) -> None:
     settings = context.settings
-    model_sets = parse_list(options.get("--model-sets", ""), "model set")
-    if "all" in model_sets:
-        raise TokenCrateError("name the model sets of up individually; all is available through models fetch")
-    if model_sets:
-        select_sets(models.catalog(settings.config_dir), model_sets, "model set")
+    weights_catalog = parse_list(options.get("--weights", ""), "weights")
+    if "all" in weights_catalog:
+        raise TokenCrateError("name the weights of up individually; all is available through weights fetch")
+    if weights_catalog:
+        select_entries(models.catalog(settings.config_dir), weights_catalog, "weights")
     # The host checks run before the download, so the check that matters
-    # most (the card against the preset) cannot be skipped by starting; the
+    # most (the card against the profile) cannot be skipped by starting; the
     # engine they probed is the one the stack starts on.
     facts = doctor.gather(settings)
     if run_doctor(context, "", facts) != 0:
         raise TokenCrateError("fix the [fail] lines above before starting (bash bin/tokencrate doctor repeats them)")
     loaded = context.configuration
-    # A default preset that does not exist, or that the pinned build
+    # A default profile that does not exist, or that the pinned build
     # cannot load, must fail before a download.
-    if settings.default_preset:
-        loaded.require(settings.default_preset)
+    if settings.default_profile:
+        loaded.require(settings.default_profile)
     runtime.prepare_host_directories(settings)
     engine = engines.detect(settings, selection=facts.selection)
     # A Docker network that keeps a gateway address must refuse before a
     # download.
     runtime.require_isolated_networks(engine)
-    if model_sets:
-        run_model_sets(settings, "fetch", model_sets)
+    if weights_catalog:
+        run_weights(settings, "fetch", weights_catalog)
     runtime.start_stack(settings, engine, loaded, int(options.get("--timeout", 600)))
 
 
@@ -373,37 +386,41 @@ def cmd_logs(context: Context, _options: Options, _names: list[str]) -> int:
 
 
 def cmd_smoke(context: Context, options: Options, _names: list[str]) -> int:
-    return run_probe(context, "smoke", [options["--preset"]] if "--preset" in options else [], options)
+    return run_probe(context, "smoke", [options["--profile"]] if "--profile" in options else [], options)
 
 
 def cmd_agent_check(context: Context, options: Options, _names: list[str]) -> int:
     agent = options["--agent"]
-    if "--sets" in options and agent != "pi":
-        raise TokenCrateError(session.SETS_ARE_PI_ONLY)
+    if "--features" in options and agent != "pi":
+        raise TokenCrateError(session.FEATURES_ARE_PI_ONLY)
+    if "--ui" in options and agent != "pi":
+        raise TokenCrateError(session.UI_IS_PI_ONLY)
     engine = engines.detect(context.settings)
     return agents.agent_check(
         context.settings,
         engine,
         context.configuration,
         agent,
-        options.get("--preset", ""),
+        options.get("--profile", ""),
         ui_targets=uis.peer_targets(engine),
-        sets=options.get("--sets"),
+        feature_names=options.get("--features"),
         egress="--egress" in options,
+        skill_request=skill_request(options),
+        ui_name=options.get("--ui", ""),
     )
 
 
 def cmd_bench(context: Context, options: Options, _names: list[str]) -> int:
-    return run_probe(context, "bench", parse_list(options.get("--presets", ""), "preset", PRESET_NAME_RE), options)
+    return run_probe(context, "bench", parse_list(options.get("--profiles", ""), "profile", PROFILE_NAME_RE), options)
 
 
 def cmd_stats(context: Context, options: Options, _names: list[str]) -> None:
     # Reads the retained transcripts on the host; no engine, stack, or
-    # preset is needed, so the report works with everything down.
+    # profile is needed, so the report works with everything down.
     settings = context.settings
     selection = stats_filter(options)
     sessions = stats.read_sessions(settings.agents_dir, selection)
-    slots = presets.rendered_slots(settings.build_dir)
+    slots = profiles.rendered_slots(settings.build_dir)
     text = stats.report(sessions, selection, slots)
     print(text, end="")
     path = save_report(settings, "stats", text)
@@ -422,8 +439,8 @@ def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
     [agent] = names
     if agent not in agenthome.AGENTS:
         raise TokenCrateError(f"unsupported agent: {agent} (choose pi or omp)")
-    if "--sets" in options and agent != "pi":
-        raise TokenCrateError(session.SETS_ARE_PI_ONLY)
+    if "--features" in options and agent != "pi":
+        raise TokenCrateError(session.FEATURES_ARE_PI_ONLY)
     if "--cloud" in options and agent != "pi":
         raise TokenCrateError(session.CLOUD_IS_PI_ONLY)
     if "--memory" in options and agent != "pi":
@@ -434,22 +451,27 @@ def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
         engines.detect(settings),
         context.configuration,
         agent,
-        preset=options.get("--preset", ""),
+        profile=options.get("--profile", ""),
         project_dir=options.get("--dir") or os.getcwd(),
         egress="--egress" in options,
         arguments=options.get("--", []),
-        sets=options.get("--sets"),
+        feature_names=options.get("--features"),
         cloud="--cloud" in options,
         memory=options.get("--memory", ""),
+        skill_request=skill_request(options),
     )
 
 
-def cmd_agent_sets_list(context: Context, _options: Options, _names: list[str]) -> None:
+def cmd_features_list(context: Context, _options: Options, _names: list[str]) -> None:
     settings = context.settings
-    for name, entry in agentsets.catalog(settings.root).items():
-        print(f"{name}{' [ui]' if entry.ui else ''} - {entry.description}")
-    selected = settings.get("LLM_AGENT_SETS") or "none"
-    print(f"Selected by LLM_AGENT_SETS ({selected}) or agent --sets; private sets go below local/agent-sets.")
+    for name, entry in features.catalog(settings.root).items():
+        print(f"{name} - {entry.description}")
+    selected = settings.get("LLM_FEATURES") or "none"
+    print(f"Selected by LLM_FEATURES ({selected}) or --features; private features go below local/features.")
+
+
+def cmd_ui_list(context: Context, _options: Options, _names: list[str]) -> None:
+    uis.print_catalog(context.settings)
 
 
 def cmd_ui(context: Context, options: Options, names: list[str]) -> int:
@@ -459,12 +481,13 @@ def cmd_ui(context: Context, options: Options, names: list[str]) -> int:
         engines.detect(settings),
         context.configuration,
         names[0],
-        options.get("--preset", ""),
+        options.get("--profile", ""),
         options.get("--dir") or os.getcwd(),
-        options.get("--sets"),
+        options.get("--features"),
         options.get("--port", ""),
         "--egress" in options,
         "--cloud" in options,
+        skill_request(options),
     )
 
 
@@ -474,45 +497,75 @@ def cmd_ui_action(action: str, context: Context, _options: Options, names: list[
     return uis.stop(engine, name) if action == "stop" else uis.logs(engine, name)
 
 
-def cmd_models_list(context: Context, _options: Options, _names: list[str]) -> None:
-    print_set_list(models.catalog(context.settings.config_dir))
-    print("Download with models fetch <set>; files go below LLM_MODELS_DIR.")
+def cmd_weights_list(context: Context, _options: Options, _names: list[str]) -> None:
+    print_catalog(models.catalog(context.settings.config_dir))
+    print("Download with weights fetch <name>; files go below LLM_WEIGHTS_DIR.")
 
 
-def cmd_model_sets(action: str, context: Context, options: Options, names: list[str]) -> int:
-    return run_model_sets(context.settings, action, names, verify="--verify" in options)
+def cmd_weights(action: str, context: Context, options: Options, names: list[str]) -> int:
+    return run_weights(context.settings, action, names, verify="--verify" in options)
 
 
-def cmd_models_draft(context: Context, _options: Options, names: list[str]) -> None:
+def cmd_weights_draft(context: Context, _options: Options, names: list[str]) -> None:
     sys.stdout.write(models.draft(names[0], context.settings.hf_token))
 
 
-def cmd_presets_list(context: Context, _options: Options, _names: list[str]) -> None:
+def cmd_profiles_list(context: Context, _options: Options, _names: list[str]) -> None:
     loaded = context.configuration
-    for preset in loaded.presets:
-        wait = loaded.wait(preset.name)
-        marks = preset.requirement_text() + (f"; {wait}" if wait else "")
-        print(f"{preset.name} [{preset.model_set}] {marks} - {preset.description}")
-    default = context.settings.default_preset or "unset"
-    print(f"Selected by LLM_DEFAULT_PRESET ({default}) or --preset; a waiting preset stays out of the router.")
+    for profile in loaded.profiles:
+        wait = loaded.wait(profile.name)
+        marks = profile.requirement_text() + (f"; {wait}" if wait else "")
+        print(f"{profile.name} [{profile.weights}] {marks} - {profile.description}")
+    default = context.settings.default_profile or "unset"
+    print(f"Selected by LLM_DEFAULT_PROFILE ({default}) or --profile; a waiting profile stays out of the router.")
 
 
-def cmd_presets_check(context: Context, _options: Options, _names: list[str]) -> None:
-    presets.validate(context.configuration, default_preset=context.settings.default_preset)
+def cmd_profiles_check(context: Context, _options: Options, _names: list[str]) -> None:
+    profiles.validate(context.configuration, default_profile=context.settings.default_profile)
+
+
+def skill_request(options: Options) -> session.SkillRequest:
+    return session.SkillRequest(options.get("--skills"), options.get("--skill-sets"))
+
+
+def selected_skills_line(settings: env.Settings) -> str:
+    return (
+        f"Selected by LLM_SKILLS ({settings.get('LLM_SKILLS') or 'none'}) and LLM_SKILL_SETS "
+        f"({settings.get('LLM_SKILL_SETS') or 'none'}), or --skills and --skill-sets for one start."
+    )
 
 
 def cmd_skills_list(context: Context, _options: Options, _names: list[str]) -> None:
-    print_set_list(skills.catalog(context.settings.config_dir))
-    print(f"Private skills go below {context.settings.local_skills_dir}.")
+    """Every source with its skills and their fetched state, without the
+    network, then the private skills."""
+    settings = context.settings
+    for source in skills.catalog(settings.config_dir).values():
+        print(f"{source.name} - {source.description} ({source.commit[:12]})")
+        for skill in source.skills:
+            current = skills.state(settings.skills_dir, skill)
+            shown = {"different-digest": "not at its pin", "missing": "not fetched"}.get(current, current)
+            needs = f"; requires {', '.join(skill.requires)}" if skill.requires else ""
+            print(f"  {skill.name} [{shown}{needs}]")
+    private = skills.local_skills(settings.local_skills_dir)
+    print(f"{skills.LOCAL} - private skills below {settings.local_skills_dir}: {', '.join(private) or 'none'}")
+    print(selected_skills_line(settings))
 
 
-def cmd_skill_sets(action: str, context: Context, _options: Options, names: list[str]) -> int:
+def cmd_skill_sources(action: str, context: Context, _options: Options, names: list[str]) -> int:
     settings = context.settings
     skills_dir = settings.skills_dir
     if not skills_dir.is_dir():
         raise TokenCrateError(f"skills directory does not exist: {skills_dir} (run: bash bin/tokencrate init)")
-    selected = select_sets(skills.catalog(settings.config_dir), names, "skill set")
+    selected = select_entries(skills.catalog(settings.config_dir), names, "skill source")
     return skills.fetch(selected, skills_dir.resolve(), verify_only=action == "status")
+
+
+def cmd_skill_sets_list(context: Context, _options: Options, _names: list[str]) -> None:
+    settings = context.settings
+    for name, entry in skills.skill_sets(settings.root).items():
+        private = " [local]" if entry.origin == "local" else ""
+        print(f"{name}{private} - {entry.description}: {', '.join(entry.skills)}")
+    print(f"{selected_skills_line(settings)} Private skill sets go below local/skill-sets.")
 
 
 def cmd_pins(context: Context, _options: Options, _names: list[str]) -> None:
@@ -525,7 +578,7 @@ def cmd_pins_check(context: Context, _options: Options, names: list[str]) -> Non
     # Only the llama.cpp build gate reads the manifests, so a broken one
     # must not break `pins check pi`.
     waits = (
-        presets.model_set_waits(models.catalog(context.settings.config_dir), env.pinned_llama_build(context.pinned))
+        profiles.weights_waits(models.catalog(context.settings.config_dir), env.pinned_llama_build(context.pinned))
         if component in ("all", "llama-cpp")
         else ()
     )
@@ -542,16 +595,16 @@ COMMANDS = (
     Command("init", "", "Create .env and the host storage directories.", {}, cmd_init),
     Command(
         "doctor",
-        "[--preset id]",
+        "[--profile id]",
         "Check the host (engine, GPU, CDI, memory, directories, port) before starting.",
-        {"--preset": PRESET},
+        {"--profile": PROFILE},
         cmd_doctor,
     ),
     Command(
         "up",
-        "[--model-sets names] [--timeout seconds]",
-        "Check the host, fetch named model sets, render presets, build the image if needed, and start llama-server.",
-        {"--model-sets": MODEL_SETS, "--timeout": POSITIVE},
+        "[--weights names] [--timeout seconds]",
+        "Check the host, fetch named weights, render profiles, build the image if needed, and start llama-server.",
+        {"--weights": WEIGHTS, "--timeout": POSITIVE},
         cmd_up,
     ),
     Command(
@@ -561,28 +614,37 @@ COMMANDS = (
         {},
         cmd_down,
     ),
-    Command("status", "", "Show the service state and the load state of every rendered preset.", {}, cmd_status),
+    Command("status", "", "Show the service state and the load state of every rendered profile.", {}, cmd_status),
     Command("logs", "", "Follow the llama container logs.", {}, cmd_logs),
     Command(
         "smoke",
-        "[--preset id] [--basic]",
+        "[--profile id] [--basic]",
         "Run API probes against the running stack and save a report "
         "(--basic skips the checks that need a capable model).",
-        {"--preset": PRESET, "--basic": SWITCH},
+        {"--profile": PROFILE, "--basic": SWITCH},
         cmd_smoke,
     ),
     Command(
         "smoke --agent",
-        "<pi|omp> [--preset id] [--sets names (pi only)] [--egress]",
+        "<pi|omp> [--profile id] [--features names (pi only)] [--ui name (pi only)] [--skills names] "
+        "[--skill-sets names] [--egress]",
         "Prove from inside an agent container what is reachable: only the model, or with --egress also the routes out.",
-        {"--agent": AGENT, "--preset": PRESET, "--sets": SETS, "--egress": SWITCH},
+        {
+            "--agent": AGENT,
+            "--profile": PROFILE,
+            "--features": FEATURES,
+            "--ui": UI,
+            "--skills": SKILLS,
+            "--skill-sets": SKILL_SETS,
+            "--egress": SWITCH,
+        },
         cmd_agent_check,
     ),
     Command(
         "bench",
-        "[--presets ids] [--iterations n] [--long]",
-        "Measure prompt-processing and generation speed per preset and save a report.",
-        {"--presets": PRESETS, "--iterations": POSITIVE, "--long": SWITCH},
+        "[--profiles ids] [--iterations n] [--long]",
+        "Measure prompt-processing and generation speed per profile and save a report.",
+        {"--profiles": PROFILES, "--iterations": POSITIVE, "--long": SWITCH},
         cmd_bench,
     ),
     Command(
@@ -601,13 +663,16 @@ COMMANDS = (
     ),
     Command(
         "agent",
-        "<pi|omp> [--preset id] [--sets names] [--dir path] [--egress] [--cloud] [--memory project|global] [-- args]",
+        "<pi|omp> [--profile id] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress] "
+        "[--cloud] [--memory project|global] [-- args]",
         "Open a coding agent in the current (or named) project directory; "
-        "--cloud (pi only) mounts LLM_CLOUD_KEYS_FILE; --memory (pi only) keeps the memory sets' store for the project "
-        "or for all projects.",
+        "--cloud (pi only) mounts LLM_CLOUD_KEYS_FILE; --memory (pi only) keeps the memory features' store "
+        "for the project or for all projects.",
         {
-            "--preset": PRESET,
-            "--sets": SETS,
+            "--profile": PROFILE,
+            "--features": FEATURES,
+            "--skills": SKILLS,
+            "--skill-sets": SKILL_SETS,
             "--dir": DIRECTORY,
             "--egress": SWITCH,
             "--cloud": SWITCH,
@@ -617,16 +682,17 @@ COMMANDS = (
         cmd_agent,
         arguments=(1, 1),
     ),
-    Command(
-        "agent-sets list", "", "List the agent sets that can be rendered into the pi image.", {}, cmd_agent_sets_list
-    ),
+    Command("features list", "", "List the features that can be rendered into the pi image.", {}, cmd_features_list),
     Command(
         "ui",
-        "<set> [--preset id] [--sets names] [--dir path] [--port port] [--egress] [--cloud]",
-        "Start a browser UI for pi from an agent set in the background; --cloud mounts LLM_CLOUD_KEYS_FILE into it.",
+        "<name> [--profile id] [--features names] [--skills names] [--skill-sets names] [--dir path] [--port port] "
+        "[--egress] [--cloud]",
+        "Start a browser UI for pi in the background; --cloud mounts LLM_CLOUD_KEYS_FILE into it.",
         {
-            "--preset": PRESET,
-            "--sets": SETS,
+            "--profile": PROFILE,
+            "--features": FEATURES,
+            "--skills": SKILLS,
+            "--skill-sets": SKILL_SETS,
             "--dir": DIRECTORY,
             "--port": PORT,
             "--egress": SWITCH,
@@ -635,72 +701,80 @@ COMMANDS = (
         cmd_ui,
         arguments=(1, 1),
     ),
+    Command("ui list", "", "List the browser UIs that ui can start.", {}, cmd_ui_list),
     Command(
         "ui stop",
-        "[<set>]",
-        "Stop and remove the named UI, or all UIs when no set is named.",
+        "[<name>]",
+        "Stop and remove the named UI, or all UIs when none is named.",
         {},
         partial(cmd_ui_action, "stop"),
         arguments=(0, 1),
     ),
     Command(
         "ui logs",
-        "[<set>]",
-        "Follow the named UI logs; omit the set only when one UI is present.",
+        "[<name>]",
+        "Follow the named UI logs; omit the name only when one UI is present.",
         {},
         partial(cmd_ui_action, "logs"),
         arguments=(0, 1),
     ),
-    Command("models list", "", "List the available pinned model sets.", {}, cmd_models_list),
+    Command("weights list", "", "List the available pinned weights.", {}, cmd_weights_list),
     Command(
-        "models fetch",
-        "<set> [<set> ...] | all",
-        "Download and verify one or more model sets from Hugging Face.",
+        "weights fetch",
+        "<name> [<name> ...] | all",
+        "Download and verify the named weights from Hugging Face.",
         {},
-        partial(cmd_model_sets, "fetch"),
+        partial(cmd_weights, "fetch"),
         arguments=(1, None),
     ),
     Command(
-        "models status",
-        "[--verify] <set> [<set> ...] | all",
-        "Verify the selected files already present in the models directory; --verify re-reads every file.",
+        "weights status",
+        "[--verify] <name> [<name> ...] | all",
+        "Verify the selected files already present in the weights directory; --verify re-reads every file.",
         {"--verify": SWITCH},
-        partial(cmd_model_sets, "status"),
+        partial(cmd_weights, "status"),
         arguments=(1, None),
     ),
     Command(
-        "models draft",
+        "weights draft",
         "hf:<owner>/<repo>:<file.gguf>",
-        "Print a model-set manifest draft for one Hugging Face file.",
+        "Print a weights manifest draft for one Hugging Face file.",
         {},
-        cmd_models_draft,
+        cmd_weights_draft,
         arguments=(1, 1),
     ),
-    Command("presets list", "", "List the available presets and their model sets.", {}, cmd_presets_list),
+    Command("profiles list", "", "List the available profiles and their weights.", {}, cmd_profiles_list),
     Command(
-        "presets check",
+        "profiles check",
         "",
-        "Validate every preset and model set; up renders them into build/.",
+        "Validate every profile and weights manifest; up renders them into build/.",
         {},
-        cmd_presets_check,
+        cmd_profiles_check,
     ),
-    Command("skills list", "", "List the available skill sets.", {}, cmd_skills_list),
+    Command(
+        "skills list",
+        "",
+        "List the skill sources, their skills and state, and the private skills.",
+        {},
+        cmd_skills_list,
+    ),
     Command(
         "skills fetch",
-        "<set> [<set> ...] | all",
-        "Fetch reviewed skills at their pinned commits.",
+        "<source> [<source> ...] | all",
+        "Fetch every skill of the named sources at its pinned commit.",
         {},
-        partial(cmd_skill_sets, "fetch"),
+        partial(cmd_skill_sources, "fetch"),
         arguments=(1, None),
     ),
     Command(
         "skills status",
-        "<set> [<set> ...] | all",
+        "<source> [<source> ...] | all",
         "Verify fetched skills against their pinned tree digests.",
         {},
-        partial(cmd_skill_sets, "status"),
+        partial(cmd_skill_sources, "status"),
         arguments=(1, None),
     ),
+    Command("skill-sets list", "", "List the skill sets and their skills.", {}, cmd_skill_sets_list),
     Command("pins", "", "Show the pinned components (pins.env).", {}, cmd_pins),
     Command(
         "pins check",
@@ -712,6 +786,7 @@ COMMANDS = (
     ),
 )
 BY_NAME = {command.name: command for command in COMMANDS}
+FAMILIES = {command.family for command in COMMANDS}
 
 USAGE = (
     "TokenCrate - pinned local-LLM and coding-agent containers for Docker and Podman\n\nUsage:\n"
@@ -735,7 +810,7 @@ def install_signal_handlers() -> None:
     and `agent` stops the session container it started (which the client
     alone would leave running). A disposition of SIG_IGN, which `nohup`
     and `setsid` leave behind, is respected: a backgrounded `up` or
-    `models fetch` keeps running."""
+    `weights fetch` keeps running."""
 
     def raise_exit(signum: int, _frame: object) -> None:
         raise SystemExit(128 + signum)
@@ -752,7 +827,14 @@ def main(argv: list[str]) -> int:
             sys.stdout.write(USAGE)
             status = 0
         else:
-            status = dispatch(argv)
+            try:
+                if argv[1:2] in (["--help"], ["-h"]) and argv[0] in FAMILIES:
+                    raise CommandHelp(next(entry for entry in COMMANDS if entry.family == argv[0]))
+                status = dispatch(argv)
+            except CommandHelp as request:
+                family = [entry for entry in COMMANDS if entry.family == request.command.family]
+                sys.stdout.write("".join(f"  {entry.usage}\n      {entry.summary}\n" for entry in family))
+                status = 0
         # A listing fits the pipe buffer, so a reader that is gone is first
         # seen here; left to interpreter shutdown it is an "Exception
         # ignored" line and exit status 120.

@@ -12,7 +12,7 @@ cd "$PROJECT_ROOT"
 command -v podman-compose >/dev/null 2>&1 \
   || { printf 'podman-compose compatibility: podman-compose is required\n' >&2; exit 1; }
 
-unset FAKE_PODMAN_LOG LLM_AGENT_PROJECT_DIR TOKENCRATE_PRESET
+unset FAKE_PODMAN_LOG LLM_AGENT_PROJECT_DIR TOKENCRATE_PROFILE
 # The Compose files require every setting and the four values the wrapper
 # derives on each call (compose.yaml, the interpolation note). The
 # settings come from the reference at their documented defaults, which
@@ -30,13 +30,13 @@ HOST_GID=$(id -g)
 export HOST_UID HOST_GID
 TEST_ROOT=$(mktemp -d)
 trap 'rm -rf -- "$TEST_ROOT"' EXIT
-export LLM_MODELS_DIR="$TEST_ROOT/models"
+export LLM_WEIGHTS_DIR="$TEST_ROOT/models"
 export LLM_AGENTS_DIR="$TEST_ROOT/agents"
 export TOKENCRATE_AGENT_HOME="$TEST_ROOT/agent-home"
 export LLM_SKILLS_DIR="$TEST_ROOT/skills"
 export LLM_LOCAL_SKILLS_DIR="$TEST_ROOT/local-skills"
 export LLM_AGENT_PROJECT_DIR="$TEST_ROOT/project"
-mkdir -p "$LLM_MODELS_DIR" "$LLM_AGENTS_DIR/pi" "$LLM_AGENTS_DIR/omp" \
+mkdir -p "$LLM_WEIGHTS_DIR" "$LLM_AGENTS_DIR/pi" "$LLM_AGENTS_DIR/omp" \
   "$LLM_SKILLS_DIR" "$LLM_LOCAL_SKILLS_DIR" "$LLM_AGENT_PROJECT_DIR" build/agents/pi build/agents/omp local
 network_log="$TEST_ROOT/network.log"
 
@@ -44,10 +44,10 @@ fake_engine="$PROJECT_ROOT/tests/fixtures/podman-compose-bin/podman"
 chmod +x "$fake_engine"
 python_bin=python3
 command -v python3 >/dev/null 2>&1 || python_bin=python
-# The pi service builds a Dockerfile the wrapper renders per agent-set
+# The pi service builds a Dockerfile the wrapper renders per feature
 # selection; render the empty selection so Compose can resolve the path.
-TOKENCRATE_AGENT_SETS_TAG=$("$python_bin" -c 'from tokencrate import PROJECT_ROOT, agentsets; print(agentsets.render(PROJECT_ROOT, PROJECT_ROOT / "build", agentsets.select(PROJECT_ROOT, "")))')
-export TOKENCRATE_AGENT_SETS_TAG
+TOKENCRATE_FEATURES_TAG=$("$python_bin" -c 'from tokencrate import PROJECT_ROOT, features; print(features.render(PROJECT_ROOT, PROJECT_ROOT / "build", features.select(PROJECT_ROOT, "")))')
+export TOKENCRATE_FEATURES_TAG
 
 # podman-compose warns about every network the selected services leave
 # unused; its output is shown only when a render fails.
@@ -61,7 +61,7 @@ render() {
 }
 
 # The file combinations bin/tokencrate can pass, in its order: base, GPU
-# overlay, Podman overlay, and the egress overlay with both agent profiles;
+# overlay, Podman overlay, and the egress overlay with both agent Compose profiles;
 # the wrapper always adds an engine overlay (engine.compose).
 render --file compose.yaml --file compose.gpu.yaml --file compose.podman.yaml
 render --file compose.yaml --file compose.gpu.yaml --file compose.podman.yaml \
@@ -163,7 +163,7 @@ grep -Fq -- 'HINDSIGHT_BANK_ID=tokencrate::x' "$network_log" \
 grep -Fq -- '/home/agent/.pi/agent/sessions' "$network_log" \
   || { printf 'podman-compose compatibility: run -v replaced the service volumes instead of adding to them\n' >&2; exit 1; }
 
-# `agent pi --memory` with a route out and the hindsight set: the default
+# `agent pi --memory` with a route out and the hindsight feature: the default
 # network and the server's internal one, never the agents network, and the
 # server's name as a hosts entry.
 export TOKENCRATE_MEMORY_ADDRESS=10.89.9.2
@@ -243,7 +243,7 @@ grep -Eq -- '--network=tokencrate_ui(:|$| )' "$network_log" \
 grep -Eq -- '--network=tokencrate_dashboard(:|$| )' "$network_log" \
   || { printf 'podman-compose compatibility: llama does not join the dashboard network\n' >&2; exit 1; }
 
-# The dashboard profile: the exporter and VictoriaMetrics on the internal
+# The dashboard services: the exporter and VictoriaMetrics on the internal
 # dashboard network alone; Grafana also on dashboard-publish for its port.
 for service in llama-exporter victoriametrics; do
   run_logged "$service" "${podman_files[@]}" --profile dashboard
@@ -285,11 +285,11 @@ fi
 # The browser UI sits on the ui network only, and with the egress overlay
 # on ui and default; the forwarder publishes from ui-publish, which no
 # agent joins. The wrapper starts both with `run` and sets the UI
-# variables per start (here: a set name and a host port with no meaning),
-# so what the log shows is what a UI gets: the set label from the Compose
+# variables per start (here: a UI name and a host port with no meaning),
+# so what the log shows is what a UI gets: the UI label from the Compose
 # file (podman-compose ignores `run -l`) and, for the forwarder, the
 # service port through --service-ports.
-export TOKENCRATE_UI_SET=x TOKENCRATE_UI_HOST_PORT=4299
+export TOKENCRATE_UI=x TOKENCRATE_UI_HOST_PORT=4299
 run_args=(--name tokencrate-ui-x)
 run_logged agent-ui "${podman_files[@]}" --profile ui
 run_args=()
@@ -301,8 +301,8 @@ if grep -Eq -- '--network=tokencrate_(agents|default|ui-publish)' "$network_log"
   printf 'podman-compose compatibility: agent-ui joined a network other than ui\n' >&2
   exit 1
 fi
-grep -Fq -- '--label io.tokencrate.ui-set=x' "$network_log" \
-  || { printf 'podman-compose compatibility: agent-ui carries no UI set label\n' >&2; exit 1; }
+grep -Fq -- '--label io.tokencrate.ui=x' "$network_log" \
+  || { printf 'podman-compose compatibility: agent-ui carries no UI label\n' >&2; exit 1; }
 run_logged agent-ui "${podman_files[@]}" --file compose.agent-egress.yaml --profile ui
 grep -Eq -- '--network=tokencrate_ui(:|$| )' "$network_log" \
   || { printf 'podman-compose compatibility: an egress UI left the ui network\n' >&2; exit 1; }

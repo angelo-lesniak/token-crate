@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 from tests.support import SOURCE_ROOT
+from tokencrate import skills
 
 ENTRYPOINT = SOURCE_ROOT / "services" / "agents" / "entrypoint.sh"
 PI_SETTINGS = SOURCE_ROOT / "config" / "agents" / "pi" / "settings.json"
@@ -40,11 +41,11 @@ class EntrypointTests(unittest.TestCase):
         shutil.copy(PI_SETTINGS, self.static / "settings.json")
         shutil.copy(SOURCE_ROOT / "config" / "agents" / "omp" / "config.yml", self.static / "config.yml")
         (self.generated / "models.json").write_text(
-            '{"providers":{"tokencrate":{"models":[{"id":"fixture-preset","contextWindow":131072},'
-            '{"id":"small-preset","contextWindow":32768}]}}}\n'
+            '{"providers":{"tokencrate":{"models":[{"id":"fixture-profile","contextWindow":131072},'
+            '{"id":"small-profile","contextWindow":32768}]}}}\n'
         )
         (self.generated / "models.yml").write_text(
-            '{"providers": {"tokencrate": {"models": [{"id": "fixture-preset"}]}}}\n'
+            '{"providers": {"tokencrate": {"models": [{"id": "fixture-profile"}]}}}\n'
         )
         (self.project / "README.md").write_text("project file\n")
 
@@ -61,7 +62,7 @@ class EntrypointTests(unittest.TestCase):
             "HOME": str(self.home),
             "TOKENCRATE_AGENT": agent,
             "TOKENCRATE_PROJECT_DIR": str(self.project),
-            "TOKENCRATE_PRESET": "fixture-preset",
+            "TOKENCRATE_PROFILE": "fixture-profile",
             "TOKENCRATE_PREFIX": str(self.prefix),
         }
         env.update(extra)
@@ -70,9 +71,11 @@ class EntrypointTests(unittest.TestCase):
     def settings(self) -> dict:
         return json.loads((self.home / ".pi" / "agent" / "settings.json").read_text())
 
-    def test_pi_merges_skills_writes_settings_and_leaves_the_project_alone(self) -> None:
-        self.make_skill(self.fetched / "pocock-core", "tdd")
+    def test_pi_links_the_selected_skills_writes_settings_and_leaves_the_project_alone(self) -> None:
+        self.make_skill(self.fetched / "pocock", "tdd")
+        self.make_skill(self.fetched / "pocock", "unselected")
         self.make_skill(self.local_skills, "private-skill")
+        self.make_skill(self.local_skills, "private-unselected")
         before = sorted(str(path) for path in self.project.rglob("*"))
         result = self.run_entrypoint(
             "pi",
@@ -80,7 +83,7 @@ class EntrypointTests(unittest.TestCase):
             "-c",
             'printf "cwd=%s\\n" "$PWD"; ls -1 "$HOME/.agents/skills"; '
             "git config --global --get user.name; git config --global --get safe.directory",
-            TOKENCRATE_SKILL_SETS="pocock-core",
+            TOKENCRATE_SKILLS="pocock/tdd,local/private-skill",
             GIT_AUTHOR_NAME="Fixture",
             GIT_AUTHOR_EMAIL="fixture@example.invalid",
         )
@@ -88,19 +91,22 @@ class EntrypointTests(unittest.TestCase):
         self.assertIn(f"cwd={self.project}", result.stdout)
         for name in ("tdd", "private-skill"):
             self.assertIn(name, result.stdout)
+        # Only the selection is linked, private skills included.
+        for name in ("unselected", "private-unselected"):
+            self.assertNotIn(name, result.stdout)
         self.assertIn("Fixture", result.stdout)
         self.assertIn("*", result.stdout)
         self.assertTrue((self.home / ".agents" / "skills").is_symlink())
         settings = self.settings()
         self.assertIs(settings["enableInstallTelemetry"], False)
-        self.assertEqual((settings["defaultProvider"], settings["defaultModel"]), ("tokencrate", "fixture-preset"))
+        self.assertEqual((settings["defaultProvider"], settings["defaultModel"]), ("tokencrate", "fixture-profile"))
         self.assertTrue((self.home / ".pi" / "agent" / "models.json").is_file())
         self.assertEqual(before, sorted(str(path) for path in self.project.rglob("*")))
 
-    def test_the_settings_are_the_repository_file_plus_the_preset_and_the_image_package_list(self) -> None:
+    def test_the_settings_are_the_repository_file_plus_the_profile_and_the_image_package_list(self) -> None:
         # The image declares the pi packages it ships and the files it seeds
         # into the agent home.
-        packages = ["/opt/tokencrate/sets/coding/node_modules/pi-lens", "/opt/tokencrate/sets/roles/extension"]
+        packages = ["/opt/tokencrate/features/coding/node_modules/pi-lens", "/opt/tokencrate/features/roles/extension"]
         (self.image / "pi-packages.txt").write_text("".join(f"{package}\n" for package in packages))
         seed = self.image / "home-seed"
         (seed / ".pi" / "agent" / "extensions" / "subagent").mkdir(parents=True)
@@ -111,12 +117,12 @@ class EntrypointTests(unittest.TestCase):
         result = self.run_entrypoint("pi", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
         expected = json.loads(PI_SETTINGS.read_text())
-        expected.update(defaultProvider="tokencrate", defaultModel="fixture-preset", packages=packages)
+        expected.update(defaultProvider="tokencrate", defaultModel="fixture-profile", packages=packages)
         # A 128K slot keeps the repository's values; a 32K slot gets a quarter
         # of its context for each.
         expected["compaction"]["modelOverrides"] = {
-            "tokencrate/fixture-preset": {"reserveTokens": 20480, "keepRecentTokens": 20000},
-            "tokencrate/small-preset": {"reserveTokens": 8192, "keepRecentTokens": 8192},
+            "tokencrate/fixture-profile": {"reserveTokens": 20480, "keepRecentTokens": 20000},
+            "tokencrate/small-profile": {"reserveTokens": 8192, "keepRecentTokens": 8192},
         }
         self.assertEqual(self.settings(), expected)
         self.assertEqual((self.home / ".pi" / "agent" / "AGENTS.md").read_text(), "tools note\n")
@@ -126,12 +132,12 @@ class EntrypointTests(unittest.TestCase):
     def test_a_compaction_override_in_the_settings_wins_over_the_slot_cap(self) -> None:
         settings = json.loads(PI_SETTINGS.read_text())
         written = {"reserveTokens": 8192, "keepRecentTokens": 12000}
-        settings["compaction"]["modelOverrides"] = {"tokencrate/small-preset": written}
+        settings["compaction"]["modelOverrides"] = {"tokencrate/small-profile": written}
         (self.static / "settings.json").write_text(json.dumps(settings))
         self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
         overrides = self.settings()["compaction"]["modelOverrides"]
-        self.assertEqual(overrides["tokencrate/small-preset"], written)
-        self.assertEqual(overrides["tokencrate/fixture-preset"], {"reserveTokens": 20480, "keepRecentTokens": 20000})
+        self.assertEqual(overrides["tokencrate/small-profile"], written)
+        self.assertEqual(overrides["tokencrate/fixture-profile"], {"reserveTokens": 20480, "keepRecentTokens": 20000})
 
     def test_without_an_image_package_list_no_package_is_configured(self) -> None:
         self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
@@ -147,7 +153,7 @@ class EntrypointTests(unittest.TestCase):
         config = self.home / ".omp" / "agent" / "config.yml"
         written = config.read_text()
         self.assertIn("shellPath: /bin/bash", written)
-        self.assertIn("modelRoles:\n  default: tokencrate/fixture-preset\n", written)
+        self.assertIn("modelRoles:\n  default: tokencrate/fixture-profile\n", written)
         self.assertTrue(os.access(config, os.W_OK), "oh-my-pi must be able to save its settings for the session")
         self.assertTrue((self.home / ".omp" / "agent" / "models.yml").is_file())
 
@@ -165,16 +171,16 @@ class EntrypointTests(unittest.TestCase):
             ("not a key line\n", "line 1 is not NAME=value"),
             ("OPENAI_API_KEY=sk\r\n", "line 1 has a carriage return"),
             ("# fine\nPATH=/evil\n", "line 2 sets PATH, which the agent image owns"),
-            ("TOKENCRATE_PRESET=other\n", "sets TOKENCRATE_PRESET"),
+            ("TOKENCRATE_PROFILE=other\n", "sets TOKENCRATE_PROFILE"),
             # The judge's address, which only the wrapper passes.
             ("TOKENCRATE_JUDGE_URL=http://example.invalid\n", "sets TOKENCRATE_JUDGE_URL"),
-            # The directories pi and the sets read their seeded configuration from.
+            # The directories pi and the features read their seeded configuration from.
             ("PI_CODING_AGENT_DIR=/tmp/x\n", "sets PI_CODING_AGENT_DIR"),
             ("XDG_CONFIG_HOME=/tmp/x\n", "sets XDG_CONFIG_HOME"),
             ("XDG_STATE_HOME=/tmp/x\n", "sets XDG_STATE_HOME"),
             ("IFS=x\n", "sets IFS"),
             # The image's privacy switches (services/agents/Dockerfile and the
-            # sets' ENV lines) and the variables that load code into node.
+            # features' ENV lines) and the variables that load code into node.
             ("PI_OFFLINE=0\n", "sets PI_OFFLINE"),
             ("PI_TELEMETRY=1\n", "sets PI_TELEMETRY"),
             ("PI_SKIP_VERSION_CHECK=0\n", "sets PI_SKIP_VERSION_CHECK"),
@@ -184,7 +190,7 @@ class EntrypointTests(unittest.TestCase):
             ("NUGET_PACKAGES=/tmp/x\n", "sets NUGET_PACKAGES"),
             ("NPM_CONFIG_UPDATE_NOTIFIER=true\n", "sets NPM_CONFIG_UPDATE_NOTIFIER"),
             ("NODE_OPTIONS=--require=/tmp/x.js\n", "sets NODE_OPTIONS"),
-            # The memory sets' store and server, which `agent pi --memory` sets.
+            # The memory features' store and server, which `agent pi --memory` sets.
             ("PI_MEMORY_DIR=/tmp/x\n", "sets PI_MEMORY_DIR"),
             ("HINDSIGHT_API_URL=https://example.invalid\n", "sets HINDSIGHT_API_URL"),
             ("HINDSIGHT_OPT_IN_PATHS=/\n", "sets HINDSIGHT_OPT_IN_PATHS"),
@@ -209,11 +215,11 @@ class EntrypointTests(unittest.TestCase):
         keys.mkdir()
         self.assertIn("not mounted as a regular file", self.run_entrypoint("omp", "true").stderr)
 
-    def test_a_cloud_session_keeps_subagents_without_a_model_of_their_own_on_the_preset(self) -> None:
+    def test_a_cloud_session_keeps_subagents_without_a_model_of_their_own_on_the_profile(self) -> None:
         (self.prefix / "etc" / "tokencrate" / "cloud-keys").write_text("OPENAI_API_KEY=sk\n")
         for extra, expected in (
-            ({"TOKENCRATE_CLOUD": "1"}, {"defaultModel": "tokencrate/fixture-preset"}),
-            # Offline, the subagents inherit the session model, the preset.
+            ({"TOKENCRATE_CLOUD": "1"}, {"defaultModel": "tokencrate/fixture-profile"}),
+            # Offline, the subagents inherit the session model, the profile.
             ({}, None),
         ):
             with self.subTest(extra=extra):
@@ -221,28 +227,28 @@ class EntrypointTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 settings = self.settings()
                 self.assertEqual(
-                    (settings["defaultProvider"], settings["defaultModel"]), ("tokencrate", "fixture-preset")
+                    (settings["defaultProvider"], settings["defaultModel"]), ("tokencrate", "fixture-profile")
                 )
                 self.assertEqual(settings.get("subagents"), expected)
 
-    def test_children_get_the_listed_sets_extensions_and_their_roles_tools(self) -> None:
+    def test_children_get_the_listed_features_extensions_and_their_roles_tools(self) -> None:
         # A roles child loads no extension of the session; child-tools.json
         # names the packages every child loads and the tools each role adds
-        # for the sets the image ships.
-        roles = self.image / "sets" / "roles"
-        source = SOURCE_ROOT / "config" / "agent-sets" / "roles"
+        # for the features the image ships.
+        roles = self.image / "features" / "roles"
+        source = SOURCE_ROOT / "config" / "features" / "roles"
         shutil.copytree(source / "extension" / "agents", roles / "extension" / "agents")
         shutil.copy(source / "child-tools.json", roles / "child-tools.json")
-        guard = ["/opt/tokencrate/sets/guard/node_modules/pi-warden", "/opt/tokencrate/sets/guard/loop"]
-        lens = "/opt/tokencrate/sets/coding/node_modules/pi-lens"
-        search = "/opt/tokencrate/sets/search/node_modules/pi-web-access"
+        guard = ["/opt/tokencrate/features/guard/node_modules/pi-warden", "/opt/tokencrate/features/guard/loop"]
+        lens = "/opt/tokencrate/features/coding/node_modules/pi-lens"
+        search = "/opt/tokencrate/features/search/node_modules/pi-web-access"
         packages = [
-            "/opt/tokencrate/sets/roles/extension",
+            "/opt/tokencrate/features/roles/extension",
             *guard,
             lens,
-            "/opt/tokencrate/sets/coding/node_modules/@narumitw/pi-plan-mode",
+            "/opt/tokencrate/features/coding/node_modules/@narumitw/pi-plan-mode",
             search,
-            "/opt/tokencrate/sets/judge/judge",
+            "/opt/tokencrate/features/judge/judge",
         ]
         (self.image / "pi-packages.txt").write_text("".join(f"{package}\n" for package in packages))
         result = self.run_entrypoint("pi", "true")
@@ -269,7 +275,7 @@ class EntrypointTests(unittest.TestCase):
                 "reviewer": ["read", "grep", "find", "ls", "bash", "write", "lens_diagnostics"],
             },
         )
-        # Without the roles set there are no children to configure.
+        # Without the roles feature there are no children to configure.
         shutil.rmtree(roles)
         self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
         self.assertNotIn("subagents", self.settings())
@@ -277,27 +283,43 @@ class EntrypointTests(unittest.TestCase):
     def test_a_skill_whose_frontmatter_name_differs_from_its_directory_is_refused(self) -> None:
         self.make_skill(self.fetched / "one", "tdd")
         self.make_skill(self.local_skills, "private-skill")
-        self.assertEqual(self.run_entrypoint("pi", "true", TOKENCRATE_SKILL_SETS="one").returncode, 0)
+        selected = "one/tdd,local/private-skill"
+        self.assertEqual(self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS=selected).returncode, 0)
         # The check applies to every source: here the private skill lies.
         skill_file = self.local_skills / "private-skill" / "SKILL.md"
         skill_file.write_text("---\nname: 'other-name'\ndescription: x\n---\n")
-        result = self.run_entrypoint("pi", "true", TOKENCRATE_SKILL_SETS="one")
+        result = self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS=selected)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
             "skill private-skill: SKILL.md frontmatter name is 'other-name', not the directory name", result.stderr
         )
+        # The rule of the host's check: CRLF line ends, quotes, and
+        # whitespace around the value are accepted.
+        for text in (
+            "---\r\nname: private-skill\r\ndescription: x\r\n---\r\n",
+            "---\nname: private-skill   \ndescription: x\n---\n",
+            '---\nname: "private-skill"  \ndescription: x\n---\n',
+        ):
+            with self.subTest(text=text):
+                skill_file.write_text(text)
+                self.assertEqual(self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS=selected).returncode, 0)
+                skills.validate_skill_document(skill_file.parent, "private-skill")
         skill_file.write_text("no frontmatter\n")
-        result = self.run_entrypoint("pi", "true", TOKENCRATE_SKILL_SETS="one")
+        result = self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS=selected)
         self.assertIn("frontmatter name is 'missing'", result.stderr)
 
     def test_rejections(self) -> None:
         self.assertIn("must be pi or omp", self.run_entrypoint("claude", "true").stderr)
         self.assertIn("must be pi or omp", self.run_entrypoint("pi-odin", "true").stderr)
-        self.assertIn("is not fetched", self.run_entrypoint("pi", "true", TOKENCRATE_SKILL_SETS="missing-set").stderr)
+        self.assertIn("is not fetched", self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="missing/skill").stderr)
+        self.assertIn("unsafe skill name", self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="../x/y").stderr)
+        self.assertIn("unsafe skill name", self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="bare").stderr)
+        self.assertIn("has no SKILL.md", self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="local/absent").stderr)
         self.make_skill(self.fetched / "one", "shared")
         self.make_skill(self.fetched / "two", "shared")
-        self.assertIn("duplicate skill name", self.run_entrypoint("pi", "true", TOKENCRATE_SKILL_SETS="one,two").stderr)
-        self.assertNotEqual(self.run_entrypoint("pi", "true", TOKENCRATE_PRESET="../bad").returncode, 0)
+        result = self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="one/shared,two/shared")
+        self.assertIn("duplicate skill name", result.stderr)
+        self.assertNotEqual(self.run_entrypoint("pi", "true", TOKENCRATE_PROFILE="../bad").returncode, 0)
         shutil.rmtree(self.project)
         self.assertIn("project directory is not mounted", self.run_entrypoint("pi", "true").stderr)
 

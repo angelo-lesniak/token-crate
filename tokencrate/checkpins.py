@@ -259,7 +259,7 @@ PI_WEB_PACKAGE = "@agegr/pi-web"
 
 def resolve_pi(values: dict[str, str]) -> Resolution:
     """PI_VERSION as `resolve_npm` finds it, with a note on the pi the newest
-    pi-web pins: PI_VERSION must equal the pi-web set's exact pi pin."""
+    pi-web pins: PI_VERSION must equal the pi-web UI's exact pi pin."""
     resolution = resolve_npm("PI_VERSION", PI_PACKAGE, values)
     if resolution.latest == resolution.current:
         return resolution
@@ -270,19 +270,17 @@ def pi_web_note(current: str, latest: str) -> str:
     try:
         payload = request_json(f"https://registry.npmjs.org/{urllib.parse.quote(PI_WEB_PACKAGE, safe='@')}/latest")
     except TokenCrateError as error:
-        return f"  PI_VERSION must equal the pi-web set's pi pin; npm's {PI_WEB_PACKAGE} could not be read: {error}"
+        return f"  PI_VERSION must equal the pi-web UI's pi pin; npm's {PI_WEB_PACKAGE} could not be read: {error}"
     payload = payload if isinstance(payload, dict) else {}
     release, pin = payload.get("version", ""), (payload.get("dependencies") or {}).get(PI_PACKAGE, "")
     pin_key = version_key(pin, PACKAGE_VERSION_RE)
     if not release or pin_key is None:
-        return f"  PI_VERSION must equal the pi-web set's pi pin; npm names no exact pi pin for {PI_WEB_PACKAGE}"
+        return f"  PI_VERSION must equal the pi-web UI's pi pin; npm names no exact pi pin for {PI_WEB_PACKAGE}"
     if pin == latest:
-        return f"  pi-web {release} pins pi {pin}: upgrade the pi-web set to it with PI_VERSION"
+        return f"  pi-web {release} pins pi {pin}: upgrade the pi-web UI to it with PI_VERSION"
     if pin_key <= version_key(current, PACKAGE_VERSION_RE):
         return f"  pi-web {release}, its newest release, pins pi {pin}: keep PI_VERSION until pi-web pins a newer pi"
-    return (
-        f"  pi-web {release} pins pi {pin}: raise PI_VERSION only to {pin}, with the pi-web set upgraded to {release}"
-    )
+    return f"  pi-web {release} pins pi {pin}: raise PI_VERSION only to {pin}, with the pi-web UI upgraded to {release}"
 
 
 # --- Docker Hub --------------------------------------------------------------
@@ -412,7 +410,7 @@ def check(selection: str, values: dict[str, str], *, waits: tuple[str, ...] = ()
     says so, so what the check covers is in its output. A source that
     cannot be read makes its pin's row say so and the whole report is
     raised as `LookupsFailed`, so the other pins are still reported and
-    the exit status says a lookup failed. The `waits` lines (model sets that need a
+    the exit status says a lookup failed. The `waits` lines (weights that need a
     newer llama.cpp build than the pin, from the renderer) are printed under
     the llama-cpp line, so the wait is visible on every check."""
     components = {component_name(key): key for key in values if not key.endswith("_DIGEST")}

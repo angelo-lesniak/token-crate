@@ -14,12 +14,12 @@ import unittest
 import urllib.parse
 
 from tests.support import SOURCE_ROOT, Scratch, free_port, shipped
-from tokencrate import TokenCrateError, cli, env, presets
+from tokencrate import TokenCrateError, cli, env, profiles
 
 # The build-gate messages name the pinned build, which moves with every
 # llama.cpp upgrade; read it from the file the scratch checkout copies.
 PINNED_BUILD = f"b{env.pinned_llama_build(env.load_pins(SOURCE_ROOT / 'pins.env'))}"
-VALIDATED = f"Validated {len(shipped('presets'))} preset(s) against {len(shipped('model-sets'))} model set(s)."
+VALIDATED = f"Validated {len(shipped('profiles'))} profile(s) against {len(shipped('weights'))} weights manifest(s)."
 
 
 class CliTests(unittest.TestCase):
@@ -38,7 +38,9 @@ class CliTests(unittest.TestCase):
         return result.stdout + result.stderr
 
     def test_help_pins_and_listings_work_without_the_engine(self) -> None:
-        self.expect_failure("--sets applies to smoke --agent", "smoke", "--sets", "missing", PATH="/usr/bin:/bin")
+        self.expect_failure(
+            "--features applies to smoke --agent", "smoke", "--features", "missing", PATH="/usr/bin:/bin"
+        )
         self.assertIn("Usage:", self.succeed("--help"))
         self.assertIn("Usage:", self.succeed())
         # `pins` prints pins.env without its comments and blank lines, nothing else.
@@ -46,21 +48,39 @@ class CliTests(unittest.TestCase):
             line for line in (SOURCE_ROOT / "pins.env").read_text().splitlines() if line and not line.startswith("#")
         ]
         self.assertEqual(self.succeed("pins", PATH="/usr/bin:/bin").splitlines(), pinned)
-        model_sets = self.succeed("models", "list", PATH="/usr/bin:/bin")
-        self.assertIn("qwen3.8-27b-ud-q4-k-xl", model_sets)
-        self.assertIn("gpt-oss-20b-mxfp4", model_sets)
-        # One line per shipped preset: name, model set, requirements, and
-        # for a gated one its wait; the values are the preset files' own.
-        preset_list = self.succeed("presets", "list", PATH="/usr/bin:/bin")
-        for preset in presets.load(self.scratch.root / "config", PINNED_BUILD).presets:
-            self.assertIn(f"{preset.name} [{preset.model_set}] needs ", preset_list)
+        weights_catalog = self.succeed("weights", "list", PATH="/usr/bin:/bin")
+        self.assertIn("qwen3.8-27b-ud-q4-k-xl", weights_catalog)
+        self.assertIn("gpt-oss-20b-mxfp4", weights_catalog)
+        # One line per shipped profile: name, weights, requirements, and
+        # for a gated one its wait; the values are the profile files' own.
+        profile_list = self.succeed("profiles", "list", PATH="/usr/bin:/bin")
+        for profile in profiles.load(self.scratch.root / "config", PINNED_BUILD).profiles:
+            self.assertIn(f"{profile.name} [{profile.weights}] needs ", profile_list)
         self.assertIn(
             f"waits for an unreleased llama.cpp build (pinned: {PINNED_BUILD}) - GLM-5.3-Flash uncensored",
-            preset_list,
+            profile_list,
         )
-        skill_sets = self.succeed("skills", "list", PATH="/usr/bin:/bin")
-        self.assertIn("pocock-core", skill_sets)
-        self.assertIn("skill-crate", skill_sets)
+        sources = self.succeed("skills", "list", PATH="/usr/bin:/bin")
+        self.assertIn("pocock - ", sources)
+        self.assertIn("  wayfinder [not fetched; requires grilling, domain-modeling", sources)
+        self.assertIn("skill-crate - ", sources)
+        self.assertIn("local - private skills below", sources)
+        skill_sets = self.succeed("skill-sets", "list", PATH="/usr/bin:/bin")
+        self.assertIn(
+            "core - The default selection: orchestrating long projects with subagents: skill-crate/orchestrating",
+            skill_sets,
+        )
+        uis = self.succeed("ui", "list", PATH="/usr/bin:/bin")
+        self.assertIn("pi-web [4224] - ", uis)
+
+    def test_help_after_a_command_prints_its_usage(self) -> None:
+        for arguments in (("agent", "--help"), ("skills", "fetch", "-h"), ("ui", "pi-web", "-h"), ("weights", "-h")):
+            with self.subTest(arguments=arguments):
+                shown = self.succeed(*arguments, PATH="/usr/bin:/bin")
+                self.assertIn(f"bin/tokencrate {arguments[0]}", shown)
+        self.assertIn("bin/tokencrate skills fetch <source>", self.succeed("skills", "list", "--help"))
+        # After `--`, --help belongs to the agent.
+        self.assertEqual(cli.parse(cli.BY_NAME["agent"], ["pi", "--", "--help"])[0]["--"], ["--help"])
 
     def test_a_closed_pipe_ends_a_listing_without_a_traceback(self) -> None:
         # A listing fits the pipe buffer, so a reader that is gone (`| head`)
@@ -99,61 +119,61 @@ class CliTests(unittest.TestCase):
         self.assertIn("PI_VERSION=", result.stdout)
         self.assertNotIn("HIJACKED", result.stdout + result.stderr)
 
-    def test_doctor_reads_the_preset_requirements_from_the_preset_file(self) -> None:
+    def test_doctor_reads_the_profile_requirements_from_the_profile_file(self) -> None:
         output = self.succeed(
-            "doctor", "--preset", "qwen3.8-27b-q4-mtp-2x128k", CONTAINER_ENGINE="podman", LLM_GPU="false"
+            "doctor", "--profile", "qwen3.8-27b-q4-mtp-2x128k", CONTAINER_ENGINE="podman", LLM_GPU="false"
         )
-        self.assertIn("checking host requirements of preset qwen3.8-27b-q4-mtp-2x128k", output)
+        self.assertIn("checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k", output)
         self.assertIn("LLM_GPU=false", output)
         self.assertIn("podman version 6.1.0-fake", output)
         self.assertIn("Doctor completed with 0 failure(s)", output)
 
-    def gate_the_gpt_oss_set(self) -> str:
-        """Make the shipped gpt-oss set require an unreleased build in the scratch checkout."""
-        manifest = self.scratch.root / "config" / "model-sets" / "gpt-oss-20b-mxfp4.toml"
+    def gate_the_gpt_oss_weights(self) -> str:
+        """Make the shipped gpt-oss weights require an unreleased build in the scratch checkout."""
+        manifest = self.scratch.root / "config" / "weights" / "gpt-oss-20b-mxfp4.toml"
         manifest.write_text(manifest.read_text() + '\n[requires]\nllama_build = "unreleased"\n')
         return f"waits for an unreleased llama.cpp build (pinned: {PINNED_BUILD})"
 
-    def test_a_preset_behind_the_build_gate_is_marked_everywhere_and_never_the_default(self) -> None:
-        wait = self.gate_the_gpt_oss_set()
-        listing = self.succeed("presets", "list", PATH="/usr/bin:/bin")
+    def test_a_profile_behind_the_build_gate_is_marked_everywhere_and_never_the_default(self) -> None:
+        wait = self.gate_the_gpt_oss_weights()
+        listing = self.succeed("profiles", "list", PATH="/usr/bin:/bin")
         self.assertRegex(
             listing, rf"gpt-oss-20b-2x128k \[gpt-oss-20b-mxfp4\] needs [0-9]+ GiB GPU memory; {re.escape(wait)} - "
         )
         self.assertRegex(
             listing, r"qwen3.8-27b-q4-mtp-2x128k \[qwen3.8-27b-ud-q4-k-xl\] needs [0-9]+ GiB GPU memory - "
         )
-        validated = self.succeed("presets", "check", PATH="/usr/bin:/bin")
+        validated = self.succeed("profiles", "check", PATH="/usr/bin:/bin")
         self.assertIn(f"gpt-oss-20b-2x128k: {wait}\n", validated)
         self.assertIn(VALIDATED, validated)
-        checked = self.succeed("doctor", "--preset", "gpt-oss-20b-2x128k", CONTAINER_ENGINE="podman", LLM_GPU="false")
-        self.assertIn(f"[warn] preset gpt-oss-20b-2x128k {wait}; up leaves it out of the router", checked)
+        checked = self.succeed("doctor", "--profile", "gpt-oss-20b-2x128k", CONTAINER_ENGINE="podman", LLM_GPU="false")
+        self.assertIn(f"[warn] profile gpt-oss-20b-2x128k {wait}; up leaves it out of the router", checked)
         self.assertIn("Doctor completed with 0 failure(s) and 2 warning(s).", checked)
         # up refuses the gated default before the stack starts, and before
-        # the download a model-set argument asks for.
-        for arguments in (("up",), ("up", "--model-sets", "gpt-oss-20b-mxfp4")):
-            refused = self.scratch.run(*arguments, LLM_DEFAULT_PRESET="gpt-oss-20b-2x128k", LLM_GPU="false")
+        # the download a weights argument asks for.
+        for arguments in (("up",), ("up", "--weights", "gpt-oss-20b-mxfp4")):
+            refused = self.scratch.run(*arguments, LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k", LLM_GPU="false")
             self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
-            self.assertIn(f"preset gpt-oss-20b-2x128k {wait}; bash bin/tokencrate presets list", refused.stderr)
+            self.assertIn(f"profile gpt-oss-20b-2x128k {wait}; bash bin/tokencrate profiles list", refused.stderr)
             self.assertNotIn("Downloading", refused.stdout + refused.stderr)
             self.assertNotIn("huggingface.co", refused.stdout + refused.stderr)
-        # A session or a probe on the waiting preset names the wait, not a fetch.
-        named = f"preset gpt-oss-20b-2x128k {wait}; bash bin/tokencrate presets list shows the loadable ones"
+        # A session or a probe on the waiting profile names the wait, not a fetch.
+        named = f"profile gpt-oss-20b-2x128k {wait}; bash bin/tokencrate profiles list shows the loadable ones"
         running = {"FAKE_ENGINE_LLAMA_RUNNING": "true"}
-        self.expect_failure(named, "smoke", "--preset", "gpt-oss-20b-2x128k", **running)
-        self.expect_failure(named, "bench", "--presets", "gpt-oss-20b-2x128k", **running)
-        self.expect_failure(named, "smoke", "--agent", "pi", "--preset", "gpt-oss-20b-2x128k", **running)
+        self.expect_failure(named, "smoke", "--profile", "gpt-oss-20b-2x128k", **running)
+        self.expect_failure(named, "bench", "--profiles", "gpt-oss-20b-2x128k", **running)
+        self.expect_failure(named, "smoke", "--agent", "pi", "--profile", "gpt-oss-20b-2x128k", **running)
 
-    def test_presets_check_validates_without_an_engine_and_writes_nothing(self) -> None:
-        output = self.succeed("presets", "check", PATH="/usr/bin:/bin")
+    def test_profiles_check_validates_without_an_engine_and_writes_nothing(self) -> None:
+        output = self.succeed("profiles", "check", PATH="/usr/bin:/bin")
         self.assertIn(VALIDATED, output)
         self.assertFalse((self.scratch.root / "build").exists())
-        self.expect_failure("unknown option for presets check: --check", "presets", "check", "--check")
+        self.expect_failure("unknown option for profiles check: --check", "profiles", "check", "--check")
 
-    def test_up_starts_the_dashboard_profile_after_the_model_is_ready(self) -> None:
+    def test_up_starts_the_dashboard_services_after_the_model_is_ready(self) -> None:
         # A loopback listener answers GET /models the way a router with
-        # nothing rendered would; with no default preset that is "healthy",
-        # and the dashboard services follow by name under their profile.
+        # nothing rendered would; with no default profile that is "healthy",
+        # and the dashboard services follow by name under their Compose profile.
         import http.server
         import threading
 
@@ -201,21 +221,21 @@ class CliTests(unittest.TestCase):
     def test_up_runs_the_host_checks_first_and_stops_on_a_failure(self) -> None:
         # The scratch host has no GPU: with the GPU wanted, doctor fails and
         # up stops before the download and the stack start.
-        result = self.scratch.run("up", LLM_DEFAULT_PRESET="gpt-oss-20b-2x128k")
+        result = self.scratch.run("up", LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k")
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] nvidia-smi found no NVIDIA GPU", output)
         self.assertIn("fix the [fail] lines above before starting", output)
         self.assertNotIn("build llama", output)
         self.assertNotIn("is not loadable", output)
-        # A .env that names a preset that does not exist fails before the
-        # download, naming the preset.
+        # A .env that names a profile that does not exist fails before the
+        # download, naming the profile.
         self.expect_failure(
-            "unknown preset: no-such-preset", "up", LLM_DEFAULT_PRESET="no-such-preset", LLM_GPU="false"
+            "unknown profile: no-such-profile", "up", LLM_DEFAULT_PROFILE="no-such-profile", LLM_GPU="false"
         )
 
-    def test_up_refuses_a_default_preset_without_files_and_traces_the_stack_start(self) -> None:
-        self.expect_failure("is not loadable", "up", LLM_DEFAULT_PRESET="gpt-oss-20b-2x128k", LLM_GPU="false")
+    def test_up_refuses_a_default_profile_without_files_and_traces_the_stack_start(self) -> None:
+        self.expect_failure("is not loadable", "up", LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k", LLM_GPU="false")
         # Nothing listens on the scratch port, so the readiness wait times out
         # after the stack start was traced through the fake engine.
         result = self.scratch.run(
@@ -287,17 +307,17 @@ class CliTests(unittest.TestCase):
             "refusing to mount the root filesystem",
             "agent",
             "pi",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             "/",
         )
-        self.expect_failure("no preset selected", "agent", "pi", "--dir", project)
+        self.expect_failure("no profile selected", "agent", "pi", "--dir", project)
         self.expect_failure("unsupported agent", "agent", "claude")
         self.expect_failure(
-            "is not rendered as loadable", "agent", "pi", "--preset", "qwen3.8-27b-q4-mtp-128k", "--dir", project
+            "is not rendered as loadable", "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-128k", "--dir", project
         )
-        self.expect_failure("is not running", "agent", "pi", "--preset", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project)
+        self.expect_failure("is not running", "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project)
         for command in (
             ("agent", "pi", "--dir", project),
             ("ui", "pi-web", "--dir", project),
@@ -308,7 +328,7 @@ class CliTests(unittest.TestCase):
                     self.expect_failure(
                         "running llama configuration differs",
                         *command,
-                        "--preset",
+                        "--profile",
                         "qwen3.8-27b-q4-mtp-2x128k",
                         FAKE_ENGINE_LLAMA_RUNNING="true",
                         FAKE_ENGINE_CONFIG_SHA256=digest,
@@ -319,7 +339,7 @@ class CliTests(unittest.TestCase):
             "the agents network keeps a host gateway address (172.18.0.1)",
             "agent",
             "pi",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
@@ -333,23 +353,10 @@ class CliTests(unittest.TestCase):
             ),
         )
         self.expect_failure(
-            "skill set pocock-core is not fetched",
+            "unknown skill set: pocock-core (run: bash bin/tokencrate skill-sets list)",
             "agent",
             "pi",
-            "--preset",
-            "qwen3.8-27b-q4-mtp-2x128k",
-            "--dir",
-            project,
-            LLM_SKILL_SETS="pocock-core",
-            FAKE_ENGINE_LLAMA_RUNNING="true",
-        )
-        # A set directory with one of seventeen skills present is incomplete.
-        (self.scratch.storage / "skills" / "pocock-core" / "tdd").mkdir(parents=True)
-        self.expect_failure(
-            "skill set pocock-core is incomplete (missing: code-review",
-            "agent",
-            "pi",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
@@ -357,12 +364,41 @@ class CliTests(unittest.TestCase):
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
         self.expect_failure(
-            "--preset may be given once with agent",
+            "unknown skill: nothing",
             "agent",
             "pi",
-            "--preset",
+            "--skills",
+            "nothing",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
-            "--preset",
+            "--dir",
+            project,
+            FAKE_ENGINE_LLAMA_RUNNING="true",
+        )
+        # A selected skill that is missing is fetched at the start; when the
+        # fetch fails (no Git host reachable here), the start is refused and
+        # names the skill.
+        self.expect_failure(
+            "skill pocock/tdd is not fetched and the fetch failed",
+            "agent",
+            "pi",
+            "--skills",
+            "pocock/tdd",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-2x128k",
+            "--dir",
+            project,
+            FAKE_ENGINE_LLAMA_RUNNING="true",
+            # Git refuses every https transport, so the fetch fails offline.
+            GIT_ALLOW_PROTOCOL="file",
+        )
+        self.expect_failure(
+            "--profile may be given once with agent",
+            "agent",
+            "pi",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-2x128k",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
         )
 
@@ -372,7 +408,7 @@ class CliTests(unittest.TestCase):
         session = self.succeed(
             "agent",
             "omp",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
@@ -385,75 +421,98 @@ class CliTests(unittest.TestCase):
         self.assertIn("internet access (egress enabled)", session)
         self.assertIn(f"project={project}", session)
         self.assertRegex(session, r"run --rm -T --name tokencrate-agent-[0-9a-f]{12} agent-omp omp --help")
-        # A pi session renders the selected agent sets first and tags the
-        # image with the selection; --sets overrides LLM_AGENT_SETS.
+        # A pi session renders the selected features first and tags the
+        # image with the selection; --features overrides LLM_FEATURES.
         rendered = self.succeed(
             "agent",
             "pi",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
-            "--sets",
+            "--features",
             "debug",
             "--dir",
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
-        self.assertIn("Agent sets: debug (image tag suffix ", rendered)
+        self.assertIn("Features: debug (image tag suffix ", rendered)
         [render_dir] = (p for p in (self.scratch.root / "build" / "agents" / "pi").iterdir() if p.is_dir())
-        self.assertIn("/opt/tokencrate/sets/debug/piex-dap", (render_dir / "pi-packages.txt").read_text())
+        self.assertIn("/opt/tokencrate/features/debug/piex-dap", (render_dir / "pi-packages.txt").read_text())
         self.expect_failure(
-            "--sets applies to pi only",
+            "--features applies to pi only",
             "agent",
             "omp",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
-            "--sets",
+            "--features",
             "",
             "--dir",
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
         self.expect_failure(
-            "unknown agent set: nope",
+            "unknown feature: nope",
             "agent",
             "pi",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
-            "--sets",
+            "--features",
             "nope",
             "--dir",
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
-        self.expect_failure("--sets is only valid with smoke --agent, agent, or ui", "bench", "--sets", "debug")
-        listing = self.succeed("agent-sets", "list")
+        self.expect_failure("--features is only valid with smoke --agent, agent, or ui", "bench", "--features", "debug")
+        listing = self.succeed("features", "list")
         self.assertIn("coding - ", listing)
         self.assertIn("odin - ", listing)
         plain = self.succeed(
-            "agent", "pi", "--preset", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING="true"
+            "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING="true"
         )
         self.assertNotIn("compose.agent-egress.yaml", plain)
-        self.assertIn("preset=qwen3.8-27b-q4-mtp-2x128k", plain)
+        self.assertIn("profile=qwen3.8-27b-q4-mtp-2x128k", plain)
         self.assertIn(f"home={self.scratch.storage / 'agents' / 'pi' / 'project-'}", plain)
-        # The skill sets pre-flight checked are the ones the container mounts:
-        # the value reaches the engine even when no setting names it.
-        self.assertIn("skill_sets= ", plain)
-        for manifest in (self.scratch.root / "config" / "skill-sets").glob("*.toml"):
+        # The skills the pre-flight resolved are the ones the container links:
+        # the value reaches the engine even when no setting names one.
+        self.assertIn("skills= ", plain)
+        for manifest in (self.scratch.root / "config" / "skill-sources").glob("*.toml"):
             for skill in tomllib.loads(manifest.read_text())["skill"]:
-                (self.scratch.storage / "skills" / manifest.stem / skill["name"]).mkdir(parents=True)
+                fetched = self.scratch.storage / "skills" / manifest.stem / skill["name"]
+                fetched.mkdir(parents=True)
+                (fetched / "SKILL.md").write_text(f"---\nname: {skill['name']}\n---\n")
         omitted = self.succeed(
             "agent",
             "pi",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
             LLM_SKILL_SETS=None,
+            LLM_SKILLS=None,
         )
-        self.assertIn("skill_sets=pocock-core,skill-crate ", omitted)
+        # The default selection; a copy at another digest is used, with a warning.
+        self.assertIn("skills=skill-crate/orchestrating ", omitted)
+        self.assertIn("skill skill-crate/orchestrating is not at its pin", omitted)
+        # Either flag replaces both settings; requirements come along.
+        chosen = self.succeed(
+            "agent",
+            "pi",
+            "--skills",
+            "wayfinder",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-2x128k",
+            "--dir",
+            project,
+            FAKE_ENGINE_LLAMA_RUNNING="true",
+            LLM_SKILL_SETS="core",
+        )
+        self.assertIn(
+            "skills=pocock/wayfinder,pocock/grilling,pocock/domain-modeling,pocock/prototype,pocock/research,"
+            "pocock/setup-matt-pocock-skills ",
+            chosen,
+        )
 
-    def test_ui_starts_the_ui_set_detached_behind_the_forwarder(self) -> None:
+    def test_ui_starts_the_ui_detached_behind_the_forwarder(self) -> None:
         project = str(self.scratch.project)
         self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         # The manifests' host ports are taken on a developer host; the
@@ -461,17 +520,31 @@ class CliTests(unittest.TestCase):
         port = str(self.scratch.ui_port)
         common = {
             "FAKE_ENGINE_LLAMA_RUNNING": "true",
-            "FAKE_ENGINE_UI_SET": "pi-web",
+            "FAKE_ENGINE_UI": "pi-web",
             "FAKE_ENGINE_UI_PORT": str(self.scratch.ui_port),
         }
         self.expect_failure(
-            "is not a UI set", "ui", "coding", "--preset", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, **common
+            "coding is a feature, not a ui",
+            "ui",
+            "coding",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-2x128k",
+            "--dir",
+            project,
+            **common,
         )
         self.expect_failure(
-            "unknown agent set: nope", "ui", "nope", "--preset", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, **common
+            "unknown UI: nope (run: bash bin/tokencrate ui list)",
+            "ui",
+            "nope",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-2x128k",
+            "--dir",
+            project,
+            **common,
         )
-        self.expect_failure("unsafe agent set name", "ui", "../x", **common)
-        self.expect_failure("no preset selected", "ui", "pi-web", "--dir", project, **common)
+        self.expect_failure("unsafe UI name: ../x", "ui", "../x", **common)
+        self.expect_failure("no profile selected", "ui", "pi-web", "--dir", project, **common)
         self.expect_failure("--port requires a port from 1 to 65535", "ui", "pi-web", "--port", "x", **common)
         # Nothing answers on the UI port and the container is reported as
         # exited: the start fails with the logs hint instead of waiting.
@@ -479,7 +552,7 @@ class CliTests(unittest.TestCase):
             "the container tokencrate-ui-pi-web is exited before it answered",
             "ui",
             "pi-web",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
@@ -488,13 +561,13 @@ class CliTests(unittest.TestCase):
         )
         with self.scratch.ui_listener():
             started = self.succeed(
-                "ui", "pi-web", "--preset", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, "--port", port, **common
+                "ui", "pi-web", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, "--port", port, **common
             )
-        # The UI set is appended to LLM_AGENT_SETS, the image is built for
+        # The UI is appended to LLM_FEATURES, the image is built for
         # that selection, and the UI and its forwarder start detached under
-        # their fixed names in the ui profile; without a flag, never under
+        # their fixed names in the ui Compose profile; without a flag, never under
         # the egress overlay.
-        self.assertIn("Agent sets: coding, metrics, pi-web (image tag suffix ", started)
+        self.assertIn("Features: coding, metrics; UI: pi-web (image tag suffix ", started)
         self.assertIn("--profile ui --env-file pins.env build agent-ui", started)
         self.assertRegex(
             started,
@@ -514,29 +587,28 @@ class CliTests(unittest.TestCase):
         )
         self.assertIn("bash bin/tokencrate ui stop", started)
         [render_dir] = (p for p in (self.scratch.root / "build" / "agents" / "pi").iterdir() if p.is_dir())
-        self.assertIn("agent set pi-web", (render_dir / "Dockerfile").read_text())
-        # A --sets that names the UI set already is taken as it is.
-        with self.scratch.ui_listener():
-            named = self.succeed(
-                "ui",
-                "pi-web",
-                "--preset",
-                "qwen3.8-27b-q4-mtp-2x128k",
-                "--sets",
-                "pi-web",
-                "--dir",
-                project,
-                "--port",
-                port,
-                **common,
-            )
-        self.assertIn("Agent sets: pi-web (image tag suffix ", named)
+        self.assertIn("# --- UI pi-web", (render_dir / "Dockerfile").read_text())
+        # A UI is not a feature: --features cannot name it.
+        self.expect_failure(
+            "pi-web is a UI, not a feature; start it with: bash bin/tokencrate ui pi-web",
+            "ui",
+            "pi-web",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-2x128k",
+            "--features",
+            "pi-web",
+            "--dir",
+            project,
+            "--port",
+            port,
+            **common,
+        )
         # --egress puts the UI container alone under the overlay.
         with self.scratch.ui_listener():
             egress = self.succeed(
                 "ui",
                 "pi-web",
-                "--preset",
+                "--profile",
                 "qwen3.8-27b-q4-mtp-2x128k",
                 "--dir",
                 project,
@@ -558,7 +630,7 @@ class CliTests(unittest.TestCase):
             cloud = self.succeed(
                 "ui",
                 "pi-web",
-                "--preset",
+                "--profile",
                 "qwen3.8-27b-q4-mtp-2x128k",
                 "--dir",
                 project,
@@ -585,34 +657,34 @@ class CliTests(unittest.TestCase):
             ),
             self.succeed("status", **marked),
         )
-        check = self.succeed("smoke", "--agent", "pi", "--preset", "qwen3.8-27b-q4-mtp-2x128k", "--egress", **marked)
+        check = self.succeed("smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--egress", **marked)
         self.assertIn(
             "-e 'TOKENCRATE_UI_TARGETS=egress:tokencrate-ui-pi-web:8504 tokencrate-ui-forward-pi-web:8080'", check
         )
         self.succeed("ui", "stop", **common)
         self.assertIn("logs --follow tokencrate-ui-pi-web", self.succeed("ui", "logs", **common))
         self.succeed("down", **common)
-        # The set name reaches no path and no command: the engine's labels
+        # The UI name reaches no path and no command: the engine's labels
         # are filtered by it, so any spelling is at most "not found".
         self.expect_failure("no UI container found: ../now", "ui", "stop", "../now", **common)
-        self.expect_failure("usage: bin/tokencrate ui <set>", "ui", **common)
+        self.expect_failure("usage: bin/tokencrate ui <name>", "ui", **common)
         self.expect_failure("--egress is only valid with smoke --agent, agent, or ui", "bench", "--egress")
 
-    def test_agent_check_uses_the_selected_preset_and_never_egress(self) -> None:
+    def test_agent_check_uses_the_selected_profile_and_never_egress(self) -> None:
         # The check starts the container the way `agent` does, so the same
-        # pre-flight applies: the preset must be rendered as loadable.
+        # pre-flight applies: the profile must be rendered as loadable.
         self.expect_failure(
             "is not rendered as loadable",
             "smoke",
             "--agent",
             "pi",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-128k",
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
         self.scratch.render_fixture("qwen3.8-27b-q4-mtp-128k")
         check = self.succeed(
-            "smoke", "--agent", "pi", "--preset", "qwen3.8-27b-q4-mtp-128k", FAKE_ENGINE_LLAMA_RUNNING="true"
+            "smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-128k", FAKE_ENGINE_LLAMA_RUNNING="true"
         )
         self.assertIn("tokencrate-agent-check", check)
         # The gateway of the agents network, as the engine reports it, goes
@@ -622,12 +694,42 @@ class CliTests(unittest.TestCase):
             r"-e TOKENCRATE_ENGINE=docker -e TOKENCRATE_AGENTS_GATEWAY= -e TOKENCRATE_UI_TARGETS= "
             r"-e TOKENCRATE_EGRESS= --name tokencrate-agent-check-[0-9a-f]{12} agent-pi ",
         )
-        self.assertIn("preset=qwen3.8-27b-q4-mtp-128k", check)
+        self.assertIn("profile=qwen3.8-27b-q4-mtp-128k", check)
+        # --ui builds that UI into the checked image, so its check lines run;
+        # the container stays the terminal agent's.
+        with_ui = self.succeed(
+            "smoke",
+            "--agent",
+            "pi",
+            "--ui",
+            "pi-web",
+            "--features",
+            "coding",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-128k",
+            FAKE_ENGINE_LLAMA_RUNNING="true",
+        )
+        self.assertIn("Features: coding; UI: pi-web (image tag suffix ", with_ui)
+        self.assertRegex(with_ui, r"--name tokencrate-agent-check-[0-9a-f]{12} agent-pi ")
+        self.expect_failure(
+            "--ui applies to pi only", "smoke", "--agent", "omp", "--ui", "pi-web", FAKE_ENGINE_LLAMA_RUNNING="true"
+        )
+        self.expect_failure(
+            "coding is a feature, not a ui",
+            "smoke",
+            "--agent",
+            "pi",
+            "--ui",
+            "coding",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-128k",
+            FAKE_ENGINE_LLAMA_RUNNING="true",
+        )
         self.assertNotIn("compose.agent-egress.yaml", check)
         self.assertNotIn(f"project={self.scratch.root / 'build'}", check)
         self.assertNotIn(f"home={self.scratch.storage / 'agents'}", check)
         self.expect_failure(
-            "no preset selected; set LLM_DEFAULT_PRESET in .env or pass --preset",
+            "no profile selected; set LLM_DEFAULT_PROFILE in .env or pass --profile",
             "smoke",
             "--agent",
             "pi",
@@ -639,7 +741,7 @@ class CliTests(unittest.TestCase):
             "--agent",
             "pi",
             "--basic",
-            LLM_DEFAULT_PRESET="qwen3.8-27b-q4-mtp-2x128k",
+            LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k",
         )
 
     def test_relative_storage_paths_resolve_from_the_repository_not_the_caller(self) -> None:
@@ -649,7 +751,7 @@ class CliTests(unittest.TestCase):
         output = self.succeed(
             "agent",
             "pi",
-            "--preset",
+            "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             str(self.scratch.project),
@@ -678,13 +780,13 @@ class CliTests(unittest.TestCase):
                     *command,
                     CONTAINER_ENGINE="podman",
                     FAKE_ENGINE_LLAMA_RUNNING="true",
-                    FAKE_ENGINE_UI_SET="pi-web",
+                    FAKE_ENGINE_UI="pi-web",
                     FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN="true",
                 )
 
     def test_a_filesystem_error_is_reported_in_the_wrapper_voice(self) -> None:
         # No function converts an OSError; the dispatcher reports every one.
-        self.expect_failure("TokenCrate: filesystem operation failed", "init", LLM_MODELS_DIR="/dev/null/models")
+        self.expect_failure("TokenCrate: filesystem operation failed", "init", LLM_WEIGHTS_DIR="/dev/null/models")
 
     def test_option_errors(self) -> None:
         self.expect_failure("unexpected argument for up: extra", "up", "extra")
@@ -692,39 +794,39 @@ class CliTests(unittest.TestCase):
         self.expect_failure("--timeout is only valid with up", "smoke", "--timeout", "1")
         self.expect_failure("unknown command: wait", "wait")
         self.expect_failure("unknown option for up: --refresh", "up", "--refresh")
-        self.expect_failure("all is available through models fetch", "up", "--model-sets", "all")
+        self.expect_failure("all is available through weights fetch", "up", "--weights", "all")
         self.expect_failure(
-            "unknown model set: missing-set (available: ", "up", "--model-sets", "qwen3.8-27b-ud-q4-k-xl,missing-set"
+            "unknown weights: missing (available: ", "up", "--weights", "qwen3.8-27b-ud-q4-k-xl,missing"
         )
-        self.expect_failure("unsafe model set name: '../x'", "up", "--model-sets", "../x")
-        self.expect_failure("--model-sets requires a comma-separated list of model set names", "up", "--model-sets", "")
-        self.expect_failure("unsafe preset name: '--long'", "bench", "--presets", "--long")
+        self.expect_failure("unsafe weights name: '../x'", "up", "--weights", "../x")
+        self.expect_failure("--weights requires a comma-separated list of weights names", "up", "--weights", "")
+        self.expect_failure("unsafe profile name: '--long'", "bench", "--profiles", "--long")
         # A value that is the next flag, or empty, is not a value.
-        self.expect_failure("--preset requires a preset id", "smoke", "--preset", "--basic")
+        self.expect_failure("--profile requires a profile id", "smoke", "--profile", "--basic")
         self.expect_failure("--dir requires a directory", "agent", "pi", "--dir", "")
         self.expect_failure("--port requires a port from 1 to 65535", "stats", "--serve", "--port", "04210")
         self.expect_failure(
-            "unknown option for models status: --refresh", "models", "status", "--refresh", "qwen3.8-27b-ud-q4-k-xl"
+            "unknown option for weights status: --refresh", "weights", "status", "--refresh", "qwen3.8-27b-ud-q4-k-xl"
         )
         self.expect_failure(
-            "--verify applies to models status", "models", "fetch", "--verify", "qwen3.8-27b-ud-q4-k-xl"
+            "--verify applies to weights status", "weights", "fetch", "--verify", "qwen3.8-27b-ud-q4-k-xl"
         )
-        self.expect_failure("--preset is only valid with", "presets", "check", "--preset", "missing")
+        self.expect_failure("--profile is only valid with", "profiles", "check", "--profile", "missing")
         self.expect_failure("--basic is only valid with smoke", "bench", "--basic")
         self.expect_failure("usage: bin/tokencrate pins check", "pins", "check", "node", "extra")
         self.expect_failure("unknown pin component 'rust'", "pins", "check", "rust")
-        self.expect_failure("no preset selected", "smoke", FAKE_ENGINE_LLAMA_RUNNING="true")
-        self.expect_failure("draft needs hf:<owner>/<repository>:<file.gguf>", "models", "draft", "not-a-spec")
+        self.expect_failure("no profile selected", "smoke", FAKE_ENGINE_LLAMA_RUNNING="true")
+        self.expect_failure("draft needs hf:<owner>/<repository>:<file.gguf>", "weights", "draft", "not-a-spec")
         self.expect_failure("unknown command", "frobnicate")
-        # doctor keeps the host checks and warns about a preset it cannot find.
+        # doctor keeps the host checks and warns about a profile it cannot find.
         self.assertIn(
-            "unknown preset nope, so its host requirements were not checked",
-            self.succeed("doctor", "--preset", "nope", LLM_GPU="false"),
+            "unknown profile nope, so its host requirements were not checked",
+            self.succeed("doctor", "--profile", "nope", LLM_GPU="false"),
         )
 
     def test_models_status_reports_missing_files_without_the_engine(self) -> None:
         result = self.scratch.run(
-            "models", "status", "qwen3.8-27b-ud-q4-k-xl", PATH="/usr/bin:/bin", HF_TOKEN="secret-fixture"
+            "weights", "status", "qwen3.8-27b-ud-q4-k-xl", PATH="/usr/bin:/bin", HF_TOKEN="secret-fixture"
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("Qwen3.8-27B-UD-Q4_K_XL.gguf: missing", result.stdout)
@@ -735,12 +837,15 @@ class CommandTableTests(unittest.TestCase):
 
     # One accepted value per flag that carries one.
     VALUES = {
-        "--preset": "x",
-        "--presets": "x",
-        "--model-sets": "x",
+        "--profile": "x",
+        "--profiles": "x",
+        "--weights": "x",
         "--timeout": "5",
         "--iterations": "2",
-        "--sets": "",
+        "--features": "",
+        "--ui": "x",
+        "--skills": "",
+        "--skill-sets": "",
         "--port": "4210",
         "--dir": ".",
         "--since": "7d",
@@ -763,7 +868,7 @@ class CommandTableTests(unittest.TestCase):
 
     def test_argv_resolves_to_the_subcommand_or_mode_it_names(self) -> None:
         for argv, expected in (
-            (["smoke", "--preset", "x", "--agent", "pi"], "smoke --agent"),
+            (["smoke", "--profile", "x", "--agent", "pi"], "smoke --agent"),
             (["smoke"], "smoke"),
             (["stats", "--since", "7d", "--serve"], "stats --serve"),
             (["ui", "stop"], "ui stop"),
@@ -773,8 +878,8 @@ class CommandTableTests(unittest.TestCase):
         ):
             self.assertEqual(cli.resolve(argv)[0].name, expected, argv)
         with self.assertRaises(TokenCrateError) as refused:
-            cli.resolve(["models", "bogus"])
-        self.assertEqual(str(refused.exception), "usage: bin/tokencrate models list | fetch | status | draft")
+            cli.resolve(["weights", "bogus"])
+        self.assertEqual(str(refused.exception), "usage: bin/tokencrate weights list | fetch | status | draft")
 
     def test_every_flag_is_refused_by_every_entry_that_does_not_take_it(self) -> None:
         for command in cli.COMMANDS:
@@ -797,28 +902,28 @@ class CommandTableTests(unittest.TestCase):
             ("bench", "--egress", "--egress is only valid with smoke --agent, agent, or ui"),
             ("bench", "--cloud", "--cloud is only valid with agent or ui"),
             ("ui", "--memory", "--memory is only valid with agent"),
-            ("stats", "--preset", "--preset is only valid with doctor, smoke, agent, or ui"),
-            ("stats", "--presets", "--presets is only valid with bench"),
+            ("stats", "--profile", "--profile is only valid with doctor, smoke, agent, or ui"),
+            ("stats", "--profiles", "--profiles is only valid with bench"),
             ("bench", "--serve", "--serve is only valid with stats"),
             ("bench", "--since", "--since is only valid with stats"),
-            ("up", "--verify", "--verify is only valid with models status"),
+            ("up", "--verify", "--verify is only valid with weights status"),
             ("stats", "--port", "--port applies to stats --serve"),
-            ("smoke", "--sets", "--sets applies to smoke --agent"),
+            ("smoke", "--features", "--features applies to smoke --agent"),
             ("smoke", "--egress", "--egress applies to smoke --agent"),
             ("smoke --agent", "--basic", "--basic is not valid with --agent"),
-            ("models fetch", "--verify", "--verify applies to models status"),
+            ("weights fetch", "--verify", "--verify applies to weights status"),
             ("up", "--bogus", "unknown option for up: --bogus"),
         ):
             self.assertEqual(cli.refusal(by_name[name], flag), expected)
         with self.assertRaises(TokenCrateError) as refused:
-            cli.parse(by_name["agent"], ["pi", "--preset", "a", "--preset", "b"])
-        self.assertEqual(str(refused.exception), "--preset may be given once with agent")
+            cli.parse(by_name["agent"], ["pi", "--profile", "a", "--profile", "b"])
+        self.assertEqual(str(refused.exception), "--profile may be given once with agent")
         with self.assertRaises(TokenCrateError) as refused:
             cli.parse(by_name["stats"], ["extra"])
         self.assertEqual(str(refused.exception), "unexpected argument for stats: extra")
         with self.assertRaises(TokenCrateError) as refused:
             cli.parse(by_name["ui stop"], ["a", "b"])
-        self.assertEqual(str(refused.exception), "usage: bin/tokencrate ui stop [<set>]")
+        self.assertEqual(str(refused.exception), "usage: bin/tokencrate ui stop [<name>]")
 
 
 class SignalTests(unittest.TestCase):

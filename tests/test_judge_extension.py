@@ -1,4 +1,4 @@
-"""The judge set's pi extension, driven under node with a fake `pi` against a
+"""The judge feature's pi extension, driven under node with a fake `pi` against a
 stub of the judge service on 127.0.0.1 (/v1/models and /v1/systemone):
 which URLs it accepts, when each check asks, what it sends, when it
 advises, how it treats a slow, absent, or foreign server, and that it
@@ -18,7 +18,7 @@ import unittest
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-EXTENSION = PROJECT_ROOT / "config" / "agent-sets" / "judge" / "judge" / "index.js"
+EXTENSION = PROJECT_ROOT / "config" / "features" / "judge" / "judge" / "index.js"
 
 # Replays the steps against the extension factory, awaiting each handler as
 # pi does (a `wait` step sleeps), and prints what the extension did: its

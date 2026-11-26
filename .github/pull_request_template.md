@@ -11,5 +11,5 @@ Describe the user-visible outcome and why the change belongs in TokenCrate.
       updated for user-visible behavior
 
 [CONTRIBUTING.md](https://github.com/angelo-lesniak/token-crate/blob/main/CONTRIBUTING.md)
-says which changes need which checks and what a preset or pin change must
+says which changes need which checks and what a profile or pin change must
 attach.

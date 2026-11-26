@@ -76,7 +76,7 @@ class Scratch:
         self.project = self.home / "src" / "project"
         self.project.mkdir(parents=True)
         self.storage = self.tmp / "storage"
-        for name in ("models", "agents", "skills", "local-skills"):
+        for name in ("weights", "agents", "skills", "local-skills"):
             (self.storage / name).mkdir(parents=True)
         self.port = str(free_port())
         self.ui_port = free_port()
@@ -106,12 +106,12 @@ class Scratch:
             "PYTHONPATH": str(self.root),
             "PYTHONDONTWRITEBYTECODE": "1",
             "CONTAINER_ENGINE": "docker",
-            "LLM_MODELS_DIR": str(self.storage / "models"),
+            "LLM_WEIGHTS_DIR": str(self.storage / "weights"),
             "LLM_AGENTS_DIR": str(self.storage / "agents"),
             "LLM_SKILLS_DIR": str(self.storage / "skills"),
             "LLM_LOCAL_SKILLS_DIR": str(self.storage / "local-skills"),
             "LLM_SKILL_SETS": "",
-            "LLM_DEFAULT_PRESET": "",
+            "LLM_DEFAULT_PROFILE": "",
             "LLM_GPU": "true",
             "LLM_PORT": self.port,
         }
@@ -139,16 +139,16 @@ class Scratch:
             check=False,
         )
 
-    def render_fixture(self, *preset_ids: str) -> None:
-        """Pretend a render happened: an INI section and a pi model entry per preset."""
+    def render_fixture(self, *profile_ids: str) -> None:
+        """Pretend a render happened: an INI section and a pi model entry per profile."""
         path = self.root / "build" / "models.ini"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            "[*]\njinja = true\n" + "".join(f"\n[{name}]\nmodel = /models/{name}.gguf\n" for name in preset_ids)
+            "[*]\njinja = true\n" + "".join(f"\n[{name}]\nmodel = /models/{name}.gguf\n" for name in profile_ids)
         )
-        # The wrapper reads the loadable presets and their slots back from
+        # The wrapper reads the loadable profiles and their slots back from
         # the pi model list, not from the INI.
         pi_list = self.root / "build" / "agents" / "pi" / "models.json"
         pi_list.parent.mkdir(parents=True, exist_ok=True)
-        models = [{"id": name, "contextWindow": 32768} for name in preset_ids]
+        models = [{"id": name, "contextWindow": 32768} for name in profile_ids]
         pi_list.write_text(json.dumps({"providers": {"tokencrate": {"models": models}}}))

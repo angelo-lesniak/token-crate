@@ -22,7 +22,7 @@ pip install -r requirements-dev.txt
 Keep behavior in the `tokencrate/` package, which uses only the Python
 standard library and targets Python 3.11 (`ruff.toml`); `bin/tokencrate`
 only launches it. The images' shell and JavaScript live under
-`services/` and `config/agent-sets/`. Each module's docstring says what
+`services/` and `config/features/`. Each module's docstring says what
 it does.
 
 `session.plan` prepares every agent container start: terminal sessions,
@@ -63,9 +63,9 @@ and for changes to the paths in `.github/workflows/integration.yml`.
 
 Write and review documentation with the `documentation-guidelines` skill
 from [SkillCrate](https://github.com/angelo-lesniak/skill-crate):
-TokenCrate agents get it from the `skill-crate` skill set, and another
-agent needs a copy of its `skills/documentation-guidelines` directory.
-This section is the checklist the skill asks for.
+TokenCrate agents load it with `--skills documentation-guidelines`, and
+another agent needs a copy of its `skills/documentation-guidelines`
+directory. This section is the checklist the skill asks for.
 
 Each fact has one owner page; update it instead of restating the fact
 elsewhere:
@@ -75,9 +75,9 @@ elsewhere:
 - `docs/cli.md`: every command and flag.
 - `docs/configuration.md`: storage, pins, ports, and the dashboard;
   `.env.example` is the settings reference.
-- `docs/models.md`: model sets, presets, their manifest keys, and the
+- `docs/models.md`: weights, profiles, their manifest keys, and the
   build gate.
-- `docs/agent-sets.md`: agent sets, the manifest of a UI set included.
+- `docs/features.md`: features, and the manifest of a UI.
 - `docs/agents.md`: how agents load skills, the use of browser UIs, the
   keys-file rules (`cloud-keys.env.example` is only the template), and
   the permission model of an agent container, except its network part.
@@ -94,7 +94,7 @@ release; Git history records changes.
 `tests/test_project_contracts.py` checks that links and anchors
 resolve, that the README's "Choose what to do next" table links every
 page, that `docs/cli.md` shows every usage line verbatim, and that every
-shipped agent set, model set, preset, and setting is named in code
+shipped feature, weights, profile, and setting is named in code
 formatting on its owner page. Usage and error text in `cli.py` are part
 of the documented interface. Check the facts in the prose by hand.
 
@@ -116,67 +116,74 @@ other key name, and a tag or digest without its partner.
    by the pin in `tokencrate/checkpins.py` and a case in
    `tests/test_checkpins.py`.
 
-## Add an agent set
+## Add a feature
 
-[Write a set](docs/agent-sets.md#write-a-set) holds the manifest keys
-and the procedure. Before pinning a pi extension, read its source at
-that version: it runs with pi's permissions inside the container. A shipped set also needs:
+[Write a feature](docs/features.md#write-a-feature) holds the manifest
+keys and the procedure. Before pinning a pi extension, read its source
+at that version: it runs with pi's permissions inside the container. A
+shipped feature also needs:
 
-- a row in the table of [Agent sets](docs/agent-sets.md#shipped-sets);
+- a row in the table of [Shipped features](docs/features.md#shipped-features);
 - a row in `THIRD_PARTY_NOTICES.md` for what it installs beyond Debian
   packages;
-- `bash bin/tokencrate smoke --agent pi --sets <selection>` for the
+- `bash bin/tokencrate smoke --agent pi --features <selection>` for the
   changed selection, recorded as `docs/validation.md` describes.
 
-## Model sets, presets, and skill sets
+A shipped UI needs its `THIRD_PARTY_NOTICES.md` row too, and its name in
+[UIs](docs/features.md#uis).
+
+## Weights, profiles, and skills
 
 Every manifest kind and every comma-separated list goes through
 [`tokencrate/names.py`](tokencrate/names.py), which holds the rules they
 share.
 
-[Add a model](docs/models.md#add-a-model) holds the model-set and
-preset procedure.
+[Add a model](docs/models.md#add-a-model) holds the weights and
+profile procedure.
 
-A skill-set entry pins a public credential-free HTTPS repository on a
-host listed in `config/skill-sets/allowed-git-hosts.txt`, a full commit,
-and the tree digest of the pinned directory. To obtain the digest, pin
-64 zeros as `sha256` and run `bash bin/tokencrate skills fetch <set>`:
-the refusal prints the tree digest to pin. Read each `SKILL.md` and
-every file under its `scripts/` directory before pinning it; commit
-pinning is not a code review.
+A skill source pins a public credential-free HTTPS repository on a host
+listed in `config/skill-sources/allowed-git-hosts.txt` and a full
+commit; each `[[skill]]` entry gives the skill's `name`, its `path` in
+the repository, the `sha256` tree digest of that directory, and in
+`requires` the skills of the same source it calls by name. To obtain a
+digest, pin 64 zeros as `sha256` and run `bash bin/tokencrate skills
+fetch <source>`: the refusal prints the tree digest to pin. Read each
+`SKILL.md` and every file under its `scripts/` directory before pinning
+it; commit pinning is not a code review. A skill set lists
+`<source>/<skill>` entries in `skills`.
 
 Do not commit models, tokens, `.env`, `build/`, `data/`, `local/`, or
 `reports/`.
 
 ## Router behavior the wrapper relies on
 
-`runtime`, `probe`, and the preset renderer rest on these observations
+`runtime`, `probe`, and the profile renderer rest on these observations
 of llama-server's router mode (`--models-preset`, `--models-max 1`),
 made on b12182 except the ones [Known
 gaps](docs/validation.md#known-gaps) names; repeat them after a
 `LLAMA_CPP_TAG` change.
 
 - Readiness: `GET /health` answers `{"status":"ok"}` while the default
-  preset is still `loading` in `GET /models`, so `up` polls `/models` for
+  profile is still `loading` in `GET /models`, so `up` polls `/models` for
   `loaded` (`runtime.wait_until_ready`).
-- Swap: a request whose `model` names another preset waits for the
+- Swap: a request whose `model` names another profile waits for the
   running request, then the router unloads the loaded model and loads
   the other. `POST /models/load` answers 400 for the model that is
   loading or loaded and swaps the same way for another model, so `up`
   asks for a load only when nothing is loaded.
-- Failure: a preset whose model server exits leaves the router running,
+- Failure: a profile whose model server exits leaves the router running,
   `/models` reports it `unloaded`, and a request for it answers 500; `up`
-  fails when the default preset turns `unloaded` after `loading`.
+  fails when the default profile turns `unloaded` after `loading`.
 - Requests without `model` answer 400 `model name is missing from the
   request`; `GET /props` without `?model=` answers the router's own
   properties, and `POST /tokenize` and `GET /metrics` need `?model=` or
   a `model` field; the probe sends one to each. A `/metrics`
-  request for an unloaded preset loads it, so scrape only presets
+  request for an unloaded profile loads it, so scrape only profiles
   `GET /models` reports loaded.
-- Preset file: keys are llama-server option names without dashes
-  (`ui-config-file` becomes `--webui-config-file`, `gpu-layers`
-  `--n-gpu-layers`); a key given twice
-  keeps the last value silently; keys in `[*]` reach every child; an
+- Preset file (`models.ini`): keys are llama-server option names
+  without dashes (`ui-config-file` becomes `--webui-config-file`,
+  `gpu-layers` `--n-gpu-layers`); a key given twice keeps the last value
+  silently; keys in `[*]` reach every child; an
   unknown key stops the router at start with `option '<key>' not
   recognized in preset '<name>'`. The renderer therefore keeps a typed
   vocabulary and a short `[server.extra]` passthrough list ([Add a
@@ -188,21 +195,33 @@ Each entry gives the decision, its reason, and when to reconsider it;
 the linked page holds the mechanism. Challenge one only with evidence
 against its reason.
 
-- **Agent sets select pi's tools at build time.** The image is the
+- **The nouns are profile, weights, feature, UI, skill source, and
+  skill set.** Their flags (`--profile`, `--weights`, `--features`,
+  `--skills`, `--skill-sets`) repeat no flag of pi, which owns
+  `--model`, `--models`, and `--skill`; an agent's own flags follow `--`
+  on the same command line. `--skills` also names an oh-my-pi flag,
+  accepted because `--` separates the two. Reconsider if pi takes one of
+  these flag names.
+- **Features select pi's tools at build time.** The image is the
   reviewed artifact and the container has no route out, so a new
   toolchain is a manifest in the existing step vocabulary
-  ([Agent sets](docs/agent-sets.md)). Reconsider if pi drops
-  local-directory packages or a set needs a new kind of step; extend the
-  vocabulary before adding an image stage.
-- **Shared pi configuration across sets.** Sets add to `PATH`, the tools
-  note, pi-lens's configuration, and the package list; pi settings and
-  skills stay the same, so the model sees one tool vocabulary. Reconsider
-  if a set needs different pi settings.
-- **A browser UI is an agent set inside the pi container.** A separate
-  forwarder publishes its port because Docker cannot publish a container
-  attached only to internal networks ([Forwarder](docs/privacy.md#forwarder)).
+  ([Features](docs/features.md)). Reconsider if pi drops
+  local-directory packages or a feature needs a new kind of step; extend
+  the vocabulary before adding an image stage.
+- **Shared pi configuration across features.** Features add to `PATH`,
+  the tools note, pi-lens's configuration, and the package list; pi
+  settings stay the same, so the model sees one tool vocabulary.
+  Reconsider if a feature needs different pi settings.
+- **A browser UI is built into the pi image like a feature.** It runs in
+  a pi container with the selected features, and a separate forwarder
+  publishes its port because Docker cannot publish a container attached
+  only to internal networks ([Forwarder](docs/privacy.md#forwarder)).
   Reconsider if Docker publishes ports from internal networks or a UI
   authenticates and checks origins itself.
+- **A UI has its own catalogue.** `config/uis` is apart from
+  `config/features` because a UI has its own command, containers, port,
+  and state ([UIs](docs/features.md#uis)). Reconsider if a UI needs
+  nothing beyond a feature's keys.
 - **The browser UI is agegr's pi-web.** It has the largest community of
   the pi UIs; its exact pi pin holds back `PI_VERSION`. Reconsider if
   pi-web lags pi releases by weeks or pi ships its own browser UI.
@@ -217,23 +236,24 @@ against its reason.
   overlay for every container. Reconsider if a provider stops honoring
   `run --name` or `--service-ports`.
 - **Two agents.** pi with `coding` and the opt-in `roles`, `guard`, and
-  `mcp` sets covers the oh-my-pi features expected to pay off on a local
+  `mcp` features covers the oh-my-pi features expected to pay off on a local
   model; oh-my-pi stays as an alternative although it needs its own
   image, pin, model-list dialect, entrypoint branch, overlay, Compose
   service, and validation. Reconsider if GPU results show no benefit
-  over pi with those sets, or if oh-my-pi still cannot be
+  over pi with those features, or if oh-my-pi still cannot be
   lockfile-pinned.
-- **`coding` and `metrics` are the default agent sets.** `coding` gives
+- **`coding` and `metrics` are the default features.** `coding` gives
   a first session the tools a coding agent is expected to have without
-  choosing sets, at the cost of more tools and a larger
+  choosing features, at the cost of more tools and a larger
   request body before a task starts; its value on a local model is a
   hypothesis. `metrics` changes no request and fills the stats Timings
   table. Reconsider after comparing plain pi and the bundle on the same
-  coding tasks with a shipped 27B preset: completion, wrong edits,
+  coding tasks with a shipped 27B profile: completion, wrong edits,
   tokens, turns, and wall time.
 - **`roles` is the only subagent provider.** pi fails to load a second
   extension that registers the `subagent` tool, so `coding` ships none.
-  Reconsider if the manifest gains a key that declares conflicting sets.
+  Reconsider if the manifest gains a key that declares conflicting
+  features.
 - **Roles are contracts, and a long project's state is plain files.**
   Persona prompts measure no gain, while a brief that points to files
   and a return block of a few lines keep the orchestrator's context
@@ -249,15 +269,23 @@ against its reason.
   failing call reaches only the user, and the pi loop-guard extensions
   have one author and a few stars each. Reconsider if pi-warden or pi
   ships a guard the model sees.
-- **MCP is opt-in.** A session without the `mcp` set declares no MCP
-  tool. Reconsider if most selections add the set.
+- **MCP is opt-in.** A session without the `mcp` feature declares no MCP
+  tool. Reconsider if most selections add the feature.
 - **Web search needs `--egress`, with no SearXNG.** A search service
   that offline sessions reach would relay them to the internet.
   Reconsider for a search index that needs no route out.
-- **`pocock-core,skill-crate` are the default skill sets.** An empty
-  default would remove `skills fetch` from initial setup. Reconsider if
-  the skill descriptions cost more context on a 27B model than their
-  skills return.
+- **`core` is the default skill set.** It holds only `orchestrating`,
+  which [Long projects](docs/agents.md#long-projects) runs on, so a
+  first session pays for one skill description. Reconsider if that
+  description costs more context on a 27B model than the skill returns.
+- **Skills are selected per start, and a start fetches what it lacks.**
+  Skill sets group skills for a use case and `LLM_SKILLS` adds single
+  ones; `--skills` or `--skill-sets` replaces both settings, so a start
+  loads exactly what was typed. Only missing skills are fetched, so a
+  start with every skill present needs no network, and a copy off its
+  pin warns instead of blocking an offline start. Reconsider if adding
+  to the settings for one start is needed more often than replacing
+  them.
 - **Cloud sessions are egress sessions, not filtered ones.** A `--cloud`
   session has the full route out of `--egress`: Node clients honor proxy
   variables only by opt-in, so only a network-level filter would filter,
@@ -275,11 +303,12 @@ against its reason.
   ([Cloud providers](docs/agents.md#cloud-providers)); pi reads no such
   file. Reconsider when the credential is injected inside the container,
   out of the agent's environment.
-- **No repository skills.** Every skill an agent sees is a pinned skill
-  set or a private skill below `LLM_LOCAL_SKILLS_DIR`; generic advice
-  belongs to a skill set, and a claim about what leaves the machine
-  belongs to the documentation, where `--cloud` qualifies it. Reconsider
-  for a set-specific instruction that no manifest `note` can carry.
+- **No repository skills.** Every skill an agent sees is a selected
+  skill of a skill source or a private skill below
+  `LLM_LOCAL_SKILLS_DIR`; generic advice belongs to a skill source, and
+  a claim about what leaves the machine belongs to the documentation,
+  where `--cloud` qualifies it. Reconsider for a feature-specific
+  instruction that no manifest `note` can carry.
 - **No renderer entry for a cloud provider.** Both pinned agents bundle
   each provider's endpoint, dialect, and model catalogue and offer a
   provider when its key variable is set; an entry would duplicate the
@@ -290,15 +319,16 @@ against its reason.
   value fails the Compose call naming the variable and no second default
   can disagree with `.env.example`. Reconsider if a setting gains a second reader that
   can disagree with Compose about its default.
-- **The dashboard is an opt-in profile, and two scrapers carry one
-  rule.** The profile is off by default because it adds three or four
+- **The dashboard is an opt-in Compose profile, and two scrapers carry
+  one rule.** The Compose profile is off by default because it adds three or four
   containers; the exporter and the live panel share the two-poll rule
   ([Dashboard](docs/configuration.md#dashboard)), which
   `tests/test_statspage.py` pins in both copies. Reconsider the exporter
   when the router serves counters without loading a model, and the second
   copy when the page can read the exporter instead.
-- **The memory server is an opt-in profile, as the dashboard is.** It
-  adds a container and extraction requests on the default preset.
+- **The memory server is an opt-in Compose profile, as the dashboard
+  is.** It
+  adds a container and extraction requests on the default profile.
   Reconsider if most sessions use `--memory`.
 - **Hindsight online, over a network of its own.** A `--memory` session
   with a route out is the user's choice, so the wrapper warns and does
@@ -306,13 +336,13 @@ against its reason.
   registers webhooks to public addresses, so any offline session could
   send data out through it. Reconsider if Hindsight separates access per
   bank.
-- **llama-server router mode.** The router loads presets, routes by
+- **llama-server router mode.** The router loads profiles, routes by
   `model`, loads the default at startup, and serves the built-in chat UI;
   a separate proxy would add a pinned component, a configuration format,
   and per-effort aliases, and clients already send `reasoning_effort` per
   request. Reconsider if router mode loses a required feature.
-- **The judge is a separate opt-in service, never a router preset.** The
-  router holds one model (`--models-max 1`), so a judge preset would
+- **The judge is a separate opt-in service, never a router profile.** The
+  router holds one model (`--models-max 1`), so a judge profile would
   swap out the session's model at every check. Reconsider if the router
   keeps a second model loaded.
 - **Filesystem hardening covers the user's own storage.** The symlink

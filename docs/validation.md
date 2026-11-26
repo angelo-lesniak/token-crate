@@ -11,13 +11,13 @@ on the date.
 | --- | --- | --- | --- |
 | [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-11-22 in strict mode | does not apply |
 | [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_GPU=true` | 2026-11-22 | 2026-11-09, Engine 29.9.2 with Docker Compose 5.6.1 |
-| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-13 and 2026-11-14, scripted part, for every preset the pinned build loads except the Qwen3.8-27B ones with several slots, and 2026-11-22 `smoke` and `bench` for those (driver 615.78.08, Podman 6.1.4); 2026-11-23 scripted part for the default and `qwen3.8-27b-q4-mtp-2x128k`; 2026-11-09 for its hands-on checks | does not apply | does not apply |
+| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-13 and 2026-11-14, scripted part, for every profile the pinned build loads except the Qwen3.8-27B ones with several slots, and 2026-11-22 `smoke` and `bench` for those (driver 615.78.08, Podman 6.1.4); 2026-11-23 scripted part for the default and `qwen3.8-27b-q4-mtp-2x128k`; 2026-11-09 for its hands-on checks | does not apply | does not apply |
 | [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-11-25 for `roles` and `coding,guard,judge,roles,todo` without the judge and memory servers, for `coding,guard,judge` beside the judge server, and for `coding,guard,roles` with `--egress`; 2026-11-23 beside the judge and memory servers for `coding`, `coding,metrics`, `coding,web`, `coding,pi-web`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `coding,guard,judge,roles,todo`, `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi, and with `--egress` for `coding`, `coding,guard,judge`, `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi; 2026-11-23 for `coding` with pi-web running, with and without `--egress` | 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `roles,memory,hindsight,metrics`, `coding,pi-web`, and oh-my-pi, without the judge and memory services; 2026-11-22 for `coding,guard,judge,roles,todo`, and, with the memory server, for `roles,guard,memory,hindsight,metrics`, `hindsight,search` with and without `--egress`, and oh-my-pi with and without `--egress` | 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, and oh-my-pi |
 | [Agent home check](#agent-home-check) | 2026-11-23 | 2026-11-22 | 2026-11-09 |
 | [Cross-project containment check](#cross-project-containment-check) | 2026-11-23, with pi-web running, with and without `--egress`, and with online `--memory` sessions | 2026-11-22, with an `--egress` and a `--cloud` UI and with online `--memory` sessions | 2026-09-20, with a `--cloud` UI, Engine 29.8.1 |
 | [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
 | [Cloud check](#cloud-check) | 2026-11-09, a free OpenRouter model through `agent pi --cloud` | 2026-11-22, placeholder key | 2026-09-20, `ui --cloud` with a placeholder key only, Engine 29.8.1 |
-| [Dashboard and stats check](#dashboard-and-stats-check) | 2026-11-23 scripted, with the GPU exporter; 2026-11-09 for the rendered dashboard and the live panel during an agent turn | 2026-11-22, on the CPU fixture preset, without an agent turn | not run |
+| [Dashboard and stats check](#dashboard-and-stats-check) | 2026-11-23 scripted, with the GPU exporter; 2026-11-09 for the rendered dashboard and the live panel during an agent turn | 2026-11-22, on the CPU fixture profile, without an agent turn | not run |
 
 Each run used the pins of its date.
 
@@ -30,7 +30,7 @@ No run covers:
   accepts (the runs used 29.7.2 and newer);
 - on Docker Engine: the UI daemon's bind address, a `--cloud` terminal
   session and the removal of its container on `SIGTERM`, the llama API's
-  CORS setting, the dashboard profile, and the memory server;
+  CORS setting, the dashboard services, and the memory server;
 - `glm-5.3-flash-q2-uncensored-64k`, which waits behind the
   [build gate](models.md#build-gate);
 - a 16 GB card: `gpt-oss-20b-32k` and `qwen3.8-27b-q3-32k` were
@@ -42,12 +42,12 @@ No run covers:
   check);
 - an `--egress` session reaching host services through
   `host.containers.internal` on rootless Podman;
-- the effort pi sends on gpt-oss, whose presets do not declare pi's
+- the effort pi sends on gpt-oss, whose profiles do not declare pi's
   seeded `xhigh`;
 - oh-my-pi's language-server, subagent, and MCP features;
 - pi's project trust: that `defaultProjectTrust: ask` keeps a project's
   `.pi/` resources from loading until the prompt is accepted;
-- the dashboard profile over weeks (the 90-day retention, Grafana's
+- the dashboard services over weeks (the 90-day retention, Grafana's
   growth on its tmpfs);
 - a cloud answer through pi's interactive model picker or a pi-web
   session, a paid provider, and the reported cost: every
@@ -55,19 +55,19 @@ No run covers:
 - these [router
   observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on)
   on the pinned build: readiness, `POST /tokenize` without a model, a
-  `/metrics` request loading a preset, and the preset-file rules;
+  `/metrics` request loading a profile, and the profile-file rules;
 - a reverse proxy in front of the loopback ports;
-- the loop guard's thresholds in real sessions, the `mcp` set with a
+- the loop guard's thresholds in real sessions, the `mcp` feature with a
   server, and `roles` on a live cloud provider;
 - pi-web on Docker Engine and with `--cloud`;
 - Kev-4B's verdicts in real agent sessions;
 - a `--memory` session with `hindsight` and a route out on Docker
   Engine;
 - the memory server over real sessions: what it extracts, and its
-  requests competing with the session for a one-slot preset;
-- on the Qwen3.8-27B presets with several slots: a long prompt's return from the cache in system memory after more or
+  requests competing with the session for a one-slot profile;
+- on the Qwen3.8-27B profiles with several slots: a long prompt's return from the cache in system memory after more or
   longer requests than two of 50K;
-- pi's `edit` tool on agent work with the Qwen presets;
+- pi's `edit` tool on agent work with the Qwen profiles;
 - answer quality, refusals included: what three bits cost the 27B on
   agent work, and plain pi against the `coding` bundle on the same
   tasks.
@@ -79,7 +79,7 @@ No run covers:
 **The virtual machine** is Arch Linux with no GPU, 32 GB of RAM,
 rootless Podman with `crun`, Docker Engine, and Node.js. Unless a
 procedure or Status cell names others, runs used
-`LLM_AGENT_SETS=coding` and the default settings otherwise.
+`LLM_FEATURES=coding` and the default settings otherwise.
 
 ## Procedure
 
@@ -94,27 +94,28 @@ On the NVIDIA host under test, with the pins under test in `pins.env`:
 
 ```bash
 bash bin/tokencrate doctor
-bash bin/tokencrate up --model-sets qwen3.8-27b-ud-q4-k-xl
+bash bin/tokencrate up --weights qwen3.8-27b-ud-q4-k-xl
 bash bin/tokencrate status
 bash bin/tokencrate smoke
-bash bin/tokencrate bench --presets qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-128k
+bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-128k
 ```
 
-Then `smoke --preset` and `bench --presets` for every other shipped preset
+Then `smoke --profile` and `bench --profiles` for every other shipped profile
 the host can load, and these hands-on checks:
 
-- In the built-in chat UI, send a message to the default preset and
-  confirm the answer and its reasoning block; select another preset and
+- In the built-in chat UI, send a message to the default profile and
+  confirm the answer and its reasoning block; select another profile and
   confirm the swap in `status`.
 - Confirm in `nvidia-smi` that llama-server holds GPU memory and that the
   bench report's generation speed rounds to the estimate in the
-  [preset table](models.md#included-presets).
+  [profile table](models.md#included-profiles).
 - With `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` set in `.env`, ask
   `bash bin/tokencrate agent pi --dir <project>` for a one-line change
   in a small project, and confirm the file changes and a commit
   succeeds.
-- Run `bash bin/tokencrate smoke --agent pi` for each `--sets` selection
-  you ship or use, and `bash bin/tokencrate smoke --agent omp`.
+- Run `bash bin/tokencrate smoke --agent pi` for each `--features` selection
+  you ship or use, `bash bin/tokencrate smoke --agent pi --ui pi-web`, and
+  `bash bin/tokencrate smoke --agent omp`.
 - Run `down` and `up`, and confirm the agent sessions under
   `LLM_AGENTS_DIR/pi/` are still present.
 
@@ -142,14 +143,14 @@ forwarder, or model.
 Run on both engines after a change to the Compose networks, the
 forwarder, or the agent check. Create a scratch project `<project-a>`
 below the home directory; `smoke --agent` uses a scratch project of its
-own as the other project. Copy `tests/fixtures/model-sets/ci-small.toml`
-into `config/model-sets/` and `tests/fixtures/presets/ci-small.toml`
-into `config/presets/`, and set `LLM_DEFAULT_PRESET=ci-small` (and
-`LLM_GPU=false` without a GPU); with a shipped model set loaded instead,
-skip these fixture steps and pass `--preset <id>` to every `ui` and
+own as the other project. Copy `tests/fixtures/weights/ci-small.toml`
+into `config/weights/` and `tests/fixtures/profiles/ci-small.toml`
+into `config/profiles/`, and set `LLM_DEFAULT_PROFILE=ci-small` (and
+`LLM_GPU=false` without a GPU); with shipped weights loaded instead,
+skip these fixture steps and pass `--profile <id>` to every `ui` and
 `smoke --agent` command below.
 
-1. `bash bin/tokencrate up --model-sets ci-small`, then
+1. `bash bin/tokencrate up --weights ci-small`, then
    `bash bin/tokencrate ui pi-web --dir <project-a>`.
 2. `bash bin/tokencrate smoke --agent pi`: the UI container and its
    forwarder unreachable by name and address; on Docker, no gateway
@@ -180,7 +181,7 @@ sidebar state across a stop and restart.
 
 For browser and terminal-screen acceptance, follow the [three-client
 workflow](agents.md#use-three-clients-with-one-model) with separate
-conversations: confirm the effective preset in each client, and record
+conversations: confirm the effective profile in each client, and record
 the assistant responses and the router and model-process identities
 before and after.
 
@@ -215,12 +216,12 @@ directory and write `local/cloud-keys.env` with one placeholder key
 
 ### Dashboard and stats check
 
-Run after a change to the dashboard profile, the exporter, or the `stats`
+Run after a change to the dashboard services, the exporter, or the `stats`
 modules, with `LLM_DASHBOARD=true` (and `LLM_GPU=true` on the NVIDIA
 host):
 
-1. `bash bin/tokencrate up`, then `status`: it lists the profile's
-   containers.
+1. `bash bin/tokencrate up`, then `status`: it lists the dashboard
+   services' containers.
 2. In Grafana at the address `up` printed: the dashboard renders, an
    anonymous `POST /api/dashboards/db` answers 403, and a foreign `Host`
    is redirected to `127.0.0.1`.
@@ -229,8 +230,8 @@ host):
    `DCGM_FI_DEV_FB_USED_BYTES`.
 4. `bash bin/tokencrate stats --serve` during an agent turn: the live
    panel fills, and `/live` answers 403 for a foreign `Host`.
-5. `bash bin/tokencrate down` also removes the profile's containers and
-   networks.
+5. `bash bin/tokencrate down` also removes the dashboard services'
+   containers and networks.
 
 ### Record a run
 
@@ -240,8 +241,8 @@ outside the repository, named by purpose and UTC time. Afterwards:
 - Put the run's date in the [Status](#status) table for each procedure
   that passed, with the engine or driver version when it changed; a
   procedure the run failed or did not repeat keeps its old date.
-- Change a generation estimate in the [preset
-  table](models.md#included-presets) when the run's speed rounds to
+- Change a generation estimate in the [profile
+  table](models.md#included-profiles) when the run's speed rounds to
   another value.
 - Remove the [known gaps](#known-gaps) the run closed and add the ones
   it opened.

@@ -1,4 +1,4 @@
-"""Draft a model-set manifest from what the Hub reports about a GGUF file."""
+"""Draft a weights manifest from what the Hub reports about a GGUF file."""
 
 from __future__ import annotations
 
@@ -60,11 +60,11 @@ def draft(spec: str, token: str | None) -> str:
             ]
         )
 
-    rows = [row("weights", wanted)]
+    rows = [row("main", wanted)]
     split_match = SPLIT_RE.fullmatch(PurePosixPath(wanted).name)
     if split_match is not None:
         if split_match.group("index") != "00001":
-            raise TokenCrateError("models draft requires the first shard (00001) of a split GGUF")
+            raise TokenCrateError("weights draft requires the first shard (00001) of a split GGUF")
         total = int(split_match.group("total"))
         directory = PurePosixPath(wanted).parent
         for index in range(2, total + 1):

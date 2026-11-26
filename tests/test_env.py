@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import SOURCE_ROOT
-from tokencrate import TokenCrateError, agentsets, env, skills
+from tokencrate import TokenCrateError, env, features, skills
 from tokencrate.env import PIN_KEYS
 
 
@@ -27,10 +27,10 @@ class SettingsTests(unittest.TestCase):
         (self.tmp / ".env").chmod(0o600)
 
     def test_shell_environment_wins_over_env_file_which_wins_over_defaults(self) -> None:
-        self.write_env("LLM_PORT=4210\nLLM_DEFAULT_PRESET=from-file\n")
+        self.write_env("LLM_PORT=4210\nLLM_DEFAULT_PROFILE=from-file\n")
         settings = env.load(self.tmp, {"LLM_PORT": "4300"})
         self.assertEqual(settings.port, "4300")
-        self.assertEqual(settings.default_preset, "from-file")
+        self.assertEqual(settings.default_profile, "from-file")
         self.assertEqual(settings.service_url, "http://127.0.0.1:4300")
         self.assertEqual(settings.project_name, "tokencrate")
 
@@ -38,8 +38,8 @@ class SettingsTests(unittest.TestCase):
         # Deleting a line from .env changes nothing: the value comes from
         # .env.example, and a checkout without that file is refused.
         settings = env.load(self.tmp, {})
-        self.assertEqual(settings.default_preset, "qwen3.8-27b-q4-mtp-128k")
-        self.assertEqual(settings.get("LLM_SKILL_SETS"), "pocock-core,skill-crate")
+        self.assertEqual(settings.default_profile, "qwen3.8-27b-q4-mtp-128k")
+        self.assertEqual(settings.get("LLM_SKILL_SETS"), "core")
         self.assertEqual(settings.get("CONTAINER_ENGINE"), "")
         self.assertTrue(settings.gpu)
         self.assertNotIn("HF_TOKEN", settings.defaults)
@@ -47,21 +47,23 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "no settings reference"):
             env.load(self.tmp, {})
 
-    def test_the_default_preset_and_agent_sets_are_shipped_files(self) -> None:
+    def test_the_default_profile_and_features_are_shipped_files(self) -> None:
         settings = env.load(self.tmp, {})
-        preset = SOURCE_ROOT / "config" / "presets" / f"{settings.default_preset}.toml"
-        self.assertTrue(preset.is_file(), f".env.example must default LLM_DEFAULT_PRESET to a shipped preset: {preset}")
-        for entry in agentsets.select(SOURCE_ROOT, settings.get("LLM_AGENT_SETS")):
-            self.assertEqual(entry.directory.parent, SOURCE_ROOT / "config" / "agent-sets", entry.source)
+        profile = SOURCE_ROOT / "config" / "profiles" / f"{settings.default_profile}.toml"
+        self.assertTrue(
+            profile.is_file(), f".env.example must default LLM_DEFAULT_PROFILE to a shipped profile: {profile}"
+        )
+        for entry in features.select(SOURCE_ROOT, settings.get("LLM_FEATURES")):
+            self.assertEqual(entry.directory.parent, SOURCE_ROOT / "config" / "features", entry.source)
 
     def test_every_wrapper_default_reaches_subprocesses_with_its_effective_value(self) -> None:
         # An omitted line means the same to the wrapper and to Compose: the
         # effective value is exported, so no Compose fallback applies (otherwise
-        # an omitted LLM_SKILL_SETS would make pre-flight require the default
-        # sets while the container mounts none).
+        # an omitted LLM_SKILL_SETS would make the pre-flight resolve the default
+        # set while Compose saw another value).
         self.write_env("LLM_PORT=4210\n")
         subprocess_env = env.load(self.tmp, {}).subprocess_env()
-        self.assertEqual(subprocess_env["LLM_SKILL_SETS"], "pocock-core,skill-crate")
+        self.assertEqual(subprocess_env["LLM_SKILL_SETS"], "core")
         self.assertEqual(subprocess_env["LLM_PORT"], "4210")
         for key, default in env.parse_env_file(SOURCE_ROOT / ".env.example").items():
             if key not in env.PATH_KEYS and key != "LLM_PORT":
@@ -77,13 +79,13 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(subprocess_env["HOST_GID"], str(os.getgid()))
 
     def test_relative_storage_paths_are_anchored_to_the_repository_root(self) -> None:
-        self.write_env("LLM_MODELS_DIR=./data/models\nLLM_AGENTS_DIR=data/agents\nLLM_SKILLS_DIR=/abs/skills\n")
+        self.write_env("LLM_WEIGHTS_DIR=./data/weights\nLLM_AGENTS_DIR=data/agents\nLLM_SKILLS_DIR=/abs/skills\n")
         settings = env.load(self.tmp, {})
-        self.assertEqual(settings.models_dir, self.tmp / "data" / "models")
+        self.assertEqual(settings.weights_dir, self.tmp / "data" / "weights")
         self.assertEqual(settings.agents_dir, self.tmp / "data" / "agents")
         self.assertEqual(settings.skills_dir, Path("/abs/skills"))
         self.assertEqual(settings.local_skills_dir, self.tmp / "local" / "skills")
-        self.assertEqual(settings.subprocess_env()["LLM_MODELS_DIR"], str(self.tmp / "data" / "models"))
+        self.assertEqual(settings.subprocess_env()["LLM_WEIGHTS_DIR"], str(self.tmp / "data" / "weights"))
 
     def test_the_token_is_captured_and_never_reaches_a_subprocess_environment(self) -> None:
         # Read from the file or the shell into `hf_token`, and out of
@@ -137,8 +139,8 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(key=key):
                 with self.assertRaisesRegex(TokenCrateError, f"^{key} must not be empty; omit the line to take"):
                     env.load(self.tmp, {key: ""})
-        self.write_env("LLM_MODELS_DIR=\n")
-        with self.assertRaisesRegex(TokenCrateError, r"^LLM_MODELS_DIR must not be empty; .*\(\./data/models\)$"):
+        self.write_env("LLM_WEIGHTS_DIR=\n")
+        with self.assertRaisesRegex(TokenCrateError, r"^LLM_WEIGHTS_DIR must not be empty; .*\(\./data/weights\)$"):
             env.load(self.tmp, {})
 
     def test_a_port_is_used_as_written_so_it_has_no_leading_zero(self) -> None:
@@ -238,7 +240,7 @@ class SettingsTests(unittest.TestCase):
         by_label = {place.label: place for place in settings.storage}
         self.assertEqual(
             {place.key for place in settings.storage if place.key},
-            {"LLM_MODELS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE"},
+            {"LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE"},
         )
         # What agent containers mount must not contain the checkout, is
         # protected from projects and from the keys file, and is what
@@ -247,7 +249,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(
             [place.label for place in mounted if place.writable],
             [
-                "the models directory",
+                "the weights directory",
                 "the agents directory",
                 "the skills directory",
             ],
@@ -264,7 +266,8 @@ class SettingsTests(unittest.TestCase):
         self.assertTrue(by_label["the cloud keys file"].refuses_projects)
         for label in (
             "the shipped configuration",
-            "the private agent sets",
+            "the private features",
+            "the private UIs",
             "the services directory",
             "the rendered pi images",
         ):
@@ -278,7 +281,8 @@ class SettingsTests(unittest.TestCase):
             {
                 Path(),
                 Path("config"),
-                Path("local/agent-sets"),
+                Path("local/features"),
+                Path("local/uis"),
                 Path("services"),
                 Path("build/agents/pi"),
                 Path("reports"),
@@ -309,7 +313,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_values_that_expect_shell_expansion_are_refused(self) -> None:
         for value in ("$HOME/models", "~/models", "4208 # the port"):
-            self.write_env(f"LLM_MODELS_DIR={value}\n")
+            self.write_env(f"LLM_WEIGHTS_DIR={value}\n")
             with self.assertRaisesRegex(TokenCrateError, "used literally"):
                 env.load(self.tmp, {})
         self.write_env('GIT_AUTHOR_NAME="Ada # Lovelace"\n')

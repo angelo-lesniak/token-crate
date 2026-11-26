@@ -1,4 +1,4 @@
-"""The `metrics` set's pi extension, driven under node with a fake `pi`:
+"""The `metrics` feature's pi extension, driven under node with a fake `pi`:
 what it adds to a completed assistant message and what it leaves alone."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-EXTENSION = PROJECT_ROOT / "config" / "agent-sets" / "metrics" / "timings" / "index.js"
+EXTENSION = PROJECT_ROOT / "config" / "features" / "metrics" / "timings" / "index.js"
 
 # The hook sequence pi runs per request, replayed against the extension
 # factory: the handlers' return values are what pi would act on.

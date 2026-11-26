@@ -11,8 +11,8 @@ ARG BUN_DIGEST
 # (pins.env); the digest is what the build pulls, the tag names it.
 #
 # This stage is the base of the image the wrapper renders into
-# build/agents/pi/<digest>/Dockerfile: the selected agent sets
-# (config/agent-sets, local/agent-sets) are appended as one `agent` stage
+# build/agents/pi/<digest>/Dockerfile: the selected features
+# (config/features, local/features) are appended as one `agent` stage
 # on top of it.
 # hadolint ignore=DL3006
 FROM docker.io/library/node:${NODE_TAG}@sha256:${NODE_DIGEST} AS pi
@@ -25,9 +25,9 @@ LABEL org.opencontainers.image.title="TokenCrate pi agent" \
       org.opencontainers.image.description="pi coding agent pinned to one npm version, configured for a local llama-server endpoint" \
       io.tokencrate.pi-version="${PI_VERSION}"
 
-# pi-lens (an agent set) must never install language servers or tools
-# itself: the sets pin them. Its configuration is rendered from the
-# selected sets; its caches are tmpfs.
+# pi-lens (a feature) must never install language servers or tools
+# itself: the features pin them. Its configuration is rendered from the
+# selected features; its caches are tmpfs.
 ENV PI_TELEMETRY=0 \
     PI_SKIP_VERSION_CHECK=1 \
     PI_OFFLINE=1 \
@@ -47,7 +47,7 @@ ENV PI_TELEMETRY=0 \
 RUN test "$(node --version)" = "v${NODE_TAG%%-*}"
 
 # Distribution packages come from the base image's Debian release at build
-# time, without per-package pins. unzip extracts a set's zip assets.
+# time, without per-package pins. unzip extracts a feature's zip assets.
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

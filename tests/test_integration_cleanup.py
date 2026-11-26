@@ -64,7 +64,7 @@ class IntegrationCleanupTests(unittest.TestCase):
                 return sorted(test._testMethodName for test in suite), integration.selections()
 
         owned = []
-        for name in ("sets-a", "sets-b"):
+        for name in ("features-a", "features-b"):
             tests, selections = job(name)
             self.assertEqual(tests, ["test_agent_checks_pass", "test_pi_runs_each_selection"])
             owned.extend(selections)
@@ -86,7 +86,7 @@ class IntegrationCleanupTests(unittest.TestCase):
         for failure in (("skills", "fetch"), ("skills", "status"), ("up",)):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as raw:
                 root = Path(raw)
-                for kind in ("model-sets", "presets"):
+                for kind in ("weights", "profiles"):
                     (root / "config" / kind).mkdir(parents=True)
                 (root / ".env").touch()
                 calls = []
@@ -98,7 +98,7 @@ class IntegrationCleanupTests(unittest.TestCase):
                     calls.append(args)
                     if args == ("down",):
                         self.assertTrue(probe.scratch.is_dir(), "down must precede file cleanup")
-                        self.assertTrue((root / "config/presets/ci-small.toml").is_file())
+                        self.assertTrue((root / "config/profiles/ci-small.toml").is_file())
                     if args[: len(failure)] == failure:
                         raise RuntimeError("injected setup failure")
 

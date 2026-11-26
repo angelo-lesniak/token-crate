@@ -1,6 +1,6 @@
-"""The dashboard profile's llama exporter (services/dashboard/llama-exporter.js),
+"""The dashboard services's llama exporter (services/dashboard/llama-exporter.js),
 driven under node against a fake router and a fake store: it scrapes a
-preset only after two polls reported it loaded, keeps numeric llamacpp
+profile only after two polls reported it loaded, keeps numeric llamacpp
 lines alone, serves them at /metrics, and its query gate forwards the
 Prometheus read paths to the store and nothing else."""
 
@@ -152,32 +152,32 @@ class ExporterTests(unittest.TestCase):
         self.process.terminate()
         self.process.wait(timeout=10)
 
-    def test_the_settled_preset_is_scraped_and_only_numbers_pass(self) -> None:
+    def test_the_settled_profile_is_scraped_and_only_numbers_pass(self) -> None:
         _, first = fetch(self.port)
-        # One poll so far: the router is up, no preset is settled, nothing asked.
+        # One poll so far: the router is up, no profile is settled, nothing asked.
         self.assertIn("tokencrate_router_up 1\n", first)
-        self.assertIn("tokencrate_preset_loaded 0\n", first)
+        self.assertIn("tokencrate_profile_loaded 0\n", first)
         self.assertNotIn("llamacpp:", first)
         time.sleep(2.2)
         _, body = fetch(self.port)
-        self.assertIn('tokencrate_preset_loaded{preset="ci-small"} 1\n', body)
-        self.assertIn('llamacpp:prompt_tokens_total{preset="ci-small"} 1200\n', body)
-        self.assertIn('llamacpp:tokens_predicted_total{preset="ci-small"} 34.5\n', body)
+        self.assertIn('tokencrate_profile_loaded{profile="ci-small"} 1\n', body)
+        self.assertIn('llamacpp:prompt_tokens_total{profile="ci-small"} 1200\n', body)
+        self.assertIn('llamacpp:tokens_predicted_total{profile="ci-small"} 34.5\n', body)
         self.assertIn(
-            'llamacpp:spec_decode_num_accepted_tokens_per_pos_total{preset="ci-small",position="0"} 5\n', body
+            'llamacpp:spec_decode_num_accepted_tokens_per_pos_total{profile="ci-small",position="0"} 5\n', body
         )
         self.assertRegex(body, r"tokencrate_scrape_age_seconds \d+\.\d\n")
         for dropped in ("nan", "TOPSECRET", "other_metric", "rm -rf", "# HELP", "script"):
             self.assertNotIn(dropped, body)
-        # Only the settled preset was ever asked for, by its validated name.
+        # Only the settled profile was ever asked for, by its validated name.
         self.assertTrue(Router.asked, "the router was never scraped")
         self.assertEqual(set(Router.asked), {"/metrics?model=ci-small"})
-        # A swap: the new preset is named a poll later and scraped after that.
+        # A swap: the new profile is named a poll later and scraped after that.
         Router.loaded = "ci-tiny"
         time.sleep(1.2)
-        self.assertIn("tokencrate_preset_loaded 0\n", fetch(self.port)[1])
+        self.assertIn("tokencrate_profile_loaded 0\n", fetch(self.port)[1])
         time.sleep(1.2)
-        self.assertIn('tokencrate_preset_loaded{preset="ci-tiny"} 1\n', fetch(self.port)[1])
+        self.assertIn('tokencrate_profile_loaded{profile="ci-tiny"} 1\n', fetch(self.port)[1])
         self.assertEqual(set(Router.asked), {"/metrics?model=ci-small", "/metrics?model=ci-tiny"})
         # Anything but GET /metrics is refused.
         self.assertEqual(fetch(self.port, "/")[0], 404)
@@ -215,20 +215,20 @@ class ExporterTests(unittest.TestCase):
         time.sleep(1.5)
         _, body = fetch(self.port)
         self.assertIn("tokencrate_router_up 0\n", body)
-        self.assertIn("tokencrate_preset_loaded 0\n", body)
+        self.assertIn("tokencrate_profile_loaded 0\n", body)
         self.assertNotIn("tokencrate_scrape_age_seconds", body)
 
-    def test_a_failed_counter_read_keeps_the_preset_and_the_last_lines(self) -> None:
+    def test_a_failed_counter_read_keeps_the_profile_and_the_last_lines(self) -> None:
         time.sleep(2.2)
-        self.assertIn('llamacpp:prompt_tokens_total{preset="ci-small"} 1200\n', fetch(self.port)[1])
-        # The router still names the preset loaded, but its counters do not
-        # answer: the preset stays reported and the last lines age.
+        self.assertIn('llamacpp:prompt_tokens_total{profile="ci-small"} 1200\n', fetch(self.port)[1])
+        # The router still names the profile loaded, but its counters do not
+        # answer: the profile stays reported and the last lines age.
         Router.metrics_fail = True
         self.addCleanup(setattr, Router, "metrics_fail", False)
         time.sleep(1.2)
         _, body = fetch(self.port)
-        self.assertIn('tokencrate_preset_loaded{preset="ci-small"} 1\n', body)
-        self.assertIn('llamacpp:prompt_tokens_total{preset="ci-small"} 1200\n', body)
+        self.assertIn('tokencrate_profile_loaded{profile="ci-small"} 1\n', body)
+        self.assertIn('llamacpp:prompt_tokens_total{profile="ci-small"} 1200\n', body)
         self.assertRegex(body, r"tokencrate_scrape_age_seconds [1-9]")
 
 

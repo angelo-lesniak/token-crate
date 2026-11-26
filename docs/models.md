@@ -1,49 +1,49 @@
-# Models and presets
+# Models and profiles
 
-A **model set** is what you download: one GGUF quantization of one model
+**Weights** are what you download: one GGUF quantization of one model
 (one file, or the parts of a split file), pinned to a Hugging Face commit
-with byte sizes and SHA-256 checksums. A **preset** is how llama-server runs
-a model set: context size, slots, KV cache types, speculative decoding,
-reasoning effort, sampling, and the host memory it needs. One set can serve
-several presets, or none. Every preset declares the GPU memory it needs in
+with byte sizes and SHA-256 checksums. A **profile** is how llama-server
+runs downloaded weights: context size, slots, KV cache types, speculative
+decoding, reasoning effort, sampling, and the host memory it needs. The
+same weights can serve several profiles, or none. Every profile declares the GPU memory it needs in
 `[requires] vram_gib`, and the system memory in `ram_gib` when it keeps
-expert weights there (`n_cpu_moe`); `doctor --preset` compares both with
-the host. The shipped presets declare 15 to 31 GiB; if none fits your
-card, [write your own](#write-a-preset-for-another-card).
+expert weights there (`n_cpu_moe`); `doctor --profile` compares both with
+the host. The shipped profiles declare 15 to 31 GiB; if none fits your
+card, [write your own](#write-a-profile-for-another-card).
 
-## Included model sets
+## Included weights
 
-The manifests under `config/model-sets/` hold each set's files and
-sources; `bash bin/tokencrate models list` prints the sets and their
+The manifests under `config/weights/` hold the files and sources of
+each; `bash bin/tokencrate weights list` prints them with their
 descriptions.
 
-| Set | Download | Notes |
+| Weights | Download | Notes |
 | --- | ---: | --- |
 | `qwen3.8-27b-ud-q4-k-xl` | 17.7 GB | |
 | `qwen3.8-27b-ud-q6-k-xl` | 25.3 GB | quality tier |
 | `qwen3.8-27b-ud-q3-k-xl` | 13.1 GB | intended for a 16 GB card, not measured on one |
 | `gpt-oss-20b-mxfp4` | 12.1 GB | |
-| `qwen3.8-27b-huihui-abliterated-ud-q4-k-xl` | 17.4 GB | [uncensored](#uncensored-presets) |
+| `qwen3.8-27b-huihui-abliterated-ud-q4-k-xl` | 17.4 GB | [uncensored](#uncensored-profiles) |
 | `glm-5.3-flash-ud-q2-k-xl` | 108.7 GB | [96 GB RAM tier](#the-96-gb-ram-tier) |
 | `glm-5.3-flash-orcarouter-uncensored-q2-k` | 116.9 GB | uncensored; 96 GB RAM tier; [gated](#hugging-face-access-and-storage); [build gate](#build-gate) |
 | `qwen3.8-flash-next-ud-q4-k-xl` | 111.3 GB | 96 GB RAM tier |
 | `qwen3.8-flash-next-orcarouter-uncensored-q4-k-s` | 111.8 GB | uncensored; 96 GB RAM tier; gated |
-| `kev-4b-q4-k-m` | 3.0 GB | no preset; the [judge service](configuration.md#memory-server-and-judge-service) serves it |
+| `kev-4b-q4-k-m` | 3.0 GB | no profile; the [judge service](configuration.md#memory-server-and-judge-service) serves it |
 
-`models fetch` prints every license and model card before it writes
+`weights fetch` prints every license and model card before it writes
 files; review them yourself. The repository's MIT license does not
 cover weights.
 
-## Included presets
+## Included profiles
 
-The preset files under `config/presets/` hold every setting; `bash
-bin/tokencrate presets list` prints each preset's model set,
-`[requires]`, build wait, and description. A preset id ends in its
+The profile files under `config/profiles/` hold every setting; `bash
+bin/tokencrate profiles list` prints each profile's weights,
+`[requires]`, build wait, and description. A profile id ends in its
 context per slot, in units of 1,024 tokens, with the slot count in
 front when there is more than one: `-128k` is one 128K slot, `-2x128k`
 two.
 
-| Preset | Context | Slots | `[requires]` | Generation (tokens/s) | Generation in a full slot (tokens/s) | Use it for |
+| Profile | Context | Slots | `[requires]` | Generation (tokens/s) | Generation in a full slot (tokens/s) | Use it for |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `qwen3.8-27b-q4-mtp-128k` (default) | 128K | 1 | 28 GiB | ~140 | ~80 | a single agent |
 | `qwen3.8-27b-q4-mtp-256k` | 256K | 1 | 31 GiB | ~140 | ~50 | the longest sessions, at the model's trained context |
@@ -57,9 +57,9 @@ two.
 | `qwen3.8-27b-q6-mtp-96k` | 96K | 1 | 31 GiB | ~110 | ~70 | the larger Q6 quantization |
 | `qwen3.8-27b-q3-32k` | 32K | 1 | 15 GiB | ~90 | ~80 | smaller cards with the 27B; answer quality is not measured |
 | `gpt-oss-20b-2x128k` | 256K total, 128K per slot | 2 | 23 GiB | ~340 | ~170 | fast chat and a tool-calling fallback |
-| `gpt-oss-20b-32k` | 32K | 1 | 15 GiB | ~340 | ~230 | [smaller cards](#write-a-preset-for-another-card) |
-| `qwen3.8-27b-q4-uncensored-mtp-128k` | 128K | 1 | 28 GiB | ~140 | ~80 | the default, [uncensored](#uncensored-presets) |
-| `qwen3.8-27b-q4-uncensored-mtp-256k` | 256K | 1 | 31 GiB | ~140 | ~60 | the 256K preset, uncensored |
+| `gpt-oss-20b-32k` | 32K | 1 | 15 GiB | ~340 | ~230 | [smaller cards](#write-a-profile-for-another-card) |
+| `qwen3.8-27b-q4-uncensored-mtp-128k` | 128K | 1 | 28 GiB | ~140 | ~80 | the default, [uncensored](#uncensored-profiles) |
+| `qwen3.8-27b-q4-uncensored-mtp-256k` | 256K | 1 | 31 GiB | ~140 | ~60 | the 256K profile, uncensored |
 | `glm-5.3-flash-q2-128k` | 128K | 1 | 30 GiB and 96 GiB RAM | ~20 | ~20 | the [96 GB RAM tier](#the-96-gb-ram-tier) |
 | `glm-5.3-flash-q2-uncensored-64k` | 64K | 1 | 30 GiB and 96 GiB RAM | not measured | not measured | uncensored, no memory margin; waits behind the [build gate](#build-gate) |
 | `qwen3.8-flash-next-q4-128k` | 128K | 1 | 30 GiB and 96 GiB RAM | ~30 | ~30 | the 96 GB RAM tier |
@@ -71,17 +71,17 @@ of about 175 tokens that runs to the end of the slot. A prompt that
 fills the slot and shares no prefix with the previous request takes
 about 70 seconds at 128K and 3.5 minutes at 256K before the first token;
 an agent's next request reuses the cached prefix and processes only its
-new part. In a nearly full slot, the Qwen3.8-27B presets and
+new part. In a nearly full slot, the Qwen3.8-27B profiles and
 Flash-Next found every fact placed at any depth, GLM missed one of
-eight, and gpt-oss one in five, so prefer the Qwen presets for work
+eight, and gpt-oss one in five, so prefer the Qwen profiles for work
 that relies on a long prompt.
 
 A declared `[requires]` value is a ceiling that includes headroom:
-llama-server allocates the KV cache when the preset loads, so a full
+llama-server allocates the KV cache when the profile loads, so a full
 slot holds no more than an empty one.
 
-The default preset gives a single agent one 128K slot; a second client
-waits for it. A preset with several slots splits `ctx_size` evenly. On
+The default profile gives a single agent one 128K slot; a second client
+waits for it. A profile with several slots splits `ctx_size` evenly. On
 the Qwen3.8-27B ones, two, three, and four requests generating at once
 total about 240, 320, and 370 tokens/s. Long prompts are processed one
 after another, and meanwhile the other slots generate only a few
@@ -93,16 +93,16 @@ had taken both slots, so two slots can serve an orchestrator and two
 subagents it waits for. A full cache drops its oldest prompts, and a 118K prompt
 takes several GiB of it.
 
-The presets with a `[requires]` of 28 GiB or less leave room for the
+The profiles with a `[requires]` of 28 GiB or less leave room for the
 [judge service](configuration.md#memory-server-and-judge-service). One
-preset is loaded at a time: a request that names another preset waits
+profile is loaded at a time: a request that names another profile waits
 for the running request, then the router unloads the loaded model and
-reads the other one's file from disk, so keep one preset for a session.
+reads the other one's file from disk, so keep one profile for a session.
 
 Any OpenAI-compatible client on the host can use the running stack at
 `http://127.0.0.1:4207/v1` (port `LLM_PORT`). Every request names a
-preset id from `/v1/models` in its `model` field, and the router loads
-that preset on first use. A client on the host is outside the
+profile id from `/v1/models` in its `model` field, and the router loads
+that profile on first use. A client on the host is outside the
 containment of the agent containers ([Privacy and
 containment](privacy.md#defaults-and-their-limits)).
 
@@ -112,12 +112,12 @@ Qwen3.8, gpt-oss, and GLM-5.3-Flash think before answering and read
 their effort from the request. The effort is an instruction to the
 model, not a token budget. Higher effort means longer turns, and the
 Qwen template keeps earlier reasoning in the prompt, so a slot fills
-sooner. A client that sends no effort gets the preset's default:
+sooner. A client that sends no effort gets the profile's default:
 `xhigh` for Qwen, the default of the [model
 card](https://huggingface.co/Qwen/Qwen3.8-27B), and `medium` for gpt-oss,
 whose purpose is speed.
 
-The presets declare these efforts: Qwen3.8 27B and Flash-Next `low`,
+The profiles declare these efforts: Qwen3.8 27B and Flash-Next `low`,
 `medium`, and `xhigh`, with thinking switchable off; gpt-oss `low`,
 `medium`, and `high`; GLM-5.3-Flash `low`, `high`, and `max`. Choose
 another effort without reloading the model:
@@ -135,9 +135,9 @@ another effort without reloading the model:
   the chat completion body, or `chat_template_kwargs` with
   `reasoning_effort` and, for Qwen, `enable_thinking`.
 
-## Uncensored presets
+## Uncensored profiles
 
-The uncensored presets appear wherever the other presets do; their
+The uncensored profiles appear wherever the other profiles do; their
 descriptions carry the word "uncensored" and the method.
 
 - `qwen3.8-27b-q4-uncensored-mtp-128k` and
@@ -150,7 +150,7 @@ descriptions carry the word "uncensored" and the method.
   ends it.
 - `qwen3.8-flash-next-q4-uncensored-128k` and `glm-5.3-flash-q2-uncensored-64k`
   run orcarouter's abliterations. The GLM files drop the MTP head, so
-  that preset does not draft, and its plain 2-bit experts leave no
+  that profile does not draft, and its plain 2-bit experts leave no
   memory margin on a 96 GB host: its first run decides whether the 64K
   slot fits, and if it does not, it is expected to swap through the
   memory map rather than crash.
@@ -159,50 +159,50 @@ descriptions carry the word "uncensored" and the method.
 
 Qwen3.8-Flash-Next and GLM-5.3-Flash keep most of their expert weights
 in system memory (`n_cpu_moe`) and the rest on the card, so their
-presets need a host with 96 GB of RAM besides a 32 GB card.
+profiles need a host with 96 GB of RAM besides a 32 GB card.
 
 The weights in system memory are memory-mapped, so the host counts them
 as page cache, not as used memory. The first Flash-Next request after a
 load waits for the page faults of the memory map before the first word,
 an estimated 25 to 45 seconds on an RTX 5090 host. Prompts are slow on
 this tier: a 128K prompt with no cached prefix takes about 3 minutes on
-Flash-Next and 16 minutes on GLM. The preset comments
-([Flash-Next](../config/presets/qwen3.8-flash-next-q4-128k.toml),
-[GLM](../config/presets/glm-5.3-flash-q2-128k.toml)) break down the memory
+Flash-Next and 16 minutes on GLM. The profile comments
+([Flash-Next](../config/profiles/qwen3.8-flash-next-q4-128k.toml),
+[GLM](../config/profiles/glm-5.3-flash-q2-128k.toml)) break down the memory
 on the card and in system memory, and say what `load-mode` does to each.
 
-The orcarouter GLM set waits behind the [build gate](#build-gate) as
+The orcarouter GLM weights wait behind the [build gate](#build-gate) as
 `unreleased`: its files declare the pre-release architecture name
-`glm5next`, which no llama.cpp release loads; its preset is untested, a
+`glm5next`, which no llama.cpp release loads; its profile is untested, a
 [known gap](validation.md#known-gaps).
 
 ## Build gate
 
-A model set whose architecture the pinned llama.cpp build does not know
-declares `[requires] llama_build`: the first build that loads it, as
+Weights whose architecture the pinned llama.cpp build does not know
+declare `[requires] llama_build`: the first build that loads them, as
 `pins.env` spells it (`b12200`), or `unreleased`. The gate compares that
-build with the number at the end of `LLAMA_CPP_TAG`; an `unreleased` set
-waits for every pin. While a set waits, each of its presets:
+build with the number at the end of `LLAMA_CPP_TAG`; `unreleased`
+weights wait for every pin. While weights wait, each of their profiles:
 
-- is listed as waiting by `presets check` and `presets list` (`waits for
-  llama.cpp build b12200 (pinned: b12182)`); `doctor --preset` warns,
-  and `pins check` names the waiting set;
-- stays out of the router preset file and the agent model lists that
-  `up` renders;
-- is refused, with the same reason, as `LLM_DEFAULT_PRESET` (by
-  `presets check` and `up`), as `--preset` of `smoke`, `agent`, and
-  `ui`, and in `--presets` of `bench`.
+- is listed as waiting by `profiles check` and `profiles list` (`waits for
+  llama.cpp build b12200 (pinned: b12182)`); `doctor --profile` warns,
+  and `pins check` names the waiting weights;
+- stays out of llama.cpp's preset file (`models.ini`) and the agent
+  model lists that `up` renders;
+- is refused, with the same reason, as `LLM_DEFAULT_PROFILE` (by
+  `profiles check` and `up`), as `--profile` of `smoke`, `agent`, and
+  `ui`, and in `--profiles` of `bench`.
 
-`models fetch` downloads a waiting set all the same. When a llama.cpp
-release loads the model, write its build number into the set and raise
-the pin to that build or later ([Upgrade a
+`weights fetch` downloads waiting weights all the same. When a
+llama.cpp release loads the model, write its build number into the
+weights manifest and raise the pin to that build or later ([Upgrade a
 pin](configuration.md#upgrade-a-pin)).
 
 ## The patched chat template
 
 The template embedded in the Qwen GGUF files raises `System message must
 be at the beginning.` for a system or developer message after the first
-turn, which some clients send mid-conversation. The Qwen sets, the
+turn, which some clients send mid-conversation. The Qwen weights, the
 Flash-Next and abliterated ones included, therefore use a copy under
 `config/chat-templates/` that renders such a message as a normal system
 turn and is otherwise identical; the header of [the template
@@ -213,12 +213,12 @@ server.
 ## Add a model
 
 1. Print a manifest draft for the GGUF file and save it under
-   `config/model-sets/` with a `<set>` name that `models list` does not
+   `config/weights/` with a `<name>` that `weights list` does not
    show:
 
    ```bash
-   bash bin/tokencrate models draft hf:<owner>/<repository>:<file>.gguf \
-     > config/model-sets/<set>.toml
+   bash bin/tokencrate weights draft hf:<owner>/<repository>:<file>.gguf \
+     > config/weights/<name>.toml
    ```
 
    The draft pins the repository's current commit and fills sizes and
@@ -229,75 +229,76 @@ server.
    cannot load also gets `[requires] llama_build`.
    [Manifest keys](#manifest-keys) lists every key.
 
-2. Copy the closest preset under `config/presets/`, point `model_set` at the
-   new set, and adjust the context size and `[requires] vram_gib`. The
-   preset id is the file name without `.toml`. Presets express
+2. Copy the closest profile under `config/profiles/`, point its
+   `weights = "<name>"` at the new weights, and adjust the context size
+   and `[requires] vram_gib`. The profile id is the file name without
+   `.toml`. Profiles express
    llama-server settings through typed keys; the `[server.extra]` table
    passes a short list of further options through as `name = value`, and
    another option joins the list by a code change in
-   `tokencrate/presets.py`. Run `presets check` after every edit; it
+   `tokencrate/profiles.py`. Run `profiles check` after every edit; it
    names what it rejects, such as an unknown key, an option outside the
-   list, an invalid combination (MTP drafting on a set without
+   list, an invalid combination (MTP drafting on weights without
    `mtp = true`), or a value the router would cut at a `;` or `#`.
 
 3. Check, fetch, start, and measure:
 
    ```bash
-   bash bin/tokencrate presets check                    # validates every manifest and preset
-   bash bin/tokencrate doctor --preset <preset>         # compares [requires] with the host
-   bash bin/tokencrate models fetch <set>               # downloads and verifies the set's files
-   LLM_DEFAULT_PRESET=<preset> bash bin/tokencrate up   # starts the stack with the preset loaded
-   bash bin/tokencrate smoke --preset <preset>          # checks the running preset, writes a report
-   bash bin/tokencrate bench --presets <preset>         # measures speed, writes a report
+   bash bin/tokencrate profiles check                    # validates every manifest and profile
+   bash bin/tokencrate doctor --profile <profile>         # compares [requires] with the host
+   bash bin/tokencrate weights fetch <name>              # downloads and verifies the weights' files
+   LLM_DEFAULT_PROFILE=<profile> bash bin/tokencrate up   # starts the stack with the profile loaded
+   bash bin/tokencrate smoke --profile <profile>          # checks the running profile, writes a report
+   bash bin/tokencrate bench --profiles <profile>         # measures speed, writes a report
    ```
 
-Attach the `smoke` and `bench` reports to the change; a shipped preset
-also gets its generation estimate in the [preset table](#included-presets),
+Attach the `smoke` and `bench` reports to the change; a shipped profile
+also gets its generation estimate in the [profile table](#included-profiles),
 as [Validation](validation.md#record-a-run) describes.
 
 ### Manifest keys
 
-A model set is `config/model-sets/<set>.toml`; `presets check` refuses
-any key not listed here.
+A weights manifest is `config/weights/<name>.toml`; `profiles check`
+refuses any key not listed here.
 
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `schema` | yes | `1` |
-| `description` | yes | One line; `models list` prints it |
+| `description` | yes | One line; `weights list` prints it |
 | `model_card` | yes | The README of the Hugging Face repository at a commit: `https://huggingface.co/<owner>/<repository>/blob/<commit>/README.md` |
 | `upstream_model` | no | The `owner/repository` the quantization or abliteration derives from |
 | `mtp` | no | `true` when the GGUF has multi-token-prediction heads (default `false`) |
 | `chat_template_file` | no | A `<name>.jinja` under `config/chat-templates/` that replaces the template embedded in the GGUF |
 | `[requires] llama_build` | no | `b<N>` or `unreleased`; see [Build gate](#build-gate) |
 | `[[license]] name`, `url` | yes, one or more | The license name and an immutable URL: a `blob/<commit>` path on huggingface.co or github.com, or `https://cdn.jsdelivr.net/gh/<owner>/<repository>@<commit>/<path>` |
-| `[[file]] role` | yes | `weights` or `split` |
+| `[[file]] role` | yes | `main` or `split` |
 | `[[file]] repository`, `revision`, `source` | yes | The Hugging Face repository (owner and name, neither `.` nor `..`), its full 40-character commit, and the file's path in it; the library keeps the file at `<repository>/<source>` |
 | `[[file]] size`, `sha256` | yes | The byte size and the lowercase SHA-256 of the file |
 
-Exactly one file has the role `weights`. A weights file named
+Exactly one file has `role = "main"`. A main file named
 `*-00001-of-NNNNN.gguf` needs NNNNN−1 `split` rows with the same stem,
 one for each of the parts `00002` to `NNNNN`; a `-00001-of-00001` file
 needs none.
 
-## Write a preset for another card
+## Write a profile for another card
 
-The smallest shipped presets, `gpt-oss-20b-32k` and
+The smallest shipped profiles, `gpt-oss-20b-32k` and
 `qwen3.8-27b-q3-32k` at 15 GiB, are measured on a 32 GB card, not on a
 16 GB one ([known gaps](validation.md#known-gaps)). `[requires]
-vram_gib` is what `doctor --preset` compares with the card; nothing else
+vram_gib` is what `doctor --profile` compares with the card; nothing else
 in TokenCrate is tied to a card size.
 
-1. Copy the closest shipped preset under `config/presets/` and shrink
-   the slot count (`parallel`) and the context (`ctx_size`) first, since
-   the weights are fixed by the model set. If the set's download is
+1. Copy the closest shipped profile under `config/profiles/` and shrink
+   the slot count (`parallel`) and the context (`ctx_size`) first,
+   since the size of the weights is fixed. If their download is
    larger than the card, nothing is left for the cache: add a smaller
-   quantization with `models draft`.
+   quantization with `weights draft`.
 2. Set `[requires] vram_gib` to the card's size for the first run, and
    name the memory class in the description, as the shipped ones do.
 3. Check, start, and measure with the commands of [Add a
    model](#add-a-model), step 3.
 4. Set `vram_gib` to what `nvidia-smi` shows llama-server holding after
-   `smoke`, plus the few GiB of headroom the shipped presets keep, and
+   `smoke`, plus the few GiB of headroom the shipped profiles keep, and
    attach the reports to the change.
 
 ## Hugging Face access and storage
@@ -314,5 +315,5 @@ when the bytes still to download exceed the free space, naming both
 figures. A file at the same destination with different content is never
 overwritten, and a file another tool downloaded into the library layout
 ([Storage layout](configuration.md#storage-layout)) is reused when its
-checksum matches. [`models`](cli.md#models) says how `models status`
+checksum matches. [`weights`](cli.md#weights) says how `weights status`
 verifies files without network access.

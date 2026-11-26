@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import SOURCE_ROOT
-from tokencrate import TokenCrateError, agentsets, doctor, env
+from tokencrate import TokenCrateError, doctor, env, features
 from tokencrate.doctor import Finding, GpuFacts, HostFacts, SetProblem, StorageFact
 from tokencrate.engine import Engine, EngineFacts, Selection
 from tokencrate.env import HostPath
@@ -24,7 +24,7 @@ from tokencrate.env import HostPath
 MIN_DRIVER_MAJOR = 580
 DEVICE = "nvidia.com/gpu=all"
 NOTE = "       CDI checks read configuration only; the first up and bash bin/tokencrate smoke prove device resolution."
-MODELS = HostPath("the models directory", Path("/srv/models"), writable=True)
+MODELS = HostPath("the weights directory", Path("/srv/models"), writable=True)
 AGENTS = HostPath("the agents directory", Path("/srv/agents"), writable=True)
 SKILLS = HostPath("the skills directory", Path("/srv/skills"), writable=True)
 LOCAL_SKILLS = HostPath("the private skills directory", Path("/srv/local-skills"))
@@ -84,7 +84,7 @@ def evaluate(
     min_driver_major: int = MIN_DRIVER_MAJOR,
     required_vram_gib: int | None = None,
     required_ram_gib: int | None = None,
-    preset: str | None = None,
+    profile: str | None = None,
     build_wait: str | None = None,
     device: str = DEVICE,
 ) -> list[str]:
@@ -95,7 +95,7 @@ def evaluate(
         min_driver_major=min_driver_major,
         required_vram_gib=required_vram_gib,
         required_ram_gib=required_ram_gib,
-        preset=preset,
+        profile=profile,
         build_wait=build_wait,
         device=device,
     )
@@ -128,43 +128,43 @@ class EvaluateTests(unittest.TestCase):
             "[ok] the Podman compose provider keeps CDI device requests",
             "[ok] NVIDIA GPU: Fake RTX 5090, driver 610.57.04, 32607 MiB",
             "[ok] NVIDIA driver 610.57.04 satisfies the pinned minimum major 580",
-            "[ok] GPU memory 32 GiB covers the preset requirement of 24 GiB",
-            "[ok] system memory 63 GiB covers the preset requirement of 1 GiB",
+            "[ok] GPU memory 32 GiB covers the profile requirement of 24 GiB",
+            "[ok] system memory 63 GiB covers the profile requirement of 1 GiB",
             "[ok] the CDI configuration lists the requested NVIDIA device: nvidia.com/gpu=all",
             NOTE,
-            "[ok] the models directory exists: /srv/models",
+            "[ok] the weights directory exists: /srv/models",
             "[ok] the private skills directory exists: /srv/local-skills",
         ):
             self.assertIn(expected, lines)
 
     def test_findings_follow_the_report_order(self) -> None:
-        lines = evaluate(healthy_facts(), preset="qwen3.8-27b-q4-mtp-2x128k", required_vram_gib=24, required_ram_gib=1)
+        lines = evaluate(healthy_facts(), profile="qwen3.8-27b-q4-mtp-2x128k", required_vram_gib=24, required_ram_gib=1)
         order = [
             "[ok] checking the GPU path (LLM_GPU=true)",
-            "[ok] checking host requirements of preset qwen3.8-27b-q4-mtp-2x128k",
+            "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k",
             "[ok] git is available",
             "[ok] podman version 6.1.0-fake",
             "[ok] NVIDIA GPU: Fake RTX 5090, driver 610.57.04, 32607 MiB",
-            "[ok] system memory 63 GiB covers the preset requirement of 1 GiB",
+            "[ok] system memory 63 GiB covers the profile requirement of 1 GiB",
             "[ok] the CDI configuration lists the requested NVIDIA device: nvidia.com/gpu=all",
             NOTE,
-            "[ok] the models directory exists: /srv/models",
+            "[ok] the weights directory exists: /srv/models",
         ]
         self.assertEqual([line for line in lines if line in order], order)
 
-    def test_a_preset_that_waits_for_a_newer_build_warns_after_its_line(self) -> None:
+    def test_a_profile_that_waits_for_a_newer_build_warns_after_its_line(self) -> None:
         wait = "waits for an unreleased llama.cpp build (pinned: b10920)"
-        lines = evaluate(healthy_facts(), preset="glm", required_vram_gib=24, build_wait=wait)
+        lines = evaluate(healthy_facts(), profile="glm", required_vram_gib=24, build_wait=wait)
         self.assertEqual(failures(lines), [])
-        self.assertEqual(warnings(lines), [f"[warn] preset glm {wait}; up leaves it out of the router"])
+        self.assertEqual(warnings(lines), [f"[warn] profile glm {wait}; up leaves it out of the router"])
         self.assertEqual(
-            lines.index(warnings(lines)[0]), lines.index("[ok] checking host requirements of preset glm") + 1
+            lines.index(warnings(lines)[0]), lines.index("[ok] checking host requirements of profile glm") + 1
         )
 
-    def test_the_preset_line_is_absent_without_a_preset(self) -> None:
+    def test_the_profile_line_is_absent_without_a_profile(self) -> None:
         lines = evaluate(healthy_facts())
         self.assertFalse(any("checking host requirements" in line for line in lines))
-        self.assertFalse(any("preset requirement" in line for line in lines))
+        self.assertFalse(any("profile requirement" in line for line in lines))
 
     def test_docker_compose_plugin_under_podman_fails_when_the_gpu_is_wanted(self) -> None:
         facts = healthy_facts(engine=podman_facts(provider="Docker Compose version v2.40.0-fake", keeps_cdi=False))
@@ -314,15 +314,15 @@ class EvaluateTests(unittest.TestCase):
             "[fail] NVIDIA driver N/A is older than the pinned minimum major 580 (CUDA_MIN_DRIVER_MAJOR)", lines
         )
 
-    def test_a_24_gb_card_covers_a_24_gib_preset(self) -> None:
+    def test_a_24_gb_card_covers_a_24_gib_profile(self) -> None:
         # The card reports 24564 MiB; half a GiB of slack makes it cover 24 GiB.
         # The free-memory check also leaves room for the driver and the desktop.
         lines = evaluate(healthy_facts(gpu=GpuFacts("610.57.04", 24564, 22000, "Fake RTX 4090")), required_vram_gib=24)
         self.assertEqual(failures(lines), [])
-        self.assertIn("[ok] GPU memory 24 GiB covers the preset requirement of 24 GiB", lines)
+        self.assertIn("[ok] GPU memory 24 GiB covers the profile requirement of 24 GiB", lines)
         self.assertEqual(
             warnings(lines),
-            ["[warn] only 21 GiB of GPU memory is free right now; the preset needs 24 GiB (close other GPU programs)"],
+            ["[warn] only 21 GiB of GPU memory is free right now; the profile needs 24 GiB (close other GPU programs)"],
         )
         lines = evaluate(healthy_facts(gpu=GpuFacts("610.57.04", 24564, 23200, "Fake RTX 4090")), required_vram_gib=24)
         self.assertEqual(warnings(lines), [])
@@ -331,13 +331,13 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(gpu=GpuFacts("610.57.04", 16384, 16000, "Fake RTX 5070")), required_vram_gib=24)
         self.assertEqual(
             failures(lines),
-            ["[fail] GPU memory 16 GiB is below the preset requirement of 24 GiB; choose a smaller preset"],
+            ["[fail] GPU memory 16 GiB is below the profile requirement of 24 GiB; choose a smaller profile"],
         )
         self.assertEqual(warnings(lines), [])
 
     def test_an_idle_card_does_not_warn_about_free_memory(self) -> None:
         # A 32 GB card with only the driver and a desktop on it has 31025 to
-        # 31374 MiB free, less than a preset that takes the whole card asks for.
+        # 31374 MiB free, less than a profile that takes the whole card asks for.
         for free in (31025, 31374):
             idle = GpuFacts("610.57.04", 32607, free, "Fake RTX 5090")
             for judge, vram in ((True, 28), (False, 31), (False, 32)):
@@ -346,7 +346,7 @@ class EvaluateTests(unittest.TestCase):
                     self.assertEqual((failures(lines), warnings(lines)), ([], []))
 
     def test_the_free_memory_warning_starts_where_another_program_matters(self) -> None:
-        # A preset that takes the whole card warns once more than 2 GiB is
+        # A profile that takes the whole card warns once more than 2 GiB is
         # taken; a smaller one only when its own requirement is not free.
         for judge, vram, limit in ((True, 28, 32607 - 2048), (False, 32, 32607 - 2048), (False, 24, 24064)):
             for free, warned in ((limit - 1, 1), (limit, 0)):
@@ -355,19 +355,19 @@ class EvaluateTests(unittest.TestCase):
                     lines = evaluate(healthy_facts(gpu=gpu, judge_server=judge), required_vram_gib=vram)
                     self.assertEqual(len(warnings(lines)), warned)
 
-    def test_the_judge_server_adds_its_memory_to_the_preset_requirement(self) -> None:
+    def test_the_judge_server_adds_its_memory_to_the_profile_requirement(self) -> None:
         # A 32 GB card: 28 GiB fits with the judge's 4 GiB, 29 GiB does not.
         lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=28)
         self.assertEqual(failures(lines), [])
         self.assertIn(
-            "[ok] GPU memory 32 GiB covers the preset requirement of 28 GiB plus 4 GiB for the judge server", lines
+            "[ok] GPU memory 32 GiB covers the profile requirement of 28 GiB plus 4 GiB for the judge server", lines
         )
         lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=29)
         self.assertEqual(
             failures(lines),
             [
-                "[fail] GPU memory 32 GiB is below the preset requirement of 29 GiB plus 4 GiB for the judge "
-                "server; choose a smaller preset or set LLM_JUDGE_SERVER=false"
+                "[fail] GPU memory 32 GiB is below the profile requirement of 29 GiB plus 4 GiB for the judge "
+                "server; choose a smaller profile or set LLM_JUDGE_SERVER=false"
             ],
         )
         self.assertEqual(failures(evaluate(healthy_facts(judge_server=False), required_vram_gib=29)), [])
@@ -377,10 +377,10 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(failures(lines), [])
         self.assertEqual(
             warnings(lines),
-            ["[warn] only 8 GiB of GPU memory is free right now; the preset needs 24 GiB (close other GPU programs)"],
+            ["[warn] only 8 GiB of GPU memory is free right now; the profile needs 24 GiB (close other GPU programs)"],
         )
         # The stack's own model holds that memory: an `up` on a running stack
-        # does not warn about it, and the total still has to cover the preset.
+        # does not warn about it, and the total still has to cover the profile.
         busy = GpuFacts("610.57.04", 32607, 8000, "Fake RTX 5090")
         self.assertEqual(
             warnings(evaluate(healthy_facts(gpu=busy, own_gpu_service_running=True), required_vram_gib=24)), []
@@ -388,7 +388,7 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(gpu=busy, own_gpu_service_running=True), required_vram_gib=33)
         self.assertEqual(
             failures(lines),
-            ["[fail] GPU memory 32 GiB is below the preset requirement of 33 GiB; choose a smaller preset"],
+            ["[fail] GPU memory 32 GiB is below the profile requirement of 33 GiB; choose a smaller profile"],
         )
 
     def test_unknown_gpu_memory_skips_the_memory_checks(self) -> None:
@@ -449,7 +449,7 @@ class EvaluateTests(unittest.TestCase):
             min_driver_major=MIN_DRIVER_MAJOR,
             required_vram_gib=None,
             required_ram_gib=None,
-            preset=None,
+            profile=None,
             build_wait=None,
             device=DEVICE,
         )
@@ -457,32 +457,32 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(
             findings[index - 1].message, f"the CDI configuration lists the requested NVIDIA device: {DEVICE}"
         )
-        self.assertEqual(findings[index + 1].message, "the models directory exists: /srv/models")
+        self.assertEqual(findings[index + 1].message, "the weights directory exists: /srv/models")
         self.assertEqual(doctor.format_finding(findings[index]), NOTE)
 
     def test_system_memory_allows_five_percent_slack(self) -> None:
         # 65832904 kB is what a 64 GB machine reports: 62.8 GiB, printed as 63.
         lines = evaluate(healthy_facts(ram_kb=65832904), required_ram_gib=64)
-        self.assertIn("[ok] system memory 63 GiB covers the preset requirement of 64 GiB", lines)
+        self.assertIn("[ok] system memory 63 GiB covers the profile requirement of 64 GiB", lines)
         lines = evaluate(healthy_facts(ram_kb=65832904), required_ram_gib=96)
-        self.assertEqual(failures(lines), ["[fail] system memory 63 GiB is below the preset requirement of 96 GiB"])
-        # A 128 GB machine reports about 125.6 GiB; a preset that asks for
+        self.assertEqual(failures(lines), ["[fail] system memory 63 GiB is below the profile requirement of 96 GiB"])
+        # A 128 GB machine reports about 125.6 GiB; a profile that asks for
         # 128 must pass there, which is what the slack is for.
         lines = evaluate(healthy_facts(ram_kb=131700000), required_ram_gib=128)
-        self.assertIn("[ok] system memory 126 GiB covers the preset requirement of 128 GiB", lines)
+        self.assertIn("[ok] system memory 126 GiB covers the profile requirement of 128 GiB", lines)
         # The 96 GB validation host reports 97883376 kB (93.35 GiB, 97.2
         # percent of the installed size); 3 percent of slack passed it by
         # 0.2 GiB, which a firmware reservation would have turned into a
         # failure, so the slack is 5 percent (91.2 GiB for 96).
         lines = evaluate(healthy_facts(ram_kb=97883376), required_ram_gib=96)
-        self.assertIn("[ok] system memory 93 GiB covers the preset requirement of 96 GiB", lines)
+        self.assertIn("[ok] system memory 93 GiB covers the profile requirement of 96 GiB", lines)
         lines = evaluate(healthy_facts(ram_kb=96 * 1048576 * 95 // 100 - 1), required_ram_gib=96)
-        self.assertEqual(failures(lines), ["[fail] system memory 91 GiB is below the preset requirement of 96 GiB"])
+        self.assertEqual(failures(lines), ["[fail] system memory 91 GiB is below the profile requirement of 96 GiB"])
         lines = evaluate(healthy_facts(ram_kb=None), required_ram_gib=1)
         self.assertEqual(failures(lines), ["[fail] system memory could not be read from /proc/meminfo"])
         # The check does not depend on the GPU path.
         lines = evaluate(healthy_facts(ram_kb=65832904), gpu_wanted=False, required_ram_gib=96)
-        self.assertEqual(failures(lines), ["[fail] system memory 63 GiB is below the preset requirement of 96 GiB"])
+        self.assertEqual(failures(lines), ["[fail] system memory 63 GiB is below the profile requirement of 96 GiB"])
 
     def test_missing_tools_and_platform_warn(self) -> None:
         # up runs the checks and needs neither to start the stack.
@@ -517,7 +517,7 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(storage=storage))
         self.assertEqual(
             warnings(lines),
-            ["[warn] the models directory does not exist yet: /srv/models (bin/tokencrate init creates it)"],
+            ["[warn] the weights directory does not exist yet: /srv/models (bin/tokencrate init creates it)"],
         )
         self.assertEqual(
             failures(lines),
@@ -529,17 +529,17 @@ class EvaluateTests(unittest.TestCase):
         self.assertIn("[ok] the skills directory exists: /srv/skills", lines)
 
     def test_a_list_setting_that_names_no_set_warns(self) -> None:
-        # A stale .env (LLM_AGENT_SETS=preset) passes every host check;
+        # A stale .env (LLM_FEATURES=profile) passes every host check;
         # the first agent start would refuse it, doctor says so first.
         problems = [
-            SetProblem("LLM_AGENT_SETS", "unknown agent set: preset (run: bash bin/tokencrate agent-sets list)"),
+            SetProblem("LLM_FEATURES", "unknown feature: profile (run: bash bin/tokencrate features list)"),
             SetProblem("LLM_SKILL_SETS", "unsafe skill set name: 'a b'"),
         ]
         lines = evaluate(healthy_facts(set_problems=problems))
         self.assertEqual(
             warnings(lines),
             [
-                "[warn] LLM_AGENT_SETS unknown agent set: preset (run: bash bin/tokencrate agent-sets list)",
+                "[warn] LLM_FEATURES unknown feature: profile (run: bash bin/tokencrate features list)",
                 "[warn] LLM_SKILL_SETS unsafe skill set name: 'a b'",
             ],
         )
@@ -565,7 +565,7 @@ class RunTests(unittest.TestCase):
             status = doctor.run(
                 settings,
                 min_driver_major=MIN_DRIVER_MAJOR,
-                preset="qwen3.8-27b-q4-mtp-2x128k",
+                profile="qwen3.8-27b-q4-mtp-2x128k",
                 required_vram_gib=24,
                 required_ram_gib=1,
             )
@@ -583,7 +583,7 @@ class RunTests(unittest.TestCase):
             status = doctor.run(
                 settings,
                 min_driver_major=MIN_DRIVER_MAJOR,
-                preset=None,
+                profile=None,
                 required_vram_gib=None,
                 required_ram_gib=None,
                 facts=healthy_facts(),
@@ -597,7 +597,7 @@ class RunTests(unittest.TestCase):
         lines = output.splitlines()
         self.assertEqual(lines[0], "== TokenCrate host doctor ==")
         self.assertEqual(lines[1], "[ok] checking the GPU path (LLM_GPU=true)")
-        self.assertEqual(lines[2], "[ok] checking host requirements of preset qwen3.8-27b-q4-mtp-2x128k")
+        self.assertEqual(lines[2], "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k")
         self.assertIn(NOTE, lines)
         self.assertEqual(lines[-2], "")
         self.assertEqual(lines[-1], "Doctor completed with 0 failure(s) and 0 warning(s).")
@@ -628,7 +628,7 @@ class RunTests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as stdout,
         ):
             status = doctor.run(
-                settings, min_driver_major=580, preset=None, required_vram_gib=None, required_ram_gib=None
+                settings, min_driver_major=580, profile=None, required_vram_gib=None, required_ram_gib=None
             )
         self.assertEqual(status, 0)
         self.assertIn(
@@ -724,11 +724,11 @@ class GatherTests(unittest.TestCase):
         # The mounted entries of the storage map, in its order.
         self.assertEqual(
             [fact.place.key for fact in facts.storage],
-            ["LLM_MODELS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR"],
+            ["LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR"],
         )
         first = facts.storage[0]
         self.assertEqual(
-            (first.place.path, first.exists, first.accessible), (self.root / "data" / "models", False, False)
+            (first.place.path, first.exists, first.accessible), (self.root / "data" / "weights", False, False)
         )
 
     def test_gather_keeps_the_first_line_nvidia_smi_gave_when_it_fails(self) -> None:
@@ -742,16 +742,25 @@ class GatherTests(unittest.TestCase):
         self.assertEqual((facts.gpu, facts.gpu_error), (None, "nvidia-smi was not found"))
 
     def test_gather_words_a_set_problem_as_the_start_refuses_it(self) -> None:
-        settings = self.settings(LLM_AGENT_SETS="preset", LLM_SKILL_SETS="a b")
+        settings = self.settings(LLM_FEATURES="profile", LLM_SKILL_SETS="a b")
         with self.assertRaises(TokenCrateError) as refused:
-            agentsets.select(self.root, "preset")
+            features.select(self.root, "profile")
         self.assertEqual(
             doctor.gather(settings).set_problems,
             [
-                SetProblem("LLM_AGENT_SETS", str(refused.exception)),
+                SetProblem("LLM_FEATURES", str(refused.exception)),
                 SetProblem("LLM_SKILL_SETS", "unsafe skill set name: 'a b'"),
             ],
         )
+
+    def test_gather_words_a_ui_in_the_feature_list_as_the_start_does(self) -> None:
+        settings = self.settings(LLM_FEATURES="pi-web")
+        (self.root / "config" / "uis" / "pi-web").mkdir(parents=True)
+        (self.root / "config" / "uis" / "pi-web" / "ui.toml").write_text(
+            'schema = 1\ndescription = "x"\ncheck = []\n[ui]\ncommand = "x"\nport = 8080\nstate = ".x"\n'
+        )
+        [problem] = [item for item in doctor.gather(settings).set_problems if item.setting == "LLM_FEATURES"]
+        self.assertEqual(problem.message, "pi-web is a UI, not a feature; start it with: bash bin/tokencrate ui pi-web")
 
     def test_gather_judges_the_port_with_the_bind_the_start_makes(self) -> None:
         # A loopback listener occupies the port the way a service would;
@@ -837,13 +846,13 @@ class GatherTests(unittest.TestCase):
         )
 
     def test_storage_facts_reflect_the_directories(self) -> None:
-        (self.root / "data" / "models").mkdir(parents=True)
+        (self.root / "data" / "weights").mkdir(parents=True)
         (self.root / "local" / "skills").mkdir(parents=True)
         (self.root / "local" / "skills").chmod(0o000)
         self.addCleanup((self.root / "local" / "skills").chmod, 0o755)
         facts = doctor.gather(self.settings())
         by_key = {fact.place.key: (fact.exists, fact.accessible) for fact in facts.storage}
-        self.assertEqual(by_key["LLM_MODELS_DIR"], (True, True))
+        self.assertEqual(by_key["LLM_WEIGHTS_DIR"], (True, True))
         self.assertEqual(by_key["LLM_AGENTS_DIR"], (False, False))
         if os.getuid() != 0:
             self.assertEqual(by_key["LLM_LOCAL_SKILLS_DIR"], (True, False))

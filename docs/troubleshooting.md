@@ -54,11 +54,11 @@ bash bin/tokencrate up
 ## The agent starts but every request fails
 
 The model is still loading, the model server exited after the agent
-started, or the request does not fit the preset's slot and the model
+started, or the request does not fit the profile's slot and the model
 server answers `400 ... exceeds the available context size`. Check
 `bash bin/tokencrate status` and `bash bin/tokencrate logs`. For a
-larger slot, choose a preset whose id ends in a larger context from
-[Included presets](models.md#included-presets).
+larger slot, choose a profile whose id ends in a larger context from
+[Included profiles](models.md#included-profiles).
 
 ## The browser UI answers `403` with `refused a request for host`
 
@@ -70,13 +70,13 @@ pass on.
 
 ## pi reports `Summarization failed` and refuses the next prompt
 
-After a turn that fills the preset's slot ends with `length`, pi's
+After a turn that fills the profile's slot ends with `length`, pi's
 compaction can fail with `Summarization failed: generation hit the
 token cap and the summary is incomplete`; the agent then stays busy and
 refuses the next prompt. No recovery is known; start a new session, on
-a preset with a larger slot if the slot fills often.
+a profile with a larger slot if the slot fills often.
 
-## pi compacts after almost every tool call on a 32K preset
+## pi compacts after almost every tool call on a 32K profile
 
 On a 32K slot, pi's system prompt and tools, its summary, and the 8K of
 conversation it keeps fill about 17K after a compaction, and pi
@@ -87,8 +87,8 @@ turn ends with `exceeds the available context size`. An orchestrator
 that runs a project in `work/` is back at about 24K after each
 compaction, so its replies end with `length` and every turn compacts
 until a request exceeds the slot; on a 64K slot the same project ran
-without a compaction. Use a preset with a 128K slot for agent work that
-reads files; the 32K presets suit short tasks.
+without a compaction. Use a profile with a 128K slot for agent work that
+reads files; the 32K profiles suit short tasks.
 
 ## A reply ends with `length` and no answer
 
@@ -96,13 +96,13 @@ At `xhigh` the model can spend the whole reply budget on reasoning and
 return no answer. Lower the effort for the prompt or raise the client's
 token limit ([Reasoning effort](models.md#reasoning-effort)). In
 [`smoke`](cli.md#smoke), the same ending fails the `reply terminates`
-check; on an abliterated preset it can also be a reasoning loop.
+check; on an abliterated profile it can also be a reasoning loop.
 
-## The `judge` set never advises
+## The `judge` feature never advises
 
-Look at the set's status in pi's footer or pi-web's bottom bar:
+Look at the feature's status in pi's footer or pi-web's bottom bar:
 
-- `judge: 0 asked, 0 advised`: the set is loaded and had nothing to ask
+- `judge: 0 asked, 0 advised`: the feature is loaded and had nothing to ask
   yet. The done check asks when a run ends with a final message, the
   stall check only after repeated failures.
 - `judge: off` with a reason: the judge is not asked again until pi
@@ -116,7 +116,7 @@ Look at the set's status in pi's footer or pi-web's bottom bar:
   session to get the judge back. The transcript holds the
   first failure as a `custom` entry with `"customType":"judge"`, such as
   `TypeError: EAI_AGAIN`.
-- No status: the set is not in the session's selection, or the session
+- No status: the feature is not in the session's selection, or the session
   or UI has a route out (`--egress`, `--cloud`) and got no judge
   address. The wrapper passes the address at the start, and only when
   `LLM_JUDGE_SERVER` is true and the judge service runs.

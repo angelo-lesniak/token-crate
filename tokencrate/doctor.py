@@ -16,7 +16,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import TokenCrateError, agentsets, skills
+from . import TokenCrateError, features, skills
 from .engine import (
     COMPOSE_PLUGIN_DROPS_CDI,
     INSTALL_PODMAN_COMPOSE,
@@ -34,7 +34,7 @@ from .engine import (
     unsupported_engine,
 )
 from .env import HostPath, Settings
-from .names import parse_list
+from .names import NAME_RE, parse_list
 from .runtime import JUDGE_VRAM_GIB
 
 DEFAULT_GPU_DEVICE = "nvidia.com/gpu=all"
@@ -92,8 +92,8 @@ class StorageFact:
 
 @dataclass(frozen=True)
 class SetProblem:
-    """A list setting that names a set no catalogue has, or that cannot be
-    read, and what is wrong with it."""
+    """A list setting that names a feature, skill set, or skill no catalogue
+    has, or that cannot be read, and what is wrong with it."""
 
     setting: str
     message: str
@@ -129,7 +129,7 @@ class HostFacts:
     # LLM_MEMORY_SERVER, and the calling user the containers run as.
     memory_server: bool = False
     uid: int = MEMORY_SERVER_UID
-    # LLM_JUDGE_SERVER: the judge service shares the card with the preset.
+    # LLM_JUDGE_SERVER: the judge service shares the card with the profile.
     judge_server: bool = False
 
     @property
@@ -209,31 +209,35 @@ def _storage_facts(settings: Settings) -> list[StorageFact]:
 
 
 def _set_problems(settings: Settings) -> list[SetProblem]:
-    """The names in LLM_AGENT_SETS and LLM_SKILL_SETS that no catalogue
-    has, worded as the start refuses them. Fetched or not is the start's
-    business, not the host's."""
-
-    def known_agent_set(name: str) -> bool:
-        return bool(agentsets.set_directories(settings.root, name))
-
-    def known_skill_set(name: str) -> bool:
-        return name in skills.catalog(settings.config_dir)
-
-    lookups = (
-        ("LLM_AGENT_SETS", "agent set", known_agent_set, "agent-sets"),
-        ("LLM_SKILL_SETS", "skill set", known_skill_set, "skills"),
-    )
+    """The names in LLM_FEATURES, LLM_SKILL_SETS, and LLM_SKILLS that do not
+    resolve, worded as the start refuses them. Fetched or not is the start's
+    business: it fetches what it lacks."""
     problems = []
-    for key, kind, known, command in lookups:
-        try:
-            unknown = [name for name in parse_list(settings.get(key), kind) if not known(name)]
-        except TokenCrateError as error:
-            problems.append(SetProblem(key, str(error)))
-            continue
-        if unknown:
-            problems.append(
-                SetProblem(key, f"unknown {kind}: {', '.join(unknown)} (run: bash bin/tokencrate {command} list)")
-            )
+    try:
+        # The start's own check, so a UI named here gets the same refusal.
+        features.select(settings.root, settings.get("LLM_FEATURES"))
+    except TokenCrateError as error:
+        problems.append(SetProblem("LLM_FEATURES", str(error)))
+    try:
+        # The names first, so a malformed one is named with its setting.
+        for key, kind, pattern in (
+            ("LLM_SKILL_SETS", "skill set", NAME_RE),
+            ("LLM_SKILLS", "skill", skills.REFERENCE_RE),
+        ):
+            try:
+                parse_list(settings.get(key), kind, pattern)
+            except TokenCrateError as error:
+                problems.append(SetProblem(key, str(error)))
+                return problems
+        skills.resolve(
+            skills.catalog(settings.config_dir),
+            skills.skill_sets(settings.root),
+            skills.local_skills(settings.local_skills_dir),
+            settings.get("LLM_SKILLS"),
+            settings.get("LLM_SKILL_SETS"),
+        )
+    except TokenCrateError as error:
+        problems.append(SetProblem("LLM_SKILLS and LLM_SKILL_SETS", str(error)))
     return problems
 
 
@@ -427,7 +431,7 @@ def _gpu_findings(facts: HostFacts, min_driver_major: int, required_vram_gib: in
     # A "24 GB" card reports about 24564 MiB: compare in MiB with half a GiB
     # of slack and print the nearest GiB.
     if required_vram_gib is not None and gpu.total_mib is not None:
-        requirement, remedy = f"{required_vram_gib} GiB", "choose a smaller preset"
+        requirement, remedy = f"{required_vram_gib} GiB", "choose a smaller profile"
         needed_mib = required_vram_gib * 1024 - 512
         if facts.judge_server:
             requirement += f" plus {JUDGE_VRAM_GIB} GiB for the judge server"
@@ -437,8 +441,8 @@ def _gpu_findings(facts: HostFacts, min_driver_major: int, required_vram_gib: in
         findings.append(
             _check(
                 gpu.total_mib >= needed_mib,
-                f"GPU memory {total_gib} GiB covers the preset requirement of {requirement}",
-                f"GPU memory {total_gib} GiB is below the preset requirement of {requirement}; {remedy}",
+                f"GPU memory {total_gib} GiB covers the profile requirement of {requirement}",
+                f"GPU memory {total_gib} GiB is below the profile requirement of {requirement}; {remedy}",
             )
         )
         # The driver and a desktop keep up to 2 GiB of an idle card, which
@@ -449,14 +453,14 @@ def _gpu_findings(facts: HostFacts, min_driver_major: int, required_vram_gib: in
                 Finding(
                     "warn",
                     f"only {(gpu.free_mib + 512) // 1024} GiB of GPU memory is free right now; "
-                    f"the preset needs {requirement} (close other GPU programs)",
+                    f"the profile needs {requirement} (close other GPU programs)",
                 )
             )
     return findings
 
 
 def _ram_findings(facts: HostFacts, required_ram_gib: int | None) -> list[Finding]:
-    """System memory for a preset that keeps expert weights there, declared
+    """System memory for a profile that keeps expert weights there, declared
     as the installed size. MemTotal excludes what the firmware and the
     kernel reserve (a 64 GB machine reports about 62.8 GiB, the 96 GB
     validation host 93.35 GiB, a 128 GB machine about 125.6 GiB), so the
@@ -470,8 +474,8 @@ def _ram_findings(facts: HostFacts, required_ram_gib: int | None) -> list[Findin
     return [
         _check(
             ram_kb >= required_ram_gib * 1048576 * 95 // 100,
-            f"system memory {ram_gib} GiB covers the preset requirement of {required_ram_gib} GiB",
-            f"system memory {ram_gib} GiB is below the preset requirement of {required_ram_gib} GiB",
+            f"system memory {ram_gib} GiB covers the profile requirement of {required_ram_gib} GiB",
+            f"system memory {ram_gib} GiB is below the profile requirement of {required_ram_gib} GiB",
         )
     ]
 
@@ -518,7 +522,7 @@ def _storage_findings(facts: HostFacts) -> list[Finding]:
 
 
 def _setting_findings(facts: HostFacts) -> list[Finding]:
-    """Warnings: the stack starts without agent or skill sets; the first
+    """Warnings: the stack starts without features or skills; the first
     agent start refuses a name it cannot find."""
     return [Finding("warn", f"{problem.setting} {problem.message}") for problem in facts.set_problems]
 
@@ -549,23 +553,23 @@ def evaluate(
     min_driver_major: int,
     required_vram_gib: int | None,
     required_ram_gib: int | None,
-    preset: str | None,
+    profile: str | None,
     build_wait: str | None,
     device: str,
 ) -> list[Finding]:
     """Every check in report order. The GPU and CDI checks run only when the
-    GPU is wanted (LLM_GPU=true); the memory comparisons only with a preset's
-    requirements. A preset whose model set waits for a newer llama.cpp build
-    (build_wait, from presets.build_wait) is a warning: the host may be fine,
+    GPU is wanted (LLM_GPU=true); the memory comparisons only with a profile's
+    requirements. A profile whose weights wait for a newer llama.cpp build
+    (build_wait, from profiles.build_wait) is a warning: the host may be fine,
     the pin is not."""
     if gpu_wanted:
         findings = [Finding("ok", "checking the GPU path (LLM_GPU=true)")]
     else:
         findings = [Finding("warn", "LLM_GPU=false: llama-server runs on the CPU; the GPU checks are skipped")]
-    if preset:
-        findings.append(Finding("ok", f"checking host requirements of preset {preset}"))
+    if profile:
+        findings.append(Finding("ok", f"checking host requirements of profile {profile}"))
         if build_wait:
-            findings.append(Finding("warn", f"preset {preset} {build_wait}; up leaves it out of the router"))
+            findings.append(Finding("warn", f"profile {profile} {build_wait}; up leaves it out of the router"))
     findings += _host_findings(facts)
     findings += _engine_selection_findings(facts, gpu_wanted)
     if gpu_wanted:
@@ -584,7 +588,7 @@ def run(
     settings: Settings,
     *,
     min_driver_major: int,
-    preset: str | None,
+    profile: str | None,
     required_vram_gib: int | None,
     required_ram_gib: int | None,
     build_wait: str | None = None,
@@ -601,7 +605,7 @@ def run(
         min_driver_major=min_driver_major,
         required_vram_gib=required_vram_gib,
         required_ram_gib=required_ram_gib,
-        preset=preset,
+        profile=profile,
         build_wait=build_wait,
         device=settings.get("GPU_DEVICE") or DEFAULT_GPU_DEVICE,
     )

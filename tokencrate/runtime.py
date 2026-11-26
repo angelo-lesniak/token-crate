@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import TokenCrateError, presets, warn
+from . import TokenCrateError, profiles, warn
 from .agenthome import AGENTS
 from .engine import PROJECT_LABEL, Engine
 from .env import Settings
@@ -18,7 +18,7 @@ from .localhttp import http_get, http_post
 # loop under a restart policy; `removed`: the engine no longer knows it);
 # anything else is polled again until the timeout.
 STOPPED_STATES = ("exited", "dead", "stopped", "restarting", "removing", "removed")
-# How many polls (two seconds apart) the default preset may still read
+# How many polls (two seconds apart) the default profile may still read
 # `unloaded` after this run's own load request before that counts as failed.
 LOAD_GRACE_POLLS = 3
 
@@ -30,7 +30,7 @@ ENV_HEADER = """\
 # Settings for this machine, read by bin/tokencrate and by Compose; not
 # committed. Every setting and its default is documented in .env.example.
 # A setting omitted here keeps that default: copy a line here only to
-# change it (for example LLM_MODELS_DIR, CONTAINER_ENGINE, or the Git
+# change it (for example LLM_WEIGHTS_DIR, CONTAINER_ENGINE, or the Git
 # identity for the agent's commits).
 """
 
@@ -57,50 +57,50 @@ def prepare_host_directories(settings: Settings) -> None:
         (settings.agents_dir / agent).mkdir(exist_ok=True)
 
 
-def models_directory(settings: Settings) -> Path:
-    path = settings.models_dir
+def weights_directory(settings: Settings) -> Path:
+    path = settings.weights_dir
     if not path.is_dir():
-        raise TokenCrateError(f"models directory does not exist: {path} (run: bash bin/tokencrate init)")
+        raise TokenCrateError(f"weights directory does not exist: {path} (run: bash bin/tokencrate init)")
     return Path(os.path.realpath(path))
 
 
-def render(settings: Settings, configuration: presets.Configuration) -> list[presets.RenderedPreset]:
-    """Render config/presets and config/model-sets into build/, leaving out a
-    preset whose model files are missing and one whose model set needs a
+def render(settings: Settings, configuration: profiles.Configuration) -> list[profiles.RenderedProfile]:
+    """Render config/profiles and config/weights into build/, leaving out a
+    profile whose model files are missing and one whose weights need a
     newer llama.cpp build than pins.env pins."""
-    return presets.render(
+    return profiles.render(
         configuration,
         output_dir=settings.build_dir,
-        models_root=models_directory(settings),
-        default_preset=settings.default_preset,
+        models_root=weights_directory(settings),
+        default_profile=settings.default_profile,
     )
 
 
 def config_digest(settings: Settings) -> str:
-    return hashlib.sha256((settings.build_dir / presets.CONFIG_FILE_NAME).read_bytes()).hexdigest()
+    return hashlib.sha256((settings.build_dir / profiles.CONFIG_FILE_NAME).read_bytes()).hexdigest()
 
 
-# The dashboard profile's services, started by name: `compose up llama`
+# The dashboard services's services, started by name: `compose up llama`
 # starts llama alone, and a profile flag by itself starts nothing. The GPU
 # exporter has its own profile, added when the stack uses the GPU.
 DASHBOARD_SERVICES = ("llama-exporter", "victoriametrics", "grafana")
 DASHBOARD_GPU_SERVICE = "gpu-exporter"
 DASHBOARD_RETENTION = "90 days"
-# The judge service (LLM_JUDGE_SERVER=true) serves this model set's weights,
+# The judge service (LLM_JUDGE_SERVER=true) serves these weights,
 # at the path its command in compose.yaml names, and takes about this much
-# GPU memory beside the default preset.
-JUDGE_MODEL_SET = "kev-4b-q4-k-m"
+# GPU memory beside the default profile.
+JUDGE_WEIGHTS = "kev-4b-q4-k-m"
 JUDGE_VRAM_GIB = 4
 # The judge service's --port (compose.yaml).
 JUDGE_PORT = 8080
 
 
-def start_stack(settings: Settings, engine: Engine, configuration: presets.Configuration, timeout: int) -> None:
-    """Render presets against the downloaded model files, build the runtime
+def start_stack(settings: Settings, engine: Engine, configuration: profiles.Configuration, timeout: int) -> None:
+    """Render profiles against the downloaded model files, build the runtime
     image, start the llama service in the background, and wait until it is
-    ready. The rendered preset file's hash travels as a container label, so
+    ready. The hash of the rendered models.ini travels as a container label, so
     Compose recreates the container when the file changed and keeps it
-    otherwise. With LLM_DASHBOARD=true the dashboard profile follows, and
+    otherwise. With LLM_DASHBOARD=true the dashboard services follow, and
     with LLM_MEMORY_SERVER=true the memory server, and with
     LLM_JUDGE_SERVER=true the judge service. The stack lock covers
     the Compose `up` calls and the stack record only: the image build is
@@ -113,22 +113,24 @@ def start_stack(settings: Settings, engine: Engine, configuration: presets.Confi
         if settings.dashboard_port == settings.port:
             raise TokenCrateError("LLM_DASHBOARD_PORT must differ from LLM_PORT")
         engine.require_port("grafana", settings.dashboard_port)
-    if settings.memory_server and not settings.default_preset:
-        raise TokenCrateError("LLM_MEMORY_SERVER needs LLM_DEFAULT_PRESET, the preset the memory server extracts with")
-    if settings.judge_server and presets.missing_files(
-        configuration.model_sets[JUDGE_MODEL_SET], models_directory(settings)
+    if settings.memory_server and not settings.default_profile:
+        raise TokenCrateError(
+            "LLM_MEMORY_SERVER needs LLM_DEFAULT_PROFILE, the profile the memory server extracts with"
+        )
+    if settings.judge_server and profiles.missing_files(
+        configuration.weights_catalog[JUDGE_WEIGHTS], weights_directory(settings)
     ):
         raise TokenCrateError(
-            f"LLM_JUDGE_SERVER needs the model set {JUDGE_MODEL_SET} "
-            f"(run: bash bin/tokencrate models fetch {JUDGE_MODEL_SET}, or set LLM_JUDGE_SERVER=false)"
+            f"LLM_JUDGE_SERVER needs the weights {JUDGE_WEIGHTS} "
+            f"(run: bash bin/tokencrate weights fetch {JUDGE_WEIGHTS}, or set LLM_JUDGE_SERVER=false)"
         )
     rendered = render(settings, configuration)
-    default_preset = settings.default_preset
-    if default_preset and default_preset not in {item.preset.name for item in rendered if item.loadable}:
+    default_profile = settings.default_profile
+    if default_profile and default_profile not in {item.profile.name for item in rendered if item.loadable}:
         raise TokenCrateError(
-            f"the default preset {default_preset} is not loadable; download its model set "
-            f"(bash bin/tokencrate models fetch {configuration.find(default_preset).model_set}) "
-            "or set LLM_DEFAULT_PRESET to a preset listed as loadable above"
+            f"the default profile {default_profile} is not loadable; download its weights "
+            f"(bash bin/tokencrate weights fetch {configuration.find(default_profile).weights}) "
+            "or set LLM_DEFAULT_PROFILE to a profile listed as loadable above"
         )
     extra = {"TOKENCRATE_CONFIG_SHA256": config_digest(settings)}
     engine.compose("build", "llama", **extra)
@@ -143,23 +145,23 @@ def start_stack(settings: Settings, engine: Engine, configuration: presets.Confi
             start_dashboard(settings, engine)
     if settings.memory_server:
         with engine.lock("up"):
-            engine.compose("up", "--no-build", "--detach", "hindsight", profiles=("memory",))
+            engine.compose("up", "--no-build", "--detach", "hindsight", compose_profiles=("memory",))
         print(f"Memory server started for agent pi --memory (its database is under {settings.agents_dir}/hindsight)")
     if settings.judge_server:
         with engine.lock("up"):
-            engine.compose("up", "--no-build", "--detach", "judge", profiles=("judge",))
+            engine.compose("up", "--no-build", "--detach", "judge", compose_profiles=("judge",))
         wait_for_judge(engine, timeout)
-        print(f"Judge service ready for the judge agent set (Kev-4B, model set {JUDGE_MODEL_SET})")
+        print(f"Judge service ready for the judge feature (Kev-4B, weights {JUDGE_WEIGHTS})")
 
 
 def start_dashboard(settings: Settings, engine: Engine) -> None:
-    """The dashboard profile beside the running model: VictoriaMetrics'
+    """The dashboard services beside the running model: VictoriaMetrics'
     samples live under data/dashboard, Grafana answers on loopback."""
-    services, profiles = list(DASHBOARD_SERVICES), ["dashboard"]
+    services, compose_profiles = list(DASHBOARD_SERVICES), ["dashboard"]
     if settings.gpu:
         services.append(DASHBOARD_GPU_SERVICE)
-        profiles.append("dashboard-gpu")
-    engine.compose("up", "--no-build", "--detach", *services, profiles=tuple(profiles))
+        compose_profiles.append("dashboard-gpu")
+    engine.compose("up", "--no-build", "--detach", *services, compose_profiles=tuple(compose_profiles))
     print(
         f"Dashboard at http://127.0.0.1:{settings.dashboard_port}/ "
         f"(Grafana over VictoriaMetrics; the samples of the last {DASHBOARD_RETENTION} stay under data/dashboard)"
@@ -272,20 +274,20 @@ def poll(state, timeout: int, *, stopped: str, timed_out: str, sleep=time.sleep,
 
 def wait_until_ready(settings: Settings, engine: Engine, timeout: int, **poll_options) -> None:
     """Wait until the router answers on the published port and, when a default
-    preset is set, until it reports that preset as loaded.
+    profile is set, until it reports that profile as loaded.
 
-    A fresh container loads the preset at start (`loading`, then `loaded`);
+    A fresh container loads the profile at start (`loading`, then `loaded`);
     `unloaded` after that means its model server exited. Compose keeps a
     running container whose configuration did not change: when another
-    preset holds the single model slot, the router loads the default on its
+    profile holds the single model slot, the router loads the default on its
     first request and `up` says so; when nothing is loaded (an earlier load
-    failed), `up` asks the router to load the preset once. The container
+    failed), `up` asks the router to load the profile once. The container
     must stay running throughout; an exit or removal fails immediately."""
     # Looked up in every state: a container that exited between `up` and
     # this first poll is judged by the poll like any later exit.
     ids = engine.container_ids("llama", all_states=True)
     container_id = ids[0] if ids else ""
-    preset = settings.default_preset
+    profile = settings.default_profile
     load_started = False
     polls = asked = 0
     refused = ""
@@ -294,7 +296,7 @@ def wait_until_ready(settings: Settings, engine: Engine, timeout: int, **poll_op
         timeout,
         stopped="container is {state} before it was ready. Check the logs: bash bin/tokencrate logs",
         timed_out=(
-            f"container did not become ready within {timeout}s; it keeps loading, and status shows the preset "
+            f"container did not become ready within {timeout}s; it keeps loading, and status shows the profile "
             "once it is loaded. Check the logs: bash bin/tokencrate logs"
         ),
         **poll_options,
@@ -303,12 +305,12 @@ def wait_until_ready(settings: Settings, engine: Engine, timeout: int, **poll_op
         states = model_states(settings)
         if states is None:
             continue
-        if not preset:
+        if not profile:
             print(f"TokenCrate is healthy at {settings.service_url}/")
             return
-        status = states.get(preset, "")
+        status = states.get(profile, "")
         if status in ("loaded", "sleeping"):
-            print(f"TokenCrate is ready at {settings.service_url}/ with preset {preset} loaded")
+            print(f"TokenCrate is ready at {settings.service_url}/ with profile {profile} loaded")
             return
         if status == "loading":
             load_started = True
@@ -317,11 +319,11 @@ def wait_until_ready(settings: Settings, engine: Engine, timeout: int, **poll_op
             if not asked:
                 if occupied := [name for name, value in states.items() if value in ("loading", "loaded", "sleeping")]:
                     print(
-                        f"TokenCrate is running at {settings.service_url}/ with preset {occupied[0]} loaded; "
-                        f"preset {preset} loads on its first request"
+                        f"TokenCrate is running at {settings.service_url}/ with profile {occupied[0]} loaded; "
+                        f"profile {profile} loads on its first request"
                     )
                     return
-                refused = http_post(f"{settings.service_url}/models/load", {"model": preset})
+                refused = http_post(f"{settings.service_url}/models/load", {"model": profile})
                 asked = polls
                 continue
             if polls - asked <= LOAD_GRACE_POLLS:
@@ -333,7 +335,7 @@ def wait_until_ready(settings: Settings, engine: Engine, timeout: int, **poll_op
         # failed at once, and the refusal is the more useful half.
         cause = f" (the load request was refused: {refused})" if refused else ""
         raise TokenCrateError(
-            f"preset {preset} is {status or 'not listed'} instead of loaded{cause}. "
+            f"profile {profile} is {status or 'not listed'} instead of loaded{cause}. "
             "Check the logs: bash bin/tokencrate logs"
         )
 
