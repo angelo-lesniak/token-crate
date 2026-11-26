@@ -905,7 +905,7 @@ class CommandTableTests(unittest.TestCase):
             ("stats", "--profile", "--profile is only valid with doctor, smoke, agent, or ui"),
             ("stats", "--profiles", "--profiles is only valid with bench"),
             ("bench", "--serve", "--serve is only valid with stats"),
-            ("bench", "--since", "--since is only valid with stats"),
+            ("bench", "--since", "--since is only valid with stats or transcripts"),
             ("up", "--verify", "--verify is only valid with weights status"),
             ("stats", "--port", "--port applies to stats --serve"),
             ("smoke", "--features", "--features applies to smoke --agent"),

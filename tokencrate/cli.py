@@ -37,6 +37,7 @@ from . import (
     session,
     skills,
     stats,
+    transcriptlog,
     uis,
     warn,
 )
@@ -435,6 +436,18 @@ def cmd_stats_serve(context: Context, options: Options, _names: list[str]) -> in
     return statsserver.serve(context.settings, port, stats_filter(options))
 
 
+def cmd_transcripts(context: Context, options: Options, _names: list[str]) -> int:
+    # Like stats, reads the retained transcripts on the host: no engine or stack.
+    project = Path(os.path.realpath(options["--dir"])) if "--dir" in options else None
+    since = stats.since_cutoff(options["--since"]).timestamp() if "--since" in options else None
+    selection = transcriptlog.Selection(context.settings.agents_dir, options.get("--agent", ""), project, since)
+    if "--follow" in options:
+        warn(f"following {selection.describe()}; Ctrl-C stops")
+        return transcriptlog.follow(selection, sys.stdout)
+    transcriptlog.show(selection, sys.stdout)
+    return 0
+
+
 def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
     [agent] = names
     if agent not in agenthome.AGENTS:
@@ -660,6 +673,14 @@ COMMANDS = (
         "Serve the stats page on loopback and re-read the transcripts on each refresh (Ctrl-C stops it).",
         {"--serve": SWITCH, "--port": PORT, "--since": SINCE, "--agent": AGENT},
         cmd_stats_serve,
+    ),
+    Command(
+        "transcripts",
+        "[--dir path] [--agent <pi|omp>] [--since when] [--follow]",
+        "Print the retained agent transcripts, one line per prompt, answer, tool call, and failure; "
+        "--follow keeps printing what the agents write (Ctrl-C stops it).",
+        {"--dir": DIRECTORY, "--agent": AGENT, "--since": SINCE, "--follow": SWITCH},
+        cmd_transcripts,
     ),
     Command(
         "agent",

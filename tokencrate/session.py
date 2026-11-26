@@ -17,7 +17,6 @@ keys file is checked by `cloud_keys_file` and never read by the wrapper.
 
 from __future__ import annotations
 
-import hashlib
 import ipaddress
 import os
 import stat
@@ -28,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import TokenCrateError, features, profiles, runtime, skills, warn
-from .agenthome import GLOBAL_MEMORY, MEMORY_DIRECTORY, persistent_directories
+from .agenthome import GLOBAL_MEMORY, MEMORY_DIRECTORY, agent_home_name, persistent_directories
 from .engine import Engine
 from .env import Settings, require_private
 
@@ -230,8 +229,7 @@ def resolve_project_directory(settings: Settings, requested: str) -> Path:
 def agent_home_directory(settings: Settings, agent: str, project_dir: Path) -> Path:
     """One host state directory per agent and project; only the selected
     transcript and UI subdirectories are mounted into containers."""
-    digest = hashlib.sha256(str(project_dir).encode()).hexdigest()[:12]
-    return settings.agents_dir / agent / f"{project_dir.name}-{digest}"
+    return settings.agents_dir / agent / agent_home_name(project_dir)
 
 
 @dataclass(frozen=True)

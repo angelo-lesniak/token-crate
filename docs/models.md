@@ -221,12 +221,13 @@ server.
      > config/weights/<name>.toml
    ```
 
-   The draft pins the repository's current commit and fills sizes and
-   checksums from the Hub. Replace the `TODO` markers, point the license
-   `url` at the license file when the repository has one (the draft uses
-   the pinned README), set `mtp`, and add `chat_template_file` when the
-   model needs the patched template. A model the pinned llama.cpp build
-   cannot load also gets `[requires] llama_build`.
+   The draft pins the repository's current commit, fills sizes and
+   checksums from the Hub, and sets `mtp` from the GGUF header, whose
+   architecture it names in a comment. Replace the `TODO` markers, point
+   the license `url` at the license file when the repository has one (the
+   draft uses the pinned README), and add `chat_template_file` when the
+   model needs the patched template. A model whose architecture the
+   pinned llama.cpp build cannot load also gets `[requires] llama_build`.
    [Manifest keys](#manifest-keys) lists every key.
 
 2. Copy the closest profile under `config/profiles/`, point its

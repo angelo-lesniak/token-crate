@@ -264,6 +264,39 @@ bash bin/tokencrate stats --serve
 bash bin/tokencrate stats --since 7d --agent pi
 ```
 
+## transcripts
+
+```text
+bin/tokencrate transcripts [--dir path] [--agent <pi|omp>] [--since when] [--follow]
+```
+
+Prints the retained transcripts below `LLM_AGENTS_DIR` one line per
+event, so you can see turn by turn what an agent session did or is
+doing: the first line of each prompt and answer, each tool call with its
+main argument (a path, command, or pattern), failed tool calls,
+compactions, changes of model and thinking level, and each answer's
+context, output tokens, and stop reason. A subagent's transcript follows
+its session, labeled `child <id>`. Unlike [`stats`](#stats), the output
+contains conversation text and project paths; nothing is saved, and it
+works with the stack down. Each field is cut to one line of at most 160
+characters, and control and format characters print as spaces, so transcript text
+cannot change the terminal.
+
+`--dir` selects the project directory that `agent` or `ui` ran in (the
+directory may since have been deleted); without it, every project is
+shown. `--agent` keeps one agent's transcripts. `--since` keeps the
+transcripts written to at or after the cutoff, given as for
+[`stats --since`](#stats).
+
+`--follow` keeps printing what the agents write until Ctrl-C. A
+transcript that exists when it starts is printed from its end, or whole
+when `--since` selects it; one that appears later is printed whole.
+
+```bash
+bash bin/tokencrate transcripts --dir ~/src/my-project --since 2h
+bash bin/tokencrate transcripts --follow --since 30m
+```
+
 ## agent
 
 ```text
@@ -449,8 +482,12 @@ re-reads every present file and rewrites the stamps.
 
 `draft` prints a manifest for one Hugging Face GGUF file, pinned to the
 repository's current commit, with `TODO` markers for the fields the Hub
-does not provide. For a split GGUF, name the first shard (`00001`); the
-draft includes the remaining shards.
+does not provide. It also reads the file's header (at most its first
+32 MiB) and sets `mtp` from it, with comments that name the architecture
+and say when no chat template is embedded; when the header cannot be
+read, the draft says why and sets `mtp = false`. For a split GGUF, name
+the first shard (`00001`); the draft includes the remaining shards and
+reads the header of the first only.
 
 ```bash
 bash bin/tokencrate weights fetch qwen3.8-27b-ud-q4-k-xl

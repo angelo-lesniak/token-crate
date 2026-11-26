@@ -7,17 +7,19 @@ import io
 import json
 import os
 import shutil
+import struct
 import tempfile
 import threading
 import tomllib
 import types
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
 from tests.support import shipped
 from tokencrate import PROJECT_ROOT, TokenCrateError, models
-from tokencrate.models import download, drafts, hub, library
+from tokencrate.models import download, drafts, gguf, hub, library
 from tokencrate.names import select_entries
 
 CONFIG = PROJECT_ROOT / "config"
@@ -69,6 +71,33 @@ def serve_bytes(handler, content: bytes, *, honor_range: bool = True, send_only:
     handler.send_header("Content-Length", str(len(body)))
     handler.end_headers()
     handler.wfile.write(body if send_only is None else body[:send_only])
+
+
+def gguf_string(text: str) -> bytes:
+    data = text.encode()
+    return struct.pack("<Q", len(data)) + data
+
+
+def gguf_bytes(metadata: list[tuple[str, int, bytes]], tensors: list[str], *, version: int = 3) -> bytes:
+    """A GGUF head: (key, type id, encoded value) pairs, then 2-D tensor infos."""
+    head = b"GGUF" + struct.pack("<IQQ", version, len(tensors), len(metadata))
+    for key, kind, value in metadata:
+        head += gguf_string(key) + struct.pack("<I", kind) + value
+    for name in tensors:
+        head += gguf_string(name) + struct.pack("<I", 2) + struct.pack("<QQ", 4096, 4096) + struct.pack("<IQ", 0, 0)
+    return head + b"\0" * 64
+
+
+QWEN_HEAD = gguf_bytes(
+    [
+        ("general.architecture", 8, gguf_string("qwen35")),
+        ("qwen35.nextn_predict_layers", 4, struct.pack("<I", 1)),
+        ("tokenizer.ggml.tokens", 9, struct.pack("<IQ", 8, 3) + b"".join(gguf_string(t) for t in ("a", "b", "c"))),
+        ("tokenizer.ggml.token_type", 9, struct.pack("<IQ", 5, 3) + struct.pack("<3i", 1, 1, 1)),
+        ("tokenizer.chat_template", 8, gguf_string("{{ messages }}")),
+    ],
+    ["token_embd.weight", "blk.64.nextn.eh_proj.weight"],
+)
 
 
 class WeightsTests(unittest.TestCase):
@@ -678,6 +707,8 @@ class WeightsTests(unittest.TestCase):
             ],
         }
         self.addCleanup(setattr, drafts, "hub_json", drafts.hub_json)
+        self.addCleanup(setattr, drafts, "read_head", drafts.read_head)
+        drafts.read_head = lambda *_args: gguf.Header(3, 0, {}, ())
         drafts.hub_json = lambda url, token: payload
         text = models.draft("hf:example/model:model-00001-of-00002.gguf", None)
         with self.assertRaisesRegex(TokenCrateError, "requires the first shard"):
@@ -700,6 +731,8 @@ class WeightsTests(unittest.TestCase):
     def test_draft_without_a_card_license_falls_back_to_a_placeholder(self):
         payload = {"sha": "d" * 40, "siblings": [{"rfilename": "m.gguf", "size": 5, "lfs": {"sha256": "1" * 64}}]}
         self.addCleanup(setattr, drafts, "hub_json", drafts.hub_json)
+        self.addCleanup(setattr, drafts, "read_head", drafts.read_head)
+        drafts.read_head = lambda *_args: gguf.Header(3, 0, {}, ())
         drafts.hub_json = lambda url, token: payload
 
         text = models.draft("hf:example/model:m.gguf", None)
@@ -713,6 +746,8 @@ class WeightsTests(unittest.TestCase):
         # cannot parse is worse than one that names the fields to fill in.
         payload = {"sha": "d" * 40, "siblings": [{"rfilename": "m.gguf"}]}
         self.addCleanup(setattr, drafts, "hub_json", drafts.hub_json)
+        self.addCleanup(setattr, drafts, "read_head", drafts.read_head)
+        drafts.read_head = lambda *_args: gguf.Header(3, 0, {}, ())
         drafts.hub_json = lambda url, token: payload
 
         text = models.draft("hf:example/model:m.gguf", None)
@@ -720,6 +755,90 @@ class WeightsTests(unittest.TestCase):
         self.assertIn('size = "TODO"', text)
         self.assertIn('sha256 = "TODO"', text)
         self.assertEqual(tomllib.loads(text)["file"][0]["size"], "TODO")
+
+    def test_gguf_head_yields_metadata_and_tensor_names(self):
+        header = gguf.read_header(io.BytesIO(QWEN_HEAD), 1 << 20)
+        self.assertEqual(header.version, 3)
+        self.assertEqual(header.tensor_count, 2)
+        self.assertEqual(header.metadata["general.architecture"], "qwen35")
+        self.assertEqual(header.metadata["qwen35.nextn_predict_layers"], 1)
+        self.assertNotIn("tokenizer.ggml.tokens", header.metadata)
+        self.assertEqual(header.tensor_names, ("token_embd.weight", "blk.64.nextn.eh_proj.weight"))
+
+    def test_gguf_head_refuses_what_is_not_a_bounded_header(self):
+        cases = {
+            "not a GGUF file": b"GGML" + QWEN_HEAD[4:],
+            "unsupported GGUF version 1": gguf_bytes([], [], version=1),
+            "ends inside its header": QWEN_HEAD[:40],
+            # A key that claims to be longer than the limit is refused before it is read.
+            "does not fit in its first 4096 bytes": b"GGUF" + struct.pack("<IQQQ", 3, 0, 1, 1 << 60),
+            "unknown metadata type 13": gguf_bytes([("x", 13, b"")], []),
+            "nested too deep": gguf_bytes([("x", 9, struct.pack("<IQ", 9, 1) * 5)], []),
+            "a tensor with 9 dimensions": b"GGUF"
+            + struct.pack("<IQQ", 3, 1, 0)
+            + gguf_string("t")
+            + struct.pack("<I", 9),
+        }
+        for message, data in cases.items():
+            with self.subTest(message), self.assertRaisesRegex(gguf.HeaderError, message):
+                gguf.read_header(io.BytesIO(data), 4096)
+
+    def test_draft_sets_mtp_from_a_ranged_read_of_the_header(self):
+        payload = {"sha": "d" * 40, "siblings": [{"rfilename": "m.gguf", "size": 5, "lfs": {"sha256": "1" * 64}}]}
+        self.addCleanup(setattr, drafts, "hub_json", drafts.hub_json)
+        drafts.hub_json = lambda url, token: payload
+        calls = []
+
+        def fake_open(url, headers, token):
+            calls.append((url, headers, token))
+            return io.BytesIO(QWEN_HEAD)
+
+        with mock.patch.object(drafts, "open_url", fake_open):
+            text = models.draft("hf:example/model:m.gguf", "secret")
+
+        self.assertEqual(
+            calls,
+            [
+                (
+                    f"https://huggingface.co/example/model/resolve/{'d' * 40}/m.gguf",
+                    {"Range": f"bytes=0-{drafts.HEADER_LIMIT - 1}"},
+                    "secret",
+                )
+            ],
+        )
+        self.assertIn("# The GGUF header names the architecture qwen35.", text)
+        self.assertIn("# MTP: the header sets qwen35.nextn_predict_layers = 1.", text)
+        self.assertNotIn("chat template", text)
+        self.assertTrue(tomllib.loads(text)["mtp"])
+
+    def test_draft_lines_for_nextn_tensors_a_split_and_a_hostile_architecture(self):
+        tensors_only = gguf.Header(3, 1, {"general.architecture": "glm"}, ("blk.45.nextn.eh_proj.weight",))
+        self.assertIn("# MTP: 1 nextn tensors in this file.", drafts.header_lines(tensors_only))
+        plain = gguf.Header(3, 0, {"general.architecture": "glm\nmtp = true"}, ())
+        lines = drafts.header_lines(plain, parts=4)
+        self.assertEqual(
+            lines,
+            [
+                "# The GGUF header names the architecture (none).",
+                "# The GGUF embeds no chat template; see chat_template_file.",
+                "# No MTP: no nextn_predict_layers in the header and no nextn tensors in part 1 of 4 "
+                "(the others were not read).",
+                "mtp = false",
+            ],
+        )
+
+    def test_a_draft_whose_header_cannot_be_read_says_why_and_sets_no_mtp(self):
+        payload = {"sha": "d" * 40, "siblings": [{"rfilename": "m.gguf", "size": 5, "lfs": {"sha256": "1" * 64}}]}
+        self.addCleanup(setattr, drafts, "hub_json", drafts.hub_json)
+        drafts.hub_json = lambda url, token: payload
+        refused = urllib.error.HTTPError("https://huggingface.co/x", 403, "Forbidden", {}, None)
+        self.addCleanup(refused.close)
+        errors = io.StringIO()
+        with mock.patch.object(drafts, "open_url", side_effect=refused), contextlib.redirect_stderr(errors):
+            text = models.draft("hf:example/model:m.gguf", None)
+        self.assertIn("# The GGUF header was not read: HTTP 403.", text)
+        self.assertFalse(tomllib.loads(text)["mtp"])
+        self.assertIn("the GGUF header of m.gguf was not read: HTTP 403", errors.getvalue())
 
 
 if __name__ == "__main__":
