@@ -43,7 +43,7 @@ class UiTests(unittest.TestCase):
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
         self.settings = env.load(
-            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
+            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k")
         )
         self.engine = engine.Engine("docker", self.settings)
 

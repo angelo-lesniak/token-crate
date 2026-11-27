@@ -1,0 +1,30 @@
+schema = 1
+description = "Frontend design and MCP server building from anthropics/skills (Apache-2.0)"
+repository = "https://github.com/anthropics/skills"
+commit = "e4bb5d960d87126ff3b3a8af1a104b7db67560ba"
+license = "Apache-2.0"
+
+# Pinned at main, 2026-11-16. The repository has no top-level licence;
+# each skill directory carries its own LICENSE.txt, so pin only a skill
+# whose LICENSE.txt is Apache-2.0. Refresh with:
+#   bash bin/tokencrate skills status anthropic
+# and recompute the digests for a new commit as CONTRIBUTING.md describes.
+#
+# Candidates left out: skill-creator, because half its workflow runs
+# Claude Code (claude -p, task notifications); webapp-testing, because it
+# needs Python Playwright with Chromium only, where the browser feature
+# ships playwright/playwright-cli for the installed CLI.
+# frontend-design overlaps skill-crate/ux-design: select one of them.
+# mcp-builder tells the agent to fetch SDK documentation (needs --egress),
+# and its evaluation script needs ANTHROPIC_API_KEY and defaults to a
+# retired model id (pass -m).
+
+[[skill]]
+name = "frontend-design"
+path = "skills/frontend-design"
+sha256 = "bfaf399ef64709e44984c746e0ba0d6d8f24b2de4d5579dd9daae98c84965293"
+
+[[skill]]
+name = "mcp-builder"
+path = "skills/mcp-builder"
+sha256 = "501a1d3c41113affcf2fa17c9fcb765640fee847c9a2723c72cb770939fa8a6f"

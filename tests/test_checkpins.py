@@ -31,6 +31,7 @@ PINS = {
     "GRAFANA_DIGEST": "e" * 64,
     "DCGM_EXPORTER_TAG": "4.6.1-4.8.4",
     "DCGM_EXPORTER_DIGEST": "f" * 64,
+    "PLAYWRIGHT_VERSION": "1.65.0",
     "CUDA_MIN_DRIVER_MAJOR": "580",
 }
 
@@ -177,6 +178,10 @@ class RegistryResolverTests(unittest.TestCase):
             result = resolve("OMP_VERSION", {"OMP_VERSION": "18.1.18"})
         self.assertIn("registry.npmjs.org/@oh-my-pi%2Fpi-coding-agent/latest", request.call_args.args[0])
         self.assertEqual(result.latest, result.current)
+        with mock.patch.object(checkpins, "request_json", return_value={"version": "1.66.0"}) as request:
+            result = resolve("PLAYWRIGHT_VERSION", {"PLAYWRIGHT_VERSION": "1.65.0"})
+        self.assertIn("registry.npmjs.org/@playwright%2Ftest/latest", request.call_args.args[0])
+        self.assertEqual(result.latest, "1.66.0")
 
     def test_pi_notes_the_pi_the_newest_pi_web_pins(self) -> None:
         def registry(pi_web: dict | Exception):
@@ -337,6 +342,7 @@ class ReportTests(unittest.TestCase):
                 "victoriametrics",
                 "grafana",
                 "dcgm-exporter",
+                "playwright",
                 "cuda-min-driver-major",
             ],
         )
@@ -360,6 +366,7 @@ class ReportTests(unittest.TestCase):
             "BUN_TAG": current("BUN_TAG", "1.4.2-slim"),
             "VICTORIAMETRICS_TAG": current("VICTORIAMETRICS_TAG", "v1.152.0"),
             "GRAFANA_TAG": current("GRAFANA_TAG", "13.2.2"),
+            "PLAYWRIGHT_VERSION": current("PLAYWRIGHT_VERSION", "1.65.0"),
         }
         resolvers = {key: mock.Mock(return_value=resolution) for key, resolution in resolutions.items()}
         with (
@@ -382,6 +389,7 @@ class ReportTests(unittest.TestCase):
             # The pins without a resolver are rows too, so the coverage of
             # the check is its output.
             "dcgm-exporter: 4.6.1-4.8.4 (no resolver; look it up by hand)\n"
+            "playwright: 1.65.0 (latest eligible)\n"
             "cuda-min-driver-major: 580 (no resolver; look it up by hand)\n"
             "\n"
             "Paste into pins.env:\n"
@@ -513,7 +521,7 @@ class ReportTests(unittest.TestCase):
             self.assertRaisesRegex(
                 TokenCrateError,
                 "unknown pin component 'rust'; choose from: llama-cpp, pi, omp, node, bun, "
-                "victoriametrics, grafana, dcgm-exporter, cuda-min-driver-major, all",
+                "victoriametrics, grafana, dcgm-exporter, playwright, cuda-min-driver-major, all",
             ),
         ):
             checkpins.check("rust", PINS)

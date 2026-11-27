@@ -1,0 +1,44 @@
+schema = 1
+description = "Xvfb with Mesa's software OpenGL and Vulkan (llvmpipe, lavapipe), xdotool, ImageMagick, ffmpeg, and the `tokencrate-display` command"
+brings = "Xvfb, software GL/Vulkan, ImageMagick 7, ffmpeg"
+# x11-utils gives the wrapper xwininfo, which also finds windows without a
+# name; ffmpeg records clips and splits recorded video into frames;
+# mesa-utils (glxinfo, glxgears) is what the check renders OpenGL with.
+apt = [
+  "ffmpeg",
+  "imagemagick",
+  "libgl1-mesa-dri",
+  "mesa-utils",
+  "mesa-vulkan-drivers",
+  "x11-utils",
+  "xdotool",
+  "xvfb",
+]
+build = [
+  "install -m 0755 tokencrate-display /usr/local/bin/tokencrate-display",
+]
+# ImageMagick's `display` shows a.png, and the space key switches it to
+# b.png; each capture is retried until it matches, because `display` can
+# be captured before it has drawn. glxgears proves that OpenGL draws, and
+# ffmpeg that Vulkan finds lavapipe (grep without -q reads to the end, so
+# pipefail sees no SIGPIPE). lavapipe is named, because the igpu feature
+# makes RADV Vulkan's first device. The trap ends every display run when a
+# line fails, so none outlives the check.
+check = [
+  '''trap 'tokencrate-display stop >/dev/null 2>&1 || true' EXIT''',
+  'magick -size 160x120 xc:navy -fill gold -draw "rectangle 20,20 100,80" a.png',
+  'magick -size 160x120 xc:navy -fill gold -draw "rectangle 60,40 140,100" b.png',
+  'status=0; tokencrate-display compare a.png b.png >/dev/null || status=$?; test "$status" = 1',
+  'tokencrate-display run -- display -geometry +0+0 a.png b.png >/dev/null',
+  'for _ in $(seq 40); do tokencrate-display capture shown.png >/dev/null && tokencrate-display compare a.png shown.png >/dev/null && break; sleep 0.25; done; tokencrate-display compare a.png shown.png >/dev/null',
+  'tokencrate-display key space',
+  'for _ in $(seq 40); do tokencrate-display capture shown.png >/dev/null && tokencrate-display compare b.png shown.png >/dev/null && break; sleep 0.25; done; tokencrate-display compare b.png shown.png >/dev/null',
+  'tokencrate-display stop >/dev/null',
+  'tokencrate-display run --wait -- sh -c "glxinfo -B | grep -q \"OpenGL renderer string: llvmpipe\"" >/dev/null',
+  'tokencrate-display run -- glxgears >/dev/null',
+  'tokencrate-display capture gears.png >/dev/null; test "$(magick identify -format %k gears.png)" -gt 2',
+  'tokencrate-display stop >/dev/null',
+  'VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json ffmpeg -v verbose -init_hw_device vulkan -f lavfi -i nullsrc=d=0.04 -f null - 2>&1 | grep "Device 0 selected: llvmpipe" >/dev/null',
+  'echo "tokencrate-display ran windows on Xvfb, captured them, changed one with a key, and told frames apart; OpenGL and Vulkan render through llvmpipe and lavapipe"',
+]
+note = "Windowed programs: `tokencrate-display run -- <cmd>` returns once the window shows (`--wait`: when it exits); then `tokencrate-display capture f.png`, `tokencrate-display key <keys>`, `tokencrate-display stop`. `read` f.png to see it; if pi omits it, `tokencrate-display compare approved.png f.png`."

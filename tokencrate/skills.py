@@ -10,8 +10,9 @@ form the source `local`, which is never fetched.
 
 The CLI runs this module in-process on the host: `skills fetch` and
 `skills status` act on whole sources, and every agent start resolves its
-selection (`resolve`), fetches the skills it lacks (`ensure`), and hands
-the container the resolved `<source>/<skill>` list.
+selection with the skills its features name (`resolve`), fetches the
+skills it lacks (`ensure`), and hands the container the resolved
+`<source>/<skill>` list.
 """
 
 from __future__ import annotations
@@ -30,12 +31,16 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 from . import TokenCrateError, warn
-from .names import NAME_RE, SHA1_RE, SHA256_RE, load_catalog, parse_list, read_toml, relative_path
+from .names import NAME_RE, SHA1_RE, SHA256_RE, load_catalog, names_list, parse_list, read_toml, relative_path
 from .names import description as read_description
 
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$")
 # A selection entry: a skill name, or `<source>/<skill>`.
 REFERENCE_RE = re.compile(r"^(?:[A-Za-z0-9][A-Za-z0-9._-]*/)?[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$")
+# `<source>/<skill>`, as a manifest names a skill, so a skill of the same
+# name in another source cannot make the selection ambiguous.
+QUALIFIED_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$")
+QUALIFIED = "<source>/<skill> name"
 HOST_RE = re.compile(
     r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
     r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
@@ -195,13 +200,10 @@ def read_skill_set(path: Path, origin: str) -> SkillSet:
     context = f"skill set {name}"
     document = read_toml(path, {"schema", "description", "skills"}, context)
     description = read_description(document, context)
-    members = document.get("skills")
-    if not isinstance(members, list) or not members or not all(isinstance(item, str) for item in members):
-        raise TokenCrateError(f"{context}: skills must be a non-empty list of <source>/<skill> names")
-    for member in members:
-        if "/" not in member or not REFERENCE_RE.fullmatch(member):
-            raise TokenCrateError(f"{context}: {member!r} is not a <source>/<skill> name")
-    return SkillSet(name, description, tuple(dict.fromkeys(members)), origin)
+    members = names_list(document, "skills", context, QUALIFIED_RE, QUALIFIED)
+    if not members:
+        raise TokenCrateError(f"{context}: skills must name at least one skill")
+    return SkillSet(name, description, members, origin)
 
 
 def skill_sets(root: Path) -> dict[str, SkillSet]:
@@ -354,20 +356,34 @@ def validate_skill_document(root: Path, expected_name: str) -> None:
 
 @dataclass(frozen=True)
 class Selection:
-    """What a start links: `<source>/<skill>` references in order, and the
+    """What a start links: `<source>/<skill>` references in order, the
     ones that came in only through `requires`, each with the skill that
-    requires it."""
+    requires it, each skill a feature names with that feature, and the
+    ones the settings or flags named."""
 
     references: tuple[str, ...]
     added: tuple[str, ...] = ()
     required_by: tuple[tuple[str, str], ...] = ()
+    by_feature: tuple[tuple[str, str], ...] = ()
+    typed: tuple[str, ...] = ()
 
-    def origin(self, reference: str) -> str:
-        """How the reference got into the selection, for a refusal."""
+    def origin(self, reference: str, subject: str = "it") -> str:
+        """How the reference got into the selection, for a refusal: what
+        to leave out so that `subject` (the reference) goes too."""
         parent = dict(self.required_by).get(reference)
         if parent:
-            return f"{parent} requires it; leave {parent} out of the selection"
-        return "leave it out of the selection (--skills, --skill-sets, LLM_SKILLS, LLM_SKILL_SETS)"
+            return f"{parent} requires {subject}; {self.origin(parent, parent)}"
+        typed = f"leave {subject} out of the selection (--skills, --skill-sets, --stack, LLM_SKILLS, LLM_SKILL_SETS)"
+        named = [feature for selected, feature in self.by_feature if selected == reference]
+        if not named:
+            return typed
+        listed = ", ".join(named)
+        features = (
+            f"the {listed} feature selects {subject}; leave {listed} out of the feature selection"
+            if len(named) == 1
+            else f"the features {listed} select {subject}; leave them out of the feature selection"
+        )
+        return f"{features}, and {typed}" if reference in self.typed else features
 
     @property
     def value(self) -> str:
@@ -399,10 +415,16 @@ def find(sources: dict[str, Source], private: list[str], reference: str) -> str:
 
 
 def resolve(
-    sources: dict[str, Source], sets: dict[str, SkillSet], private: list[str], skills_value: str, sets_value: str
+    sources: dict[str, Source],
+    sets: dict[str, SkillSet],
+    private: list[str],
+    skills_value: str,
+    sets_value: str,
+    feature_skills: dict[str, tuple[str, ...]] | None = None,
 ) -> Selection:
     """The skills a start links: the members of the named skill sets, then
-    the named skills, then every skill they require, each once. Two
+    the named skills, then the skills of `feature_skills` (feature name ->
+    its `skills` entries), then every skill they require, each once. Two
     different skills with one name are refused: the agents know a skill by
     its name, so one would hide the other."""
     requested: list[str] = []
@@ -416,7 +438,18 @@ def resolve(
                 raise TokenCrateError(f"skill set {set_name}: {error}") from None
     for reference in parse_list(skills_value, "skill", REFERENCE_RE):
         requested.append(find(sources, private, reference))
-    selected = list(dict.fromkeys(requested))
+    typed = list(dict.fromkeys(requested))
+    selected = list(typed)
+    by_feature: list[tuple[str, str]] = []
+    for feature, entries in (feature_skills or {}).items():
+        for entry in entries:
+            try:
+                reference = find(sources, private, entry)
+            except TokenCrateError as error:
+                raise TokenCrateError(f"feature {feature}: {error}") from None
+            by_feature.append((reference, feature))
+            if reference not in selected:
+                selected.append(reference)
     added: list[str] = []
     required_by: list[tuple[str, str]] = []
     index = 0
@@ -430,13 +463,17 @@ def resolve(
                     added.append(reference)
                     required_by.append((reference, selected[index]))
         index += 1
+    selection = Selection(tuple(selected), tuple(added), tuple(required_by), tuple(by_feature), tuple(typed))
     by_name: dict[str, str] = {}
     for reference in selected:
         name = reference.split("/", 1)[1]
         if name in by_name:
-            raise TokenCrateError(f"two selected skills are named {name}: {by_name[name]} and {reference}; select one")
+            raise TokenCrateError(
+                f"two selected skills are named {name}: {by_name[name]} and {reference}; "
+                f"select one: {selection.origin(reference, reference)}"
+            )
         by_name[name] = reference
-    return Selection(tuple(selected), tuple(added), tuple(required_by))
+    return selection
 
 
 def check_private(selection: Selection, local_dir: Path) -> None:

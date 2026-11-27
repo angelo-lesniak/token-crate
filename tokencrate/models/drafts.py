@@ -3,6 +3,7 @@ and what the file's own header says."""
 
 from __future__ import annotations
 
+import fnmatch
 import http.client
 import re
 import urllib.error
@@ -20,6 +21,10 @@ from .manifest import REPOSITORY_RE, SPLIT_RE
 HEADER_LIMIT = 32 * 1024 * 1024
 # What of the header's architecture name goes into the draft's comments.
 ARCHITECTURE_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
+def comment(text: str) -> str:
+    return "\n".join(f"# {line}" for line in text.splitlines())
 
 
 def toml_string(value: str) -> str:
@@ -134,6 +139,15 @@ def draft(spec: str, token: str | None) -> str:
             if candidate not in siblings:
                 raise TokenCrateError(f"split part is missing from the repository: {candidate}")
             rows.append(row("split", candidate))
+    # A projector is a separate download that every profile of the weights
+    # then loads, so the draft offers each one commented out.
+    projectors = sorted(name for name in siblings if fnmatch.fnmatchcase(PurePosixPath(name).name, "*mmproj*.gguf"))
+    offered = [comment(row("mmproj", name)) for name in projectors]
+    if offered:
+        offered[0] = (
+            "# Multimodal projectors: uncomment one, and every profile of these weights"
+            " loads it unless it sets mmproj = false.\n" + offered[0]
+        )
 
     license_label = license_id or "license"
     header = [
@@ -149,4 +163,4 @@ def draft(spec: str, token: str | None) -> str:
         f"url = {toml_string(f'https://huggingface.co/{repository}/blob/{revision}/README.md')}",
         "",
     ]
-    return "\n".join(header) + "\n\n".join(rows) + "\n"
+    return "\n".join(header) + "\n\n".join(rows + offered) + "\n"

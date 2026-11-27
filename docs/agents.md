@@ -52,6 +52,15 @@ loadable profile.
   UI by default ([Networks](privacy.md#networks) says which containers
   share a network). Its other host inputs are read-only: agent settings,
   its model list, and the skills.
+- It has no GPU or other hardware device, except with the
+  [`igpu`](features.md#igpu) feature: then it can open the AMD GPU's
+  render node, so the host kernel's amdgpu driver runs its commands, and
+  a flaw in that driver is reachable from the container. A render node
+  offers rendering and compute, not mode setting. Isolation from the
+  host's other GPU clients, the desktop included, is the driver's, and a
+  GPU hang or reset can disturb the host's display. When the node is not
+  open to everyone, rootless Podman passes it with `keep-groups`, which
+  keeps all your supplementary groups for access to the mounted files.
 - It reads the skills and any `AGENTS.md` inside the project, so a cloned
   repository can instruct the agent. Project-local code runs inside the
   container as soon as the agent loads it. With the shipped
@@ -141,11 +150,28 @@ Skills come from sources:
 
 - A skill source, `config/skill-sources/<source>.toml`, pins skills of
   one public repository at one commit, each with the tree digest of its
-  directory. The shipped sources are `pocock`
-  ([mattpocock/skills](https://github.com/mattpocock/skills)) and
-  `skill-crate` ([SkillCrate](https://github.com/angelo-lesniak/skill-crate)).
-  A skill's `requires` names the skills of its source that it calls;
-  selecting the skill selects them too.
+  directory. A skill's `requires` names the skills of its source that it
+  calls; selecting the skill selects them too. The shipped sources are:
+  - `pocock` ([mattpocock/skills](https://github.com/mattpocock/skills)):
+    engineering and productivity skills.
+  - `skill-crate` ([SkillCrate](https://github.com/angelo-lesniak/skill-crate)):
+    orchestration, documentation, game design, and UX design.
+  - `playwright` ([microsoft/playwright](https://github.com/microsoft/playwright)):
+    `playwright-cli`, which the `browser` feature names.
+  - `superpowers` ([obra/superpowers](https://github.com/obra/superpowers)):
+    `verification-before-completion`, which allows no success claim
+    without a command run to prove it. `orchestrating` has the same rule,
+    so the skill is for a session without `orchestrating`.
+  - `anthropic` ([anthropics/skills](https://github.com/anthropics/skills)):
+    `frontend-design`, for a landing or marketing page, and `mcp-builder`,
+    for writing an MCP server. `frontend-design` and `ux-design` give
+    opposite advice for an app, so select one of them. `mcp-builder`
+    fetches the SDK documentation, which needs `--egress`; its evaluation
+    step installs Python packages and calls the Anthropic API, so it runs
+    only in a `--cloud` session with an Anthropic key.
+
+  No shipped skill set selects the `superpowers` or `anthropic` skills;
+  select them with `LLM_SKILLS` or `--skills`.
 - Your private skills, one directory each in
   `LLM_LOCAL_SKILLS_DIR/<skill>`, form the source `local`. They are
   never fetched or committed, and load only when selected.
@@ -157,15 +183,21 @@ The shipped skill sets are `core`, the default, with `orchestrating`;
 `skill-sets list` prints their skills, and `skills list` every skill
 with its state.
 
-A start selects the members of the skill sets in `LLM_SKILL_SETS` and
-the skills in `LLM_SKILLS`, each written `<skill>` or `<source>/<skill>`
-(`local/<skill>` for a private one), plus every skill they require.
-`--skills` or `--skill-sets` replaces both settings for that start, so
-it loads exactly what you type; `--skills ''` loads none:
+A start selects the members of the skill sets in `LLM_SKILL_SETS`, the
+skills in `LLM_SKILLS`, each written `<skill>` or `<source>/<skill>`
+(`local/<skill>` for a private one), and the skills its pi features name
+(the `skills` key of [Write a feature](features.md#write-a-feature)),
+plus every skill they require. `--skills` or `--skill-sets` replaces both
+settings for that start, so it loads what you type and the features'
+skills; `--skills ''` loads only the features' skills and what they
+require:
 
 ```bash
 bash bin/tokencrate agent pi --skill-sets poc --skills tdd --dir ~/src/my-project
 ```
+
+A [stack](features.md#stacks) selects skill sets and skills together
+with features; `--stack` takes the place of all three flags.
 
 A bare name that several sources hold is refused with the candidates,
 and so are two selected skills with the same name: agents know a skill

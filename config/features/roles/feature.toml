@@ -32,6 +32,9 @@ pi_packages = ["extension"]
 # child loads and the tools each role adds when such a feature is
 # selected; the entrypoint turns it into subagents.defaultSubagentOnlyExtensions and
 # subagents.agentOverrides in the agent's settings.
+# No role lists pi-lens's situational tools (lsp_navigation, ast_grep_*):
+# pi-lens deactivates them at session start, which stops the child, and
+# pi_lens_activate_tools cannot add a tool outside the child's list.
 build = [
   "rm node_modules/pi-subagents/agents/*.md",
   "install -D -m 0644 pi-subagents.json /opt/tokencrate/home-seed/.pi/agent/extensions/subagent/config.json",
@@ -65,15 +68,15 @@ check = [
   # At most five nudges per typed prompt, the entries before the nudge kept;
   # a prompt an extension sends starts no new count.
   '''node --input-type=module -e 'const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs"); const { tmpdir } = await import("node:os"); const on = {}; (await import("/opt/tokencrate/features/roles/extension/work/index.js")).default({ on: (name, handler) => (on[name] = handler), sendMessage() {}, appendEntry() {} }); const cwd = mkdtempSync(`${tmpdir()}/work-check-`); const ctx = { cwd, ui: { setStatus() {} } }; const task = (id, state) => writeFileSync(`${cwd}/work/tasks/${id}-task.md`, `---\nid: ${id}\ntitle: Task ${id}\nstatus: ${state}\narea: core\ndeps: []\nverify:\n---\n`); const settle = (event = {}) => { const result = on.agent_before_settle({ outcome: "completed", entries: [], continue: false, ...event }, ctx); if (result?.continue) on.agent_start({}, ctx); else on.agent_settled({ aborted: false }, ctx); return result; }; try { mkdirSync(`${cwd}/work/tasks`, { recursive: true }); writeFileSync(`${cwd}/work/PROJECT.md`, "---\nautopilot: true\n---\n"); for (let n = 1; n <= 9; n++) task(`T-10${n}`, "todo"); on.session_start({ reason: "startup" }, ctx); on.input({ text: "go", source: "interactive" }, ctx); const fired = []; for (let n = 1; n <= 6; n++) { task(`T-10${n}`, "done"); fired.push(settle()?.continue === true); } if (fired.join() !== "true,true,true,true,true,false") throw new Error(fired.join()); on.input({ text: "more", source: "extension" }, ctx); task("T-107", "done"); if (settle() !== undefined) throw new Error("an extension prompt reset the count"); on.input({ text: "more", source: "interactive" }, ctx); task("T-108", "done"); const kept = settle({ entries: [{ type: "custom", customType: "other", data: {} }] }); if (kept?.continue !== true || kept.entries.length !== 2 || kept.entries[0].customType !== "other") throw new Error(JSON.stringify(kept)); } finally { rmSync(cwd, { recursive: true }) }'''',
-  # Every tool the settings add to a role registers when pi loads exactly
-  # the children's extensions; a listed tool that never registers would
-  # fail every child of that role.
-  'settings=$HOME/.pi/agent/settings.json; ext=$(mktemp --suffix .js); printf "%s\n" "export default (pi) => process.on(\"exit\", () => console.error(\"TOOLS \" + pi.getAllTools().map((t) => t.name).join(\",\")));" > "$ext"; args=$(jq -r ".subagents.defaultSubagentOnlyExtensions // [] | map(\"-e \" + .) | join(\" \")" "$settings"); tools=$(pi --no-extensions $args -e "$ext" --list-models 2>&1 | sed -n "s/^TOOLS //p"); rm -f "$ext"; jq -r ".subagents.agentOverrides // {} | .[].tools[]" "$settings" | sort -u | while read -r tool; do case ",$tools," in *",$tool,"*) ;; *) echo "a role lists $tool, which no child extension registers"; exit 1;; esac; done',
+  # Every tool of each role is active when pi starts a session with
+  # exactly the children's extensions and that role's tool list, read
+  # after the other extensions' session_start handlers. pi-subagents stops
+  # a child whose listed tool is unregistered or was deactivated by an
+  # extension (pi-lens deactivates its situational tools).
+  'settings=$HOME/.pi/agent/settings.json; probe=$(mktemp --suffix .js); printf "%s\n" "export default (pi) => pi.on(\"session_start\", () => console.error(\"ACTIVE \" + pi.getActiveTools().join(\",\")));" > "$probe"; args=$(jq -r ".subagents.defaultSubagentOnlyExtensions // [] | map(\"-e \" + .) | join(\" \")" "$settings"); failed=0; for role in $(jq -r ".subagents.agentOverrides // {} | keys[]" "$settings"); do tools=$(jq -r --arg role "$role" ".subagents.agentOverrides[\$role].tools | join(\",\")" "$settings"); active=$(pi --no-extensions $args -e "$probe" --tools "$tools" --mode rpc --no-session </dev/null 2>&1 | sed -n "s/^ACTIVE //p"); for tool in ${tools//,/ }; do case ",$active," in *",$tool,"*) ;; *) echo "the $role role lists $tool, which is not active when its child starts"; failed=1;; esac; done; done; rm -f "$probe"; exit "$failed"',
   'echo "pi loads pi-subagents $(jq -r .version /opt/tokencrate/features/roles/node_modules/pi-subagents/package.json) with the roles $(cd /opt/tokencrate/features/roles/extension/agents && echo *.md) and the work extension, which holds workflows in the foreground, shows the work/ status, steers STATE.md back after a compaction, and nudges at most five times a prompt"',
 ]
-note = """Delegate with the subagent tool to four roles: scout (answers one question, writes findings), worker (makes one task's change; the only role that edits code), reviewer (checks a change against its acceptance criteria and writes a pass or fail verdict), orchestrator (runs one area of a project that keeps its state in work/).
-A child sees neither this conversation nor these notes: its task text is a brief of at most 20 lines that points to files (the task, the decisions, where to write the report) instead of pasting them. Make small edits yourself; for a change across files dispatch a worker, then a reviewer, and send a fail back to a worker.
-One subagent call per turn; several children go in one call's tasks list, never two workers on the same files. A project that outgrows one context keeps its state in work/ as the orchestrating skill describes."""
+note = "For a change across files, send a `subagent` worker, then a reviewer; a fail goes back to a worker. A child sees none of this chat: brief it in at most 20 lines naming the files and where to write its report. One `subagent` call per turn; parallel children go in `tasks`, no two workers on one file."
 
 [npm]
 omit_peer = true

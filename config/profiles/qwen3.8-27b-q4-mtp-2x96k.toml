@@ -3,9 +3,9 @@ description = "Qwen3.8-27B Q4 with MTP and two 96K slots: two clients share one 
 weights = "qwen3.8-27b-ud-q4-k-xl"
 
 # Each slot keeps its own KV cache and drafts on its own.
-# On an RTX 5090 llama-server holds about 25.7 GiB, which leaves 4.5 to
-# 4.9 GiB free with both slots full, by what the desktop takes: the judge
-# service would leave under 1 GiB of that.
+# On an RTX 5090 beside a desktop, 28.0 GiB of the card are in use after an
+# image request, the projector included, and 3.4 GiB are free: too little
+# for the judge service, which takes 4.2 GiB.
 [server]
 # Total context; each slot gets ctx_size / parallel.
 ctx_size = 196608

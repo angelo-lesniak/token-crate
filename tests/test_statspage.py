@@ -10,6 +10,7 @@ import re
 import threading
 import unittest
 import unittest.mock
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from string import Template
@@ -66,13 +67,19 @@ class FakeRouter:
     """A loopback stand-in for the model server's API: `/models` with one
     loaded profile, an unloaded one, and a hostile name; `/metrics` whose
     counters advance per scrape, with a labelled line, a non-numeric
-    value, and a text label that must never reach a sample."""
+    value, and a text label that must never reach a sample. As llama-server
+    in router mode, a `/metrics?model=` request for a profile that is not
+    loaded loads it unless it carries `autoload=false` (then a 400);
+    `unload_after_models` unloads the profile right after the next
+    `/models` answer, once."""
 
     def __init__(self) -> None:
         self.scrapes = 0
         self.reset_at: int | None = None
-        self.loaded = "ci-small"
+        self.loaded: str | None = "ci-small"
+        self.unload_after_models = False
         self.asked: list[str] = []
+        self.loads: list[str] = []
         router = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -81,22 +88,31 @@ class FakeRouter:
 
             def do_GET(self) -> None:
                 if self.path == "/models":
+                    listed = [{"id": router.loaded, "status": {"value": "loaded"}}] if router.loaded else []
                     body = json.dumps(
                         {
                             "data": [
-                                {"id": router.loaded, "status": {"value": "loaded"}},
+                                *listed,
                                 {"id": "ci-idle", "status": {"value": "unloaded"}},
                                 {"id": "<script>alert(1)</script>", "status": {"value": "loaded"}},
                                 {"id": "SLEEPY", "status": {"value": "sleeping"}},
                             ]
                         }
                     ).encode()
+                    if router.unload_after_models:
+                        router.unload_after_models = False
+                        router.loaded = None
                 elif self.path.startswith("/metrics"):
                     router.asked.append(self.path)
-                    if self.path != f"/metrics?model={router.loaded}":
-                        self.send_response(400)
-                        self.end_headers()
-                        return
+                    query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                    model = query.get("model", [""])[0]
+                    if model != router.loaded:
+                        if query.get("autoload") == ["false"]:
+                            self.send_response(400)
+                            self.end_headers()
+                            return
+                        router.loads.append(model)
+                        router.loaded = model
                     router.scrapes += 1
                     tick = router.scrapes - (router.reset_at or 0) if router.reset_at else router.scrapes
                     body = (
@@ -135,39 +151,38 @@ class LiveSamplerTests(unittest.TestCase):
         self.addCleanup(self.router.close)
         self.settings = settings_for(Path("/nonexistent"), self.router.url)
 
-    def test_samples_carry_gauges_and_rates_of_the_settled_profile_only(self) -> None:
+    def test_samples_carry_gauges_and_rates_of_the_loaded_profile_only(self) -> None:
         clock = [1000.0]
         sampler = live.LiveSampler(self.settings, interval=2, clock=lambda: clock[0])
         first = sampler.snapshot()[-1]
-        # Seen loaded once: named, not yet scraped (a swap in between would
-        # otherwise ask the router to load a profile that just unloaded).
-        self.assertEqual((first.up, first.model, first.scraped, first.processing), (True, "ci-small", False, None))
-        self.assertEqual(self.router.scrapes, 0)
+        self.assertEqual((first.up, first.model, first.scraped, first.processing), (True, "ci-small", True, 1))
+        self.assertEqual((first.deferred, first.prompt_rate, first.acceptance), (2, None, 0.625))
         clock[0] += 2
         second = sampler.snapshot()[-1]
-        self.assertEqual((second.scraped, second.processing, second.deferred, second.prompt_rate), (True, 1, 2, None))
-        self.assertEqual(second.acceptance, 0.625)
-        clock[0] += 2
-        third = sampler.snapshot()[-1]
         # The fake advances its counters by 100 and 10 per scrape.
-        self.assertEqual((third.prompt_rate, third.generation_rate), (50.0, 5.0))
-        self.assertGreater(third.t, 1_700_000_000)
+        self.assertEqual((second.prompt_rate, second.generation_rate), (50.0, 5.0))
+        self.assertGreater(second.t, 1_700_000_000)
         # A counter that went backwards is a restart: no rate for that tick.
         self.router.reset_at = self.router.scrapes + 1
         clock[0] += 2
         self.assertIsNone(sampler.snapshot()[-1].prompt_rate)
         clock[0] += 2
         self.assertEqual(sampler.snapshot()[-1].prompt_rate, 50.0)
-        # A swap: the new profile is named, and scraped from the next tick on.
+        # A swap: the new profile is scraped on the next tick, without a
+        # rate across the two profiles.
         self.router.loaded = "ci-tiny"
         clock[0] += 2
         swapped = sampler.snapshot()[-1]
-        self.assertEqual((swapped.model, swapped.scraped, swapped.processing), ("ci-tiny", False, None))
-        clock[0] += 2
-        self.assertEqual(sampler.snapshot()[-1].processing, 1)
-        # Only settled profiles were ever asked for their counters: the four
-        # scraped ticks of ci-small, then ci-tiny once it had settled.
-        self.assertEqual(self.router.asked, ["/metrics?model=ci-small"] * 4 + ["/metrics?model=ci-tiny"])
+        self.assertEqual(
+            (swapped.model, swapped.scraped, swapped.processing, swapped.prompt_rate), ("ci-tiny", True, 1, None)
+        )
+        # Only loaded profiles were ever asked for their counters, and never
+        # in a way that loads one.
+        self.assertEqual(
+            self.router.asked,
+            ["/metrics?model=ci-small&autoload=false"] * 4 + ["/metrics?model=ci-tiny&autoload=false"],
+        )
+        self.assertEqual(self.router.loads, [])
         for sample in sampler.samples:
             for value in vars(sample).values():
                 self.assertIsInstance(value, (bool, int, float, str, type(None)))
@@ -244,16 +259,27 @@ class LiveSamplerTests(unittest.TestCase):
         sample = sampler.snapshot()[-1]
         self.assertEqual((sample.up, sample.model, sample.scraped, sample.prompt_rate), (False, None, False, None))
 
-    def test_both_scrapers_carry_the_settled_rule(self) -> None:
+    def test_a_profile_unloaded_between_the_two_requests_stays_unloaded(self) -> None:
+        # The switch away lands after `/models` named ci-small loaded and
+        # before its counters are read: the read is refused and nothing loads.
+        self.router.unload_after_models = True
+        sample = live.LiveSampler(self.settings, interval=0).snapshot()[-1]
+        self.assertEqual((sample.model, sample.scraped), ("ci-small", False))
+        self.assertEqual(self.router.asked, ["/metrics?model=ci-small&autoload=false"])
+        self.assertEqual(self.router.loads, [])
+        self.assertIsNone(self.router.loaded)
+
+    def test_both_scrapers_ask_without_loading(self) -> None:
         # The sampler and the dashboard exporter each scrape the router, and
-        # this one rule is all that stops a scrape from loading the profile
-        # it asks about: `/metrics?model=` routes to the profile, so a profile
-        # that just unloaded would be loaded again. Python and Node cannot
-        # share the line, so a change to one copy must be made to the other.
+        # `autoload=false` is all that stops a scrape from loading the
+        # profile it asks about: a router-mode request that names a model
+        # loads it, so a profile that just unloaded would be loaded again.
+        # Python and Node cannot share the line, so a change to one copy
+        # must be made to the other.
         sampler_source = Path(live.__file__).read_text(encoding="utf-8")
         exporter_source = (SOURCE_ROOT / "services" / "dashboard" / "llama-exporter.js").read_text(encoding="utf-8")
-        self.assertIn("settled = up and model is not None and model == self.loaded", sampler_source)
-        self.assertIn("const settled = profile !== null && profile === loaded;", exporter_source)
+        self.assertIn('f"{self.settings.service_url}/metrics?model={model}&autoload=false"', sampler_source)
+        self.assertIn("`/metrics?model=${encodeURIComponent(profile)}&autoload=false`", exporter_source)
 
 
 class StatsPageTests(unittest.TestCase):
@@ -492,8 +518,10 @@ class StatsServeTests(unittest.TestCase):
             ],
         )
         # Without a GPU command the tiles stay empty.
-        self.assertEqual((sample["acceptance"], sample["gpu_memory_mib"], sample["gpu_power_w"]), (None, None, None))
-        self.assertEqual((sample["up"], sample["model"]), (True, "ci-small"))
+        self.assertEqual((sample["gpu_memory_mib"], sample["gpu_power_w"]), (None, None))
+        self.assertEqual(
+            (sample["up"], sample["model"], sample["scraped"], sample["acceptance"]), (True, "ci-small", True, 0.625)
+        )
         for foreign in ("evil.example", f"evil.example:{self.port}"):
             status, _ = self.fetch("/live", host=foreign)
             self.assertEqual(status, 403, foreign)

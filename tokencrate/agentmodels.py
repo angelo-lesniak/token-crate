@@ -74,7 +74,7 @@ def pi_model_entry(model: dict) -> dict:
         "id": model["id"],
         "name": model["name"],
         "reasoning": model["reasoning"],
-        "input": ["text"],
+        "input": model["input"],
         "contextWindow": model["context"],
         "maxTokens": model["max_tokens"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
@@ -108,7 +108,7 @@ def omp_model_entry(model: dict) -> dict:
         "contextWindow": model["context"],
         "maxTokens": model["max_tokens"],
         "reasoning": model["reasoning"],
-        "input": ["text"],
+        "input": model["input"],
     }
     if model["reasoning"] and model["efforts"]:
         # oh-my-pi sends reasoning_effort at the top level (which llama-server

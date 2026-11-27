@@ -30,7 +30,9 @@ shell_files=(
   bin/tokencrate
   services/agents/entrypoint.sh
   services/agents/agent-check.sh
-  config/features/*/tokencrate-*
+  config/features/browser/playwright-cli
+  config/features/display/tokencrate-display
+  config/features/godot/godot
   tests/podman-compose.sh
   tests/static.sh
   tests/fixtures/podman-compose-bin/podman
@@ -42,6 +44,7 @@ done
 for file in config/features/guard/loop/*.js config/features/judge/judge/*.js config/features/roles/extension/work/*.js; do
   node --check "$file"
 done
+node --check config/features/godot/godot-serve
 node --check config/features/metrics/timings/index.js
 node --check services/agents/ui-forward.js
 node --check services/dashboard/llama-exporter.js
@@ -153,6 +156,9 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render_compose docker --file compose.yaml --file compose.docker.yaml \
     --file compose.agent-egress.yaml --file compose.agent-memory.yaml --profile agent-pi --profile memory
   render_compose docker --file compose.yaml --file compose.gpu.yaml --file compose.docker.yaml --profile judge
+  TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=989 render_compose docker --file compose.yaml \
+    --file compose.docker.yaml --file compose.agent-render-node.yaml --file compose.agent-render-group.yaml \
+    --profile agent-pi --profile ui
 fi
 
 if [[ "$compose_validated" != true ]]; then

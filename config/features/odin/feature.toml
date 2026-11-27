@@ -1,5 +1,6 @@
 schema = 1
 description = "Odin dev-2026-10 with OLS dev-2026-10 (language server) and odinfmt, clang 19 as the linker, lldb-dap 19 (debug adapter), SDL2, Vulkan, and glslc"
+brings = "Odin dev-2026-10, raylib 6, SDL2, Vulkan"
 # clang is Odin's linker on Linux (the LLVM 19 one, shared with lldb); the
 # X11 and OpenGL development packages are what the prebuilt raylib in the
 # Odin release links against.
@@ -32,8 +33,7 @@ check = [
   'odin run "$CHECK_DIR/hello.odin" -file -out:"$CHECK_DIR/hello" | grep -q "^ok$"',
   'echo "$(odin version | head -1) builds and runs a program"',
 ]
-note = """odin (ODIN_ROOT=/opt/odin; vendor raylib and lua are prebuilt there), ols (language server), odinfmt, clang (linker), lldb-dap (debug adapter: pass adapter lldb-dap after `odin build -debug`).
-SDL2, Vulkan headers and loader, glslc. There is no display: SDL uses its dummy drivers; window-creating code cannot be run here."""
+note = "To debug, build with `odin build -debug` and pass adapter `lldb-dap` to `debug`. Import `vendor:raylib` and `vendor:lua/5.4` as shipped; do not build them. Windowed code (raylib, SDL) opens a window only under `tokencrate-display run`; if that command is missing, windowed code cannot run."
 
 # Odin and OLS stay on the same monthly tag and are upgraded together.
 [[asset]]

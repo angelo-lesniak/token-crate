@@ -7,6 +7,11 @@ weights = "qwen3.8-flash-next-orcarouter-uncensored-q4-k-s"
 # arithmetic qwen3.8-flash-next-q4-128k.toml states. Two more expert layers on
 # the card (n_cpu_moe = 34) fit but did not improve generation speed,
 # so 36 stays.
+# The projector is not measured on this file: this profile and
+# qwen3.8-flash-next-q4-128k held 25.0 and 25.4 GiB of an RTX 5090 without
+# projectors, and the other one 26.7 GiB with its projector after an image
+# request, so an estimated 26.3 GiB, about 5 GiB free. vram_gib keeps the
+# measured profile's value until this one is measured.
 [server]
 ctx_size = 131072
 n_predict = 32768
@@ -32,5 +37,5 @@ min_p = 0.0
 presence_penalty = 0.0
 
 [requires]
-vram_gib = 30
+vram_gib = 29
 ram_gib = 96

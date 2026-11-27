@@ -1,0 +1,11 @@
+# Opt-in overlay: one GPU render node for an agent container, for a start
+# whose features ask for one (`render_node`, which names the vendor). The
+# wrapper includes this file only then, with the node it found by its PCI
+# vendor in sysfs (session.render_node), so no other device and no other
+# vendor's GPU is passed. A node that not everyone may open also needs
+# compose.agent-render-group.yaml.
+services:
+  agent-pi:
+    devices: ["${TOKENCRATE_RENDER_NODE:?set by bin/tokencrate}"]
+  agent-ui:
+    devices: ["${TOKENCRATE_RENDER_NODE:?set by bin/tokencrate}"]

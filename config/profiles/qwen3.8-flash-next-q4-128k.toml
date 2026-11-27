@@ -3,8 +3,7 @@ description = "Qwen3.8-Flash-Next (125B, 6B active) Q4, experts in system memory
 weights = "qwen3.8-flash-next-ud-q4-k-xl"
 
 # Measured on an RTX 5090 with 96 GB of RAM (the profile table in
-# docs/models.md holds the speed and the requirement): 26.2 GiB held on
-# the card at these settings. The weights in system memory are
+# docs/models.md holds the speed and the requirement). The weights in system memory are
 # memory-mapped, so the host shows them as page cache (86 GiB), not as
 # used memory. Sources: the Unsloth guide (https://unsloth.ai/docs/models/qwen3.8-next)
 # and the model card, which give the sampling defaults and the thinking
@@ -21,10 +20,11 @@ gpu_layers = 99
 # sizes at verbosity 4). The card takes the attention and DeltaNet
 # weights, the cache (1.6 GiB at 128K in q8_0, plus the indexer's 0.2),
 # the compute buffers (4.1 GiB at the 2048 micro-batch), and the experts
-# of 10 layers: 20.1 GiB of model buffer, 26.2 GiB held in all, 4.2 GiB
-# of a 32 GB card free. The experts of the other 38 layers stay in system
-# memory, 60 GiB mapped, and the n-gram table is another 27 GiB when it
-# stays resident: 87 of the 93 GiB a 96 GB host reports, so the profile
+# of 10 layers: 20.1 GiB of model buffer. With the projector, 26.7 GiB of
+# the card are in use after an image request beside a desktop, and 4.6 GiB
+# are free. The experts of the other 38 layers stay in system memory,
+# 60 GiB mapped, and the n-gram table is another 27 GiB when it stays
+# resident: 87 of the 93 GiB a 96 GB host reports, so the profile
 # does not depend on how much of the table llama.cpp keeps. Lower it
 # while nvidia-smi shows headroom; raise it when the card is full.
 n_cpu_moe = 38
@@ -68,5 +68,5 @@ min_p = 0.0
 presence_penalty = 0.0
 
 [requires]
-vram_gib = 30
+vram_gib = 29
 ram_gib = 96

@@ -1,0 +1,10 @@
+schema = 1
+description = "A Godot game, captured frame by frame on a virtual display and tested as a web export in real browsers"
+# A stack replaces LLM_FEATURES, so it lists the default coding and metrics too.
+# game-dev selects the orchestrating skill, which delegates through the
+# subagent tool of roles and keeps the project's state in work/; guard is
+# the loop guard such long runs need.
+# No debug: GDScript's debug adapter is a server inside Godot's editor,
+# not a program the debug tool starts.
+features = ["coding", "metrics", "guard", "roles", "godot", "display", "browser"]
+skill_sets = ["game-dev"]

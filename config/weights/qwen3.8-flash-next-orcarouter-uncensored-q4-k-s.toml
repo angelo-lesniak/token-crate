@@ -1,7 +1,7 @@
 schema = 1
-description = "Qwen3.8-Flash-Next uncensored (orcarouter's refusal removal), plain Q4_K_S in 3 parts (111.8 GB), Qwen Community License, gated repository: the 96 GB RAM tier"
+description = "Qwen3.8-Flash-Next uncensored (orcarouter's refusal removal), plain Q4_K_S in 3 parts (111.8 GB) and the F16 vision projector (0.9 GB), Qwen Community License, gated repository: the 96 GB RAM tier"
 upstream_model = "Qwen/Qwen3.8-Flash-Next"
-model_card = "https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF/blob/0434906af7b5202b676d43f108cf4f73d25691ef/README.md"
+model_card = "https://huggingface.co/orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF/blob/98eb3357afd966c25cadd082c7f830eafde7aa52/README.md"
 # The most downloaded uncensored build of this model when it was pinned
 # (198K downloads and 341 likes against 52.6K and 75 for huihui-ai's), by the
 # method that placed first of eight in a benchmark of uncensored
@@ -27,7 +27,7 @@ url = "https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/de4b8e4d43b917e770678
 [[file]]
 role = "main"
 repository = "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF"
-revision = "0434906af7b5202b676d43f108cf4f73d25691ef"
+revision = "98eb3357afd966c25cadd082c7f830eafde7aa52"
 source = "Qwen3.8-Flash-Next-Uncensored-Q4_K_S-00001-of-00003.gguf"
 size = 44888775360
 sha256 = "8f940bf64c9a62a4dce1935999ac8ed287bb90ff5a4e5cc22ddac767cd56557d"
@@ -35,7 +35,7 @@ sha256 = "8f940bf64c9a62a4dce1935999ac8ed287bb90ff5a4e5cc22ddac767cd56557d"
 [[file]]
 role = "split"
 repository = "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF"
-revision = "0434906af7b5202b676d43f108cf4f73d25691ef"
+revision = "98eb3357afd966c25cadd082c7f830eafde7aa52"
 source = "Qwen3.8-Flash-Next-Uncensored-Q4_K_S-00002-of-00003.gguf"
 size = 44934400672
 sha256 = "d19d80982e5fa2416a21342be71e5d8041c0c088720ac5cc54bca79a9eafb10c"
@@ -43,7 +43,16 @@ sha256 = "d19d80982e5fa2416a21342be71e5d8041c0c088720ac5cc54bca79a9eafb10c"
 [[file]]
 role = "split"
 repository = "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF"
-revision = "0434906af7b5202b676d43f108cf4f73d25691ef"
+revision = "98eb3357afd966c25cadd082c7f830eafde7aa52"
 source = "Qwen3.8-Flash-Next-Uncensored-Q4_K_S-00003-of-00003.gguf"
 size = 21946739488
 sha256 = "6be547f9575cfdf23314426d62fb65ef4052841dd156f7b77dd79a93da3e4087"
+
+# The repository's F16 projector.
+[[file]]
+role = "mmproj"
+repository = "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF"
+revision = "98eb3357afd966c25cadd082c7f830eafde7aa52"
+source = "mmproj-Qwen3.8-Flash-Next-Uncensored-F16.gguf"
+size = 907543296
+sha256 = "f0f352a97a62a057f3aecdb597cac664762cea2ca23f7b16ec92eee28c5572d9"

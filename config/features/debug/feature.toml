@@ -12,4 +12,4 @@ build = [
   "mv /tmp/piex/extensions/dap piex-dap",
   "rm -rf /tmp/piex",
 ]
-note = "Debug with the debug tool after building; name the adapter when the file type does not select one."
+note = "When a program crashes or gives a wrong result, build it, then call `debug`; name the adapter when the file type does not select one."

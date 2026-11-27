@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-27B, Unsloth UD-Q6_K_XL (25.3 GB): the quality tier, with MTP heads"
+description = "Qwen3.8-27B, Unsloth UD-Q6_K_XL (25.3 GB): the quality tier, with MTP heads, and the F16 vision projector (0.9 GB)"
 upstream_model = "Qwen/Qwen3.8-27B"
 model_card = "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/blob/4ca720788d1e01f1bff70c033e0d0028fd02e502/README.md"
 mtp = true
@@ -16,3 +16,14 @@ revision = "4ca720788d1e01f1bff70c033e0d0028fd02e502"
 source = "Qwen3.8-27B-UD-Q6_K_XL.gguf"
 size = 25299061664
 sha256 = "701d8fa9ed214ab21bfc130cd2a7df19ca89bbef7713e2dfb19f3c63696aa917"
+
+# The projector row of qwen3.8-27b-ud-q4-k-xl, commit included: the file is
+# the same at this entry's commit (same size and sha256), and identical rows
+# let the library keep one copy for both entries.
+[[file]]
+role = "mmproj"
+repository = "unsloth/Qwen3.8-27B-GGUF"
+revision = "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
+source = "mmproj-F16.gguf"
+size = 927607488
+sha256 = "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e"

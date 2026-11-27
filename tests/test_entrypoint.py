@@ -265,8 +265,6 @@ class EntrypointTests(unittest.TestCase):
                     "find",
                     "ls",
                     "write",
-                    "lsp_navigation",
-                    "ast_grep_search",
                     "web_search",
                     "fetch_content",
                     "get_search_content",

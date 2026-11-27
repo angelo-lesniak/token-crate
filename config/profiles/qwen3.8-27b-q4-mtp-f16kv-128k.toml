@@ -17,6 +17,8 @@ weights = "qwen3.8-27b-ud-q4-k-xl"
 # fattn-mma-f16.cuh has no bf16 path).
 # The profile table in docs/models.md holds the measured speed against
 # q8_0, higher in a full slot; the quality difference is unmeasured.
+# On an RTX 5090 beside a desktop, 28.1 GiB of the card are in use after an
+# image request, the projector included, and 3.3 GiB are free.
 [server]
 ctx_size = 131072
 n_predict = 32768

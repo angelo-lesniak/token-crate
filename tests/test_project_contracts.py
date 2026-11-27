@@ -26,7 +26,7 @@ except ImportError:
     ) from None
 
 from tests.support import HOME_IN_CONTAINER, home_tmpfs_directories
-from tokencrate import PROJECT_ROOT, agenthome, env, features, profiles, runtime, session, uis
+from tokencrate import PROJECT_ROOT, agenthome, env, features, profiles, runtime, session, stacks, uis
 from tokencrate.cli import USAGE
 from tokencrate.env import PIN_KEYS
 
@@ -124,6 +124,8 @@ COMPOSE_FILES = (
     "compose.docker.yaml",
     "compose.agent-egress.yaml",
     "compose.agent-memory.yaml",
+    "compose.agent-render-node.yaml",
+    "compose.agent-render-group.yaml",
 )
 # The internal networks: agents and the model; the browser UI, the model, and
 # the forwarder; the dashboard services and the model; the memory server and
@@ -139,6 +141,7 @@ PER_START_VARIABLES = {
     "TOKENCRATE_AGENT_HOME",
     "TOKENCRATE_PROFILE",
     "TOKENCRATE_FEATURES_TAG",
+    "TOKENCRATE_AGENT_PIDS_LIMIT",
     "TOKENCRATE_SKILLS",
     "TOKENCRATE_CONFIG_SHA256",
     "TOKENCRATE_UI",
@@ -464,6 +467,9 @@ class ProjectContractTests(unittest.TestCase):
                 "agent-omp": {"networks", "environment"},
                 "agent-ui": {"networks", "labels", "environment"},
             },
+            # One render node, and the group that opens it; the wrapper names both.
+            "compose.agent-render-node.yaml": {"agent-pi": {"devices"}, "agent-ui": {"devices"}},
+            "compose.agent-render-group.yaml": {"agent-pi": {"group_add"}, "agent-ui": {"group_add"}},
         }
         for relative, expected in overlays.items():
             overlay = load_yaml(relative)
@@ -485,6 +491,11 @@ class ProjectContractTests(unittest.TestCase):
 
     def assert_agent_service(self, name: str, service: dict, dockerfile: str) -> None:
         self.assert_hardened(name, service)
+        # A start sets the limit its selection needs; without one, the
+        # default the wrapper also starts from.
+        self.assertEqual(
+            service.get("pids_limit"), f"${{TOKENCRATE_AGENT_PIDS_LIMIT:-{features.AGENT_PIDS_LIMIT}}}", name
+        )
         for target in (
             "/opt/tokencrate/skills",
             "/opt/tokencrate/skills-local",
@@ -752,6 +763,23 @@ class ProjectContractTests(unittest.TestCase):
         members = {name for name, service in placement.items() if "memory" in (service.get("networks") or [])}
         self.assertEqual(members, {MEMORY_SERVICE}, "the memory network holds no service that has a route out")
 
+    def test_a_device_reaches_an_agent_container_only_as_the_render_node_the_wrapper_found(self) -> None:
+        # The wrapper adds the overlay only for a selection that asks for a
+        # render node, with the node whose vendor it checked in sysfs; no
+        # other Compose file passes a device to an agent or UI container.
+        node = load_yaml("compose.agent-render-node.yaml")["services"]
+        group = load_yaml("compose.agent-render-group.yaml")["services"]
+        for name in ("agent-pi", "agent-ui"):
+            self.assertEqual(node[name], {"devices": ["${TOKENCRATE_RENDER_NODE:?set by bin/tokencrate}"]}, name)
+            self.assertEqual(group[name], {"group_add": ["${TOKENCRATE_RENDER_GROUP:?set by bin/tokencrate}"]}, name)
+        for relative in COMPOSE_FILES:
+            if relative in ("compose.agent-render-node.yaml", "compose.agent-render-group.yaml"):
+                continue
+            services = load_yaml(relative).get("services", {})
+            for name in (*AGENT_SERVICES, "agent-ui"):
+                for key in ("devices", "group_add", "device_cgroup_rules", "privileged"):
+                    self.assertNotIn(key, services.get(name) or {}, f"{relative} gives {name} {key}")
+
     def test_no_compose_file_carries_the_cloud_keys(self) -> None:
         # The keys reach a container only as the file the `run -v` of
         # `agent --cloud` binds read-only and the entrypoint exports; no
@@ -926,6 +954,7 @@ class ProjectContractTests(unittest.TestCase):
         owners = (
             ("feature", feature_names, "features"),
             ("UI", ui_names, "features"),
+            ("stack", sorted(path.stem for path in (config / "stacks").glob("*.toml")), "features"),
             ("weights", sorted(path.stem for path in (config / "weights").glob("*.toml")), "models"),
             ("profile", sorted(path.stem for path in (config / "profiles").glob("*.toml")), "models"),
             ("setting", sorted(env.parse_env_file(PROJECT_ROOT / ".env.example")), "configuration"),
@@ -934,6 +963,12 @@ class ProjectContractTests(unittest.TestCase):
             text = read_text(f"docs/{page}.md")
             for name in names:
                 self.assertIn(f"`{name}`", text, f"{kind} {name} is not named in docs/{page}.md")
+
+    def test_every_shipped_stack_keeps_the_default_features(self) -> None:
+        # A stack replaces LLM_FEATURES, so one without the defaults drops them.
+        default = set(env.parse_env_file(PROJECT_ROOT / ".env.example")["LLM_FEATURES"].split(","))
+        for name, entry in stacks.stacks(PROJECT_ROOT).items():
+            self.assertLessEqual(default, set(entry.features), f"stack {name} drops a default feature")
 
     def test_the_cloud_keys_template_holds_no_value(self) -> None:
         # Every line is a comment: a copy exports nothing until edited, and

@@ -58,6 +58,7 @@ def trace(kind):
         f"profile={os.environ.get('TOKENCRATE_PROFILE', 'unset')} "
         f"sha={os.environ.get('TOKENCRATE_CONFIG_SHA256', 'unset')} "
         f"skills={os.environ.get('TOKENCRATE_SKILLS', 'unset')} "
+        f"pids={os.environ.get('TOKENCRATE_AGENT_PIDS_LIMIT', 'unset')} "
         f"{credentials()} args=" + " ".join(shlex.quote(item) for item in arguments)
     )
 

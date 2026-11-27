@@ -36,12 +36,12 @@ so select a local Docker context or Podman connection first.
 | --- | --- |
 | `LLM_GPU`, `GPU_DEVICE`, `LLM_TMPFS_SIZE`, `LLM_PIDS_LIMIT`, `RESTART_POLICY` | The next `up`, which recreates the llama container |
 | `LLM_DASHBOARD`, `LLM_DASHBOARD_PORT`, `LLM_MEMORY_SERVER`, `LLM_JUDGE_SERVER` | The next `up`; `up` with a service off leaves a running one in place, and `down` removes it. `agent pi --memory` reads `LLM_MEMORY_SERVER` at its start |
-| `COMPOSE_PROJECT_NAME` | The next command, which addresses a new project and leaves the old stack running on its ports; run `down` before changing it |
+| `COMPOSE_PROJECT_NAME` | The next command, which addresses a new project and leaves the old project's containers running on their ports; run `down` before changing it |
 | `LLM_PORT` | The next `up`; `status`, `smoke`, and `bench` use the new value at once, so run `up` first |
 | `LLM_DEFAULT_PROFILE` | The next `up` for the profile loaded at start; the next command for the commands that use it without `--profile` |
 | `LLM_FEATURES`, `LLM_SKILL_SETS`, `LLM_SKILLS`, `LLM_PROJECT_ROOTS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `UMASK`, `LLM_AGENT_TMPFS_SIZE`, and the [agent settings files](agents.md#agent-configuration) | The next `agent`, `ui`, or `smoke --agent` start; running sessions keep their values |
 | `LLM_CLOUD_KEYS_FILE` and the file's contents | The next `agent --cloud` or `ui --cloud` start |
-| `LLM_WEIGHTS_DIR`, `LLM_AGENTS_DIR`, `LLM_SKILLS_DIR`, `LLM_LOCAL_SKILLS_DIR`, `CONTAINER_ENGINE` | The next command; a running llama container keeps its mounts until `up` recreates it. While a stack runs, a `CONTAINER_ENGINE` other than the one in `build/stack.json` is refused until `down` |
+| `LLM_WEIGHTS_DIR`, `LLM_AGENTS_DIR`, `LLM_SKILLS_DIR`, `LLM_LOCAL_SKILLS_DIR`, `CONTAINER_ENGINE` | The next command; a running llama container keeps its mounts until `up` recreates it. Between `up` and `down`, a `CONTAINER_ENGINE` other than the one in `build/stack.json` is refused until `down` |
 | `HF_TOKEN` | The next `weights fetch`, `weights draft`, or `up --weights` |
 
 ## Ports
@@ -72,11 +72,11 @@ services beside the model server: Grafana on `LLM_DASHBOARD_PORT`,
 VictoriaMetrics, which keeps the samples under `data/dashboard/victoria/`
 for 90 days, an exporter for the model server's counters, and, with
 `LLM_GPU=true`, NVIDIA's dcgm-exporter, without which the GPU panels show
-no data. The exporter reads the counters only of a profile the router
-reported loaded on two consecutive polls, because a request for another
-profile would load it. It is also Grafana's only way to the samples: a
-query gate that forwards the Prometheus read paths and refuses
-everything else.
+no data. The exporter reads the counters of the profile the router
+reports loaded and asks with `autoload=false`, so a profile that unloads
+between those two requests stays unloaded. It is also Grafana's only
+way to the samples: a query gate that forwards the Prometheus read
+paths and refuses everything else.
 
 Grafana has no password: anyone on this host can read the dashboards
 and query the samples as an anonymous viewer. Viewers cannot change
@@ -108,11 +108,11 @@ reach each service.
 | `data/agents/hindsight/` | The [memory server](#memory-server-and-judge-service)'s database |
 | `data/skills/<source>/<skill>/` | Fetched skills (`LLM_SKILLS_DIR`) |
 | `local/skills/<skill>/SKILL.md` | Private skills (`LLM_LOCAL_SKILLS_DIR`), read-only in agents |
-| `local/features/<name>/`, `local/uis/<name>/`, `local/skill-sets/<set>.toml` | Private [features and UIs](features.md) and skill sets, beside the shipped ones in `config/` |
+| `local/features/<name>/`, `local/uis/<name>/`, `local/skill-sets/<set>.toml`, `local/stacks/<name>.toml` | Private [features, UIs, stacks](features.md), and skill sets, beside the shipped ones in `config/` |
 | `local/cloud-keys.env` | The cloud keys file (`LLM_CLOUD_KEYS_FILE`); mounted only by `agent --cloud` and `ui --cloud` |
 | `build/models.ini`, `build/agents/` | Generated router profiles, agent model lists, and one `build/agents/pi/<digest>/` directory per feature selection |
-| `build/locks/` | Locks for the steps that change the stack; never delete them ([CLI reference](cli.md) says why) |
-| `build/stack.json` | The engine and project of the running stack, written by `up` and removed by `down` |
+| `build/locks/` | Locks for the steps that start or stop containers; never delete them ([CLI reference](cli.md) says why) |
+| `build/stack.json` | The engine and project of the running containers, written by `up` and removed by `down` |
 | `reports/` | Smoke, bench, and stats reports |
 | `data/dashboard/victoria/` | The [dashboard](#dashboard)'s samples |
 
@@ -181,8 +181,9 @@ else does.
 ## Pins
 
 [`pins.env`](../pins.env) holds the tag and digest of every image, the
-version of each agent, and `CUDA_MIN_DRIVER_MAJOR`, the minimum NVIDIA
-driver major `doctor` enforces; [Add a
+version of each agent, the Playwright version of the `browser` feature,
+and `CUDA_MIN_DRIVER_MAJOR`, the minimum NVIDIA driver major `doctor`
+enforces; [Add a
 pin](../CONTRIBUTING.md#add-a-pin) gives the key and value rules.
 
 Pins cannot be overridden: the wrapper drops every pin key from the
@@ -205,9 +206,9 @@ images of equal pins and selections.
 
    | Pin | How to find the value |
    | --- | --- |
-   | `LLAMA_CPP_TAG`, `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG`, `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
+   | `LLAMA_CPP_TAG`, `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG`, `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
    | Every pin `pins check` prints as `no resolver`, and a new CUDA family or VictoriaMetrics/Grafana major | By hand: the image's repository is in its `image:` line in `compose.yaml` or its `FROM` line in the Dockerfile, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
-   | The versions a feature or UI pins | Its manifest and lockfile ([Features](features.md)), never `pins.env` |
+   | The versions a feature or UI pins | Its manifest and lockfile ([Upgrade a feature](features.md#upgrade-a-feature)); `PLAYWRIGHT_VERSION` moves with the `browser` feature's |
 
    Update an image's tag and digest together; changing only the tag leaves
    the build on the old image. For llama.cpp, review the
@@ -224,6 +225,7 @@ images of equal pins and selections.
    | `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` (with each `--features` selection you use) and `bash bin/tokencrate smoke --agent omp`; for `NODE_TAG`, which also runs the UI forwarder and the dashboard's exporter, also one `ui pi-web` launch and, if you use it, the dashboard |
    | `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `DCGM_EXPORTER_TAG` | `up` with `LLM_DASHBOARD=true`, then open Grafana |
    | `HINDSIGHT_TAG` | `up` with `LLM_MEMORY_SERVER=true`, then an `agent pi --features hindsight --memory project` session |
+   | `PLAYWRIGHT_VERSION` | `bash bin/tokencrate smoke --agent pi --features browser` |
 
 3. Record the run as [Validation](validation.md#record-a-run)
    describes.

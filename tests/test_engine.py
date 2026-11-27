@@ -8,6 +8,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import threading
 import unittest
@@ -90,6 +91,41 @@ class EngineTests(unittest.TestCase):
         ).stdout
         self.assertIn("--file compose.agent-egress.yaml --file compose.agent-memory.yaml --profile agent-pi", trace)
 
+    def test_a_render_node_adds_its_overlay_and_a_group_only_when_not_everyone_may_open_it(self) -> None:
+        # Docker gets the node's own group id, rootless Podman the caller's
+        # groups (keep-groups); a node open to everyone gets no group.
+        def node(mode: int) -> os.stat_result:
+            return os.stat_result((stat.S_IFCHR | mode, 0, 0, 1, 0, 987, 0, 0, 0, 0))
+
+        for name, mode, group in (
+            ("docker", 0o660, "987"),
+            ("podman", 0o660, "keep-groups"),
+            ("docker", 0o666, ""),
+            ("podman", 0o666, ""),
+        ):
+            with self.subTest(engine=name, mode=oct(mode)):
+                selected = engine.detect(self.settings(CONTAINER_ENGINE=name))
+                with (
+                    patch("tokencrate.engine._run") as run,
+                    patch("tokencrate.engine.os.stat", return_value=node(mode)),
+                ):
+                    run.return_value.returncode = 0
+                    selected.compose(
+                        "run", "agent-pi", compose_profiles=("agent-pi",), render_node="/dev/dri/renderD128"
+                    )
+                command, environment = run.call_args.args[:2]
+                files = " ".join(command)
+                self.assertIn("--file compose.agent-render-node.yaml", files)
+                self.assertEqual(environment["TOKENCRATE_RENDER_NODE"], "/dev/dri/renderD128")
+                self.assertEqual("--file compose.agent-render-group.yaml" in files, bool(group))
+                self.assertEqual(environment.get("TOKENCRATE_RENDER_GROUP", ""), group)
+        with patch("tokencrate.engine._run") as run:
+            run.return_value.returncode = 0
+            selected.compose("run", "agent-pi", compose_profiles=("agent-pi",))
+        command, environment = run.call_args.args[:2]
+        self.assertFalse(any("render" in item for item in command))
+        self.assertNotIn("TOKENCRATE_RENDER_NODE", environment)
+
     def test_home_tmpfs_owner_uses_the_engine_and_actual_host_identity(self) -> None:
         for name, owner in (("docker", "uid=1234,gid=2345"), ("podman", "U")):
             selected = engine.detect(self.settings(CONTAINER_ENGINE=name))
@@ -139,7 +175,7 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(engine.detect(self.settings(CONTAINER_ENGINE=""), launching=False).name, "docker")
         self.assertEqual(engine.detect(self.settings(CONTAINER_ENGINE="docker")).name, "docker")
         refusal = (
-            "the stack runs on docker, not podman (build/stack.json); "
+            "the containers run on docker, not podman (build/stack.json); "
             "run: CONTAINER_ENGINE=docker bash bin/tokencrate down"
         )
         with self.assertRaisesRegex(TokenCrateError, re.escape(refusal)):
@@ -152,7 +188,7 @@ class EngineTests(unittest.TestCase):
             self.assertEqual(engine.detect(self.settings(), selection=probed).name, "docker")
         select.assert_not_called()
         other = engine.select(self.settings().subprocess_env(), "podman")
-        with self.assertRaisesRegex(TokenCrateError, "the stack runs on docker, not podman"):
+        with self.assertRaisesRegex(TokenCrateError, "the containers run on docker, not podman"):
             engine.detect(self.settings(), selection=other)
         # Another project's record, and no record, leave detection alone.
         engine.Engine("docker", self.settings(COMPOSE_PROJECT_NAME="other")).record_stack()
@@ -161,7 +197,9 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(engine.detect(self.settings(CONTAINER_ENGINE="")).name, "podman")
         engine.Engine("docker", self.settings()).forget_stack()
         (self.scratch.root / "build" / "stack.json").write_text("{")
-        with self.assertRaisesRegex(TokenCrateError, "cannot read the stack record .*stack.json: .*; remove it"):
+        with self.assertRaisesRegex(
+            TokenCrateError, "cannot read the record of the running containers .*stack.json: .*; remove it"
+        ):
             engine.detect(self.settings(CONTAINER_ENGINE=""))
 
     def test_the_stack_record_is_written_whole_or_not_at_all(self) -> None:

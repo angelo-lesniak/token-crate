@@ -1,0 +1,41 @@
+#!/bin/sh
+# Godot looks for export templates only below its data directory, and the
+# agent home is a fresh tmpfs at every start, so each call links the
+# image's read-only templates there before running the engine.
+set -eu
+templates=/opt/godot/templates
+link=${XDG_DATA_HOME:-$HOME/.local/share}/godot/export_templates/$(cat "$templates/version.txt")
+if [ ! -L "$link" ]; then
+  mkdir -p "${link%/*}"
+  ln -sfn "$templates" "$link"
+fi
+
+# Godot writes no movie frame into a missing directory and still exits 0,
+# and fails an export into one, so the directories of --write-movie and of
+# an export path are created first; a relative path is below the project,
+# as Godot resolves it.
+project=. previous=
+for arg do
+  [ "$previous" != --path ] || project=$arg
+  previous=$arg
+done
+state=
+for arg do
+  case $state in
+    preset) state=output ;;
+    output)
+      case $arg in
+        /*) mkdir -p -- "$(dirname -- "$arg")" ;;
+        *) mkdir -p -- "$(dirname -- "$project/$arg")" ;;
+      esac
+      state=
+      ;;
+    *)
+      case $arg in
+        --write-movie) state=output ;;
+        --export-release | --export-debug | --export-pack) state=preset ;;
+      esac
+      ;;
+  esac
+done
+exec /opt/godot/godot "$@"

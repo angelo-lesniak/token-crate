@@ -13,9 +13,13 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from tokencrate import PROJECT_ROOT, TokenCrateError, env, features
+from tokencrate import PROJECT_ROOT, TokenCrateError, env, features, skills
 
 BASE = "FROM node AS pi\nRUN true\n"
+# The longest note and `brings` a shipped feature may carry
+# (docs/features.md, `note` and `brings`).
+NOTE_LIMIT = 300
+BRINGS_LIMIT = 50
 MANIFEST_TEMPLATE = """
 schema = 1
 description = "A tool"
@@ -102,6 +106,40 @@ class FeatureTests(unittest.TestCase):
         for tool in ("effective_config", "project_report", "module_report"):
             self.assertIs(json.loads(rendered.pi_lens)["tools"][tool]["enabled"], False, tool)
         self.assertTrue(rendered.note.startswith(features.NOTE_HEADER))
+        for entry in [*catalog.values(), *uis.values()]:
+            self.assertLessEqual(len(entry.note), NOTE_LIMIT, entry.name)
+            self.assertLessEqual(len(entry.brings), BRINGS_LIMIT, entry.name)
+        # What a shipped feature requires and the skills it names are
+        # shipped too, and no shipped feature requires itself through others.
+        sources = skills.catalog(PROJECT_ROOT / "config")
+        for entry in catalog.values():
+            self.assertLessEqual(set(entry.requires), set(catalog), entry.name)
+            skills.resolve(sources, {}, [], "", "", {entry.name: entry.skills})
+
+        def walk(name: str, chain: tuple[str, ...]) -> None:
+            self.assertNotIn(name, chain, "a requires cycle")
+            for required in catalog[name].requires:
+                walk(required, (*chain, name))
+
+        for name in catalog:
+            walk(name, ())
+
+    def test_each_agent_note_names_the_search_tools_its_image_installs(self) -> None:
+        # Debian ships fd as fdfind; the stage that installs it links `fd`.
+        commands = {"ripgrep": "rg", "fd-find": "fd", "jq": "jq"}
+        dockerfile = (PROJECT_ROOT / "services" / "agents" / "Dockerfile").read_text()
+        stages = {stage.split("AS ", 1)[1].split()[0]: stage for stage in dockerfile.split("\nFROM ")[1:]}
+        notes = {
+            "pi": features.NOTE_HEADER,
+            "omp": (PROJECT_ROOT / "config" / "agents" / "omp" / "AGENTS.md").read_text(),
+        }
+        self.assertEqual(set(stages), set(notes))
+        for agent, stage in stages.items():
+            for package, command in commands.items():
+                installed = f"        {package} \\\n" in stage
+                if package == "fd-find" and installed:
+                    self.assertIn("ln -s /usr/bin/fdfind /usr/local/bin/fd", stage)
+                self.assertEqual(f"`{command}`" in notes[agent], installed, f"{agent}: {command}")
 
     def test_a_manifest_renders_every_step_kind_in_order(self) -> None:
         self.write_entry(
@@ -150,6 +188,21 @@ class FeatureTests(unittest.TestCase):
         self.assertNotEqual(rendered.tag, features.render_selection(BASE + "RUN false\n", selected).tag)
         renamed = dataclasses.replace(selected[0], note="tool is installed elsewhere.")
         self.assertNotEqual(rendered.tag, features.render_selection(BASE, [renamed]).tag)
+
+    def test_the_note_lists_what_the_selection_brings_before_the_notes(self) -> None:
+        head = 'schema = 1\ndescription = "x"\ncheck = []\n'
+        self.write_entry("alpha", head + 'note = "Run `alpha`."\n')
+        self.write_entry("mid", head + 'brings = "Mid 2"\n')
+        self.write_entry("zeta", head + 'requires = ["mid"]\nbrings = "Zeta 1"\nnote = "Run `zeta`."\n')
+        # In the selection's canonical order, whatever order it was named in.
+        self.assertEqual(
+            features.render_selection(BASE, features.select(self.root, "zeta,alpha")).note,
+            f"{features.NOTE_HEADER}\nThis container has:\n- Mid 2\n- Zeta 1\nRun `alpha`.\nRun `zeta`.\n",
+        )
+        self.assertEqual(
+            features.render_selection(BASE, features.select(self.root, "alpha")).note,
+            f"{features.NOTE_HEADER}\nRun `alpha`.\n",
+        )
 
     def test_build_script_preserves_comments_literals_and_failure_boundaries(self) -> None:
         cases = (
@@ -249,6 +302,57 @@ class FeatureTests(unittest.TestCase):
         installed = {path: entry["version"] for path, entry in packages.items() if "/@earendil-works/pi-" in path}
         self.assertEqual(installed, {f"node_modules/{name}": pi for name in pins}, "one copy of each, at PI_VERSION")
 
+    def test_the_process_limit_is_the_default_or_the_highest_a_selected_entry_asks_for(self) -> None:
+        def entry(name: str, limit: int | None) -> features.Feature:
+            return features.Feature(name, PROJECT_ROOT, name, "x", pids_limit=limit)
+
+        self.assertEqual(features.pids_limit([]), features.AGENT_PIDS_LIMIT)
+        self.assertEqual(features.pids_limit([entry("a", None)]), features.AGENT_PIDS_LIMIT)
+        self.assertEqual(features.pids_limit([entry("a", 2048), entry("b", 4096), entry("c", None)]), 4096)
+        self.assertEqual(features.load_feature(PROJECT_ROOT, "browser").pids_limit, 4096)
+
+    def test_only_the_igpu_feature_asks_for_a_render_node_and_only_amds(self) -> None:
+        self.assertEqual(features.RENDER_NODE_VENDORS, {"amd": "0x1002"})
+        igpu = features.load_feature(PROJECT_ROOT, "igpu")
+        self.assertEqual(igpu.render_node, "amd")
+        self.assertIn("display", igpu.requires)
+        # OpenGL stays on llvmpipe: X captures of Zink windows are blank.
+        self.assertEqual(igpu.env, {"MESA_VK_WSI_DEBUG": "sw"})
+        asking = {name for name, entry in features.catalog(PROJECT_ROOT).items() if entry.render_node}
+        self.assertEqual(asking, {"igpu"})
+
+    def test_the_browser_lockfile_pins_the_playwright_pin(self) -> None:
+        # The browser builds are assets for one playwright-core; the build
+        # stops when the lockfile names a core whose builds are missing.
+        playwright = env.load_pins(PROJECT_ROOT / "pins.env")["PLAYWRIGHT_VERSION"]
+        lock = json.loads((PROJECT_ROOT / "config/features/browser/package-lock.json").read_text(encoding="utf-8"))
+        installed = {path: entry["version"] for path, entry in lock["packages"].items() if path}
+        self.assertEqual(
+            installed,
+            dict.fromkeys(
+                ("node_modules/@playwright/test", "node_modules/playwright", "node_modules/playwright-core"),
+                playwright,
+            ),
+            "the browser feature's Playwright packages must equal PLAYWRIGHT_VERSION in pins.env",
+        )
+
+    def test_each_browser_build_lands_in_the_directory_of_its_revision(self) -> None:
+        # The build checks the directories against browsers.json, not the
+        # URLs, so a directory renamed for a new revision must not keep the
+        # old revision's URL. Chrome for Testing URLs carry the version, which
+        # both Chromium builds share.
+        assets = {asset.into: asset.url for asset in features.load_feature(PROJECT_ROOT, "browser").assets}
+        cft = {url.split("/builds/cft/")[1].split("/")[0] for url in assets.values() if "/builds/cft/" in url}
+        self.assertEqual(len(cft), 1, "both Chromium builds come from one Chrome for Testing version")
+        for into, url in assets.items():
+            name, _, revision = into.removeprefix("/opt/playwright/").rpartition("-")
+            with self.subTest(into=into):
+                if name.startswith("chromium"):
+                    self.assertIn("/builds/cft/", url)
+                    self.assertEqual(into.rpartition("-")[2], next(iter(assets)).rpartition("-")[2])
+                else:
+                    self.assertIn(f"/builds/{name}/{revision}/", url)
+
     def test_selection_names_must_exist_once_and_private_features_are_found(self) -> None:
         self.write_entry(
             "mine", 'schema = 1\ndescription = "private"\ncheck = []\napt = ["shellcheck"]\n', private=True
@@ -270,6 +374,52 @@ class FeatureTests(unittest.TestCase):
         self.write_entry("mine", 'schema = 1\ndescription = "shadow"\ncheck = []\n')
         with self.assertRaisesRegex(TokenCrateError, "exists in both"):
             features.select(self.root, "mine")
+
+    def test_a_selection_brings_what_its_features_require_in_one_order(self) -> None:
+        head = 'schema = 1\ndescription = "x"\ncheck = []\n'
+        self.write_entry("base", head + 'apt = ["make"]\n')
+        self.write_entry("lib", head + 'requires = ["base"]\n')
+        self.write_entry("app", head + 'requires = ["lib", "base", "lib"]\n')
+        self.write_entry("alpha", head)
+        self.write_entry("mine", head + 'requires = ["app"]\n', private=True)
+
+        def names(requested: str) -> list[str]:
+            return [entry.name for entry in features.select(self.root, requested)]
+
+        # A feature after what it requires, otherwise by name, whatever the
+        # order and the repeats of the request.
+        self.assertEqual(names("app"), ["base", "lib", "app"])
+        self.assertEqual(names("alpha,app"), ["alpha", "base", "lib", "app"])
+        self.assertEqual(names("app,base,alpha,lib"), ["alpha", "base", "lib", "app"])
+        self.assertEqual(names("mine"), ["base", "lib", "app", "mine"])
+        # One set of features, one image tag.
+        tags = {
+            features.render_selection(BASE, features.select(self.root, requested)).tag
+            for requested in ("app,alpha", "alpha,lib,app", "base,app,alpha,lib")
+        }
+        self.assertEqual(len(tags), 1)
+        self.assertNotIn(features.render_selection(BASE, features.select(self.root, "app")).tag, tags)
+
+    def test_unknown_and_circular_requirements_are_refused(self) -> None:
+        head = 'schema = 1\ndescription = "x"\ncheck = []\n'
+        ui = '[ui]\ncommand = "x"\nport = 8080\nstate = ".x"\n'
+        self.write_entry("lonely", head + 'requires = ["nope"]\n')
+        with self.assertRaisesRegex(
+            TokenCrateError, "^feature lonely: unknown feature: nope \\(run: bash bin/tokencrate features list\\)$"
+        ):
+            features.select(self.root, "lonely")
+        self.write_entry("web-ui", head + ui, kind="ui")
+        self.write_entry("wants-ui", head + 'requires = ["web-ui"]\n')
+        with self.assertRaisesRegex(TokenCrateError, "^feature wants-ui: web-ui is a UI, not a feature"):
+            features.select(self.root, "wants-ui")
+        self.write_entry("one", head + 'requires = ["two"]\n')
+        self.write_entry("two", head + 'requires = ["three"]\n')
+        self.write_entry("three", head + 'requires = ["two"]\n')
+        with self.assertRaisesRegex(TokenCrateError, "^features require each other: two requires three requires two$"):
+            features.select(self.root, "one")
+        self.write_entry("self", head + 'requires = ["self"]\n')
+        with self.assertRaisesRegex(TokenCrateError, "^features require each other: self requires self$"):
+            features.select(self.root, "self")
 
     def test_ui_command_names_are_reserved_only_for_uis(self) -> None:
         head = 'schema = 1\ndescription = "private tools"\ncheck = []\n'
@@ -335,6 +485,11 @@ class FeatureTests(unittest.TestCase):
             head + f'[[asset]]\nurl = "https://x/y.tgz"\nsha256 = "{digest}"\ninto = "opt/y"\n': "absolute path",
             head + zipped + "strip = 1\n": "tar.gz assets only",
             head + tgz + 'mode = "0755"\n': "plain files only",
+            head + tgz + 'members = ["a"]\n': "members applies to .zip assets only",
+            head + zipped + 'members = "a"\n': "members must be a list of strings",
+            head + zipped + 'members = ["templates/*.zip"]\n': "members entry must be a relative path",
+            head + zipped + 'members = ["../a"]\n': "members entry must be a relative path",
+            head + zipped + 'members = ["-x"]\n': "members entry must be a relative path",
             head + 'pi_packages = ["../escape"]\n': "pi_packages entry must be a relative path",
             head + "pi_lens = 1\n": "pi_lens must be a table",
             head + "[pi_lens]\nsince = 2026-10-20\n": "may not contain TOML dates or times",
@@ -362,6 +517,26 @@ class FeatureTests(unittest.TestCase):
             head + '[ui]\ncommand = "x"\nport = 8080\nstate = ".pi"\n': "not the agent's own",
             head + '[ui]\ncommand = "x"\nport = 8080\nstate = "a/b"\n': "one directory below the agent home",
             head + '[ui]\ncommand = "x"\nport = 8080\nstate = ""\n': "one directory below the agent home",
+            head + 'requires = "base"\n': "requires must be a list of strings",
+            head + 'requires = ["../base"]\n': "requires entry is not a feature name: '../base'",
+            head + 'skills = ["pocock/Bad"]\n': "skills entry is not a <source>/<skill> name: 'pocock/Bad'",
+            head + 'skills = ["tdd"]\n': "skills entry is not a <source>/<skill> name: 'tdd'",
+            head + 'skills = ["a/b/c"]\n': "skills entry is not a <source>/<skill> name",
+            head + "pids_limit = 256\n": "pids_limit must be an integer from 512 to 32768",
+            head + "pids_limit = 40000\n": "pids_limit must be an integer from 512 to 32768",
+            head + "pids_limit = true\n": "pids_limit must be an integer",
+            head + 'pids_limit = "4096"\n': "pids_limit must be an integer",
+            # A render node is named by vendor, and only AMD's is offered.
+            head + 'render_node = "nvidia"\n': "render_node must be one of: amd",
+            head + 'render_node = "0x10de"\n': "render_node must be one of: amd",
+            head + 'render_node = ""\n': "render_node must be one of: amd",
+            head + "render_node = true\n": "render_node must be one of: amd",
+            head + 'render_node = ["amd"]\n': "render_node must be one of: amd",
+            head + "brings = 1\n": "brings must be a string of one line",
+            head + 'brings = "a\\nb"\n': "brings must be a string of one line",
+            head + 'requires = ["base"]\n' + ui: "a UI has no requires, skills, or brings",
+            head + 'skills = ["tdd"]\n' + ui: "a UI has no requires, skills, or brings",
+            head + 'brings = "x 1"\n' + ui: "a UI has no requires, skills, or brings",
         }
         for index, (manifest, message) in enumerate(cases.items()):
             kind = "ui" if "[ui]" in manifest else "feature"
@@ -369,6 +544,16 @@ class FeatureTests(unittest.TestCase):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(TokenCrateError, message):
                     features.read_manifest(directory, f"config/{features.KINDS[kind][1]}/case{index}", kind)
+
+    def test_a_zip_asset_extracts_only_its_members(self) -> None:
+        # Godot's .tpz export templates are a zip.
+        asset = features.read_asset(
+            {"url": "https://x/t.tpz", "sha256": "a" * 64, "into": "/opt/t", "members": ["t/a.zip", "t/b"]}, "fixture"
+        )
+        self.assertEqual(
+            features.asset_lines(asset)[2:],
+            ["mkdir -p /opt/t", "unzip -q /tmp/asset.zip t/a.zip t/b -d /opt/t", "rm -f /tmp/asset.zip"],
+        )
 
     def test_asset_credentials_are_refused_without_echoing_them(self) -> None:
         for url in ("https://user:secret@host/file", "https://user:secret@host/file?query"):

@@ -8,9 +8,10 @@ it checks the keys file, resolves the profile and the home, prepares the
 mounts, renders the image, and warns once, and returns a `Launch` whose
 `build` and `run` are the only way a start reaches Compose. Every `run`
 names its container, stops it on any unwind, and carries the Compose profiles,
-the egress, the keys mount (`run_arguments`), and with a route out the
-addresses of the judge (`judge_url`) and the memory server
-(`memory_address`) of the plan; a caller
+the egress, the keys mount (`run_arguments`), the GPU render node a
+feature asks for (`render_node`), and with a route out the addresses of
+the judge (`judge_url`) and the memory server (`memory_address`) of the
+plan; a caller
 chooses only the command, whether to detach, and the terminal. The cloud
 keys file is checked by `cloud_keys_file` and never read by the wrapper.
 """
@@ -34,6 +35,7 @@ from .env import Settings, require_private
 # Refused by the `agent` and `smoke --agent` handlers before the pre-flight.
 FEATURES_ARE_PI_ONLY = "--features applies to pi only; oh-my-pi has no features"
 UI_IS_PI_ONLY = "--ui applies to pi only; a browser UI is built into the pi image"
+STACK_IS_PI_ONLY = "--stack applies to pi only; a stack names features, and oh-my-pi has no features"
 # oh-my-pi fills unset variables from the project's `.env` files, base URLs
 # included, so a project could send a key elsewhere; pi reads no such file.
 CLOUD_IS_PI_ONLY = (
@@ -51,6 +53,9 @@ UNSAFE_PATH_CHARACTERS = set(" \t\n,:$\"'")
 # (TOKENCRATE_CLOUD).
 KEYS_MOUNT_TARGET = "/etc/tokencrate/cloud-keys"
 MEMORY_MOUNT_TARGET = f"/home/agent/{MEMORY_DIRECTORY}"
+# Where the kernel lists its DRM devices, and where devtmpfs puts their nodes.
+DRM_CLASS = Path("/sys/class/drm")
+DRI_DIRECTORY = Path("/dev/dri")
 
 
 def cloud_keys_file(settings: Settings, project: Path) -> Path:
@@ -236,7 +241,7 @@ def agent_home_directory(settings: Settings, agent: str, project_dir: Path) -> P
 class SkillRequest:
     """The skills a start asked for: `--skills` and `--skill-sets`, each
     None when not given. Either flag replaces both settings, so what was
-    typed is exactly what loads."""
+    typed loads, plus the skills the selected features name."""
 
     skills: str | None = None
     skill_sets: str | None = None
@@ -247,9 +252,12 @@ class SkillRequest:
         return self.skills or "", self.skill_sets or ""
 
 
-def resolve_skills(settings: Settings, request: SkillRequest) -> skills.Selection:
+def resolve_skills(
+    settings: Settings, request: SkillRequest, selected: list[features.Feature] | None = None
+) -> skills.Selection:
     """The resolved selection, without the network: every name known, every
-    skill-set member and required skill added, no two skills with one name."""
+    skill-set member, skill of a selected feature, and required skill
+    added, no two skills with one name."""
     skills_value, sets_value = request.values(settings)
     selection = skills.resolve(
         skills.catalog(settings.config_dir),
@@ -257,8 +265,12 @@ def resolve_skills(settings: Settings, request: SkillRequest) -> skills.Selectio
         skills.local_skills(settings.local_skills_dir),
         skills_value,
         sets_value,
+        {entry.name: entry.skills for entry in selected or []},
     )
     skills.check_private(selection, settings.local_skills_dir)
+    if selection.by_feature:
+        shown = ", ".join(f"{reference} ({feature})" for reference, feature in selection.by_feature)
+        print(f"Skills the features select: {shown}", flush=True)
     if selection.added:
         print(f"Skills required by the selection: {', '.join(selection.added)}", flush=True)
     return selection
@@ -270,10 +282,12 @@ def require_session_ready(
     configuration: profiles.Configuration,
     profile: str,
     request: SkillRequest | None = None,
+    selected: list[features.Feature] | None = None,
 ) -> skills.Selection:
     """What every agent container needs before it starts: a profile the
-    running llama service knows, a skill selection that resolves, the llama
-    service itself, and internal networks that carry no host address."""
+    running llama service knows, a skill selection that resolves (with the
+    skills of the `selected` features), the llama service itself, and
+    internal networks that carry no host address."""
     configuration.require(profile)
     if profile not in profiles.rendered_model_ids(settings.build_dir):
         raise TokenCrateError(
@@ -281,7 +295,7 @@ def require_session_ready(
             f"(bash bin/tokencrate weights fetch {configuration.find(profile).weights}) "
             "and run: bash bin/tokencrate up"
         )
-    selection = resolve_skills(settings, request or SkillRequest())
+    selection = resolve_skills(settings, request or SkillRequest(), selected)
     container_id = engine.running_llama_id()
     digest = engine.command(
         "inspect", "--format", '{{index .Config.Labels "io.tokencrate.config-sha256"}}', container_id, capture=True
@@ -344,18 +358,73 @@ def memory_arguments(settings: Settings, home: Path, project: Path, scope: str, 
     return arguments
 
 
+def render_node(selected: list[features.Feature], drm: Path = DRM_CLASS, dri: Path = DRI_DIRECTORY) -> str:
+    """The GPU render node a selected entry asks for (`render_node`), else
+    empty: the one `renderD*` of `drm` whose PCI vendor is that vendor's,
+    whose node below `dri` is the character device sysfs names, which the
+    calling user can open, and which not only group root may open, so the
+    container gets no other GPU, no access the user lacks, and never
+    group root (engine.render_group)."""
+    asking = {entry.name: entry.render_node for entry in selected if entry.render_node}
+    if not asking:
+        return ""
+    # RENDER_NODE_VENDORS has one vendor; a second one needs a node per vendor here.
+    (brand,) = set(asking.values())
+    vendor = features.RENDER_NODE_VENDORS[brand]
+    who = ", ".join(sorted(asking))
+    seen, matching = [], []
+    for device in sorted(drm.glob("renderD*")):
+        vendor_file = device / "device" / "vendor"
+        found = vendor_file.read_text(encoding="utf-8").strip() if vendor_file.is_file() else "no PCI vendor"
+        seen.append(f"{device.name} {found}")
+        if found == vendor:
+            matching.append(device)
+    if not matching:
+        raise TokenCrateError(
+            f"{who} needs the render node of an {brand.upper()} GPU (PCI vendor {vendor}), and {drm} lists none "
+            f"({'; '.join(seen) or 'no render node'})"
+        )
+    if len(matching) > 1:
+        raise TokenCrateError(
+            f"{who} passes one render node, and {drm} lists several of PCI vendor {vendor} "
+            f"({', '.join(device.name for device in matching)})"
+        )
+    device = matching[0]
+    node = dri / device.name
+    numbers = device / "dev"
+    try:
+        major, minor = (int(number) for number in numbers.read_text(encoding="utf-8").strip().split(":"))
+    except (OSError, ValueError) as error:
+        raise TokenCrateError(f"{who}: {numbers} names no device number: {error}") from None
+    try:
+        info = os.stat(node)
+    except FileNotFoundError:
+        raise TokenCrateError(f"{who}: {node} does not exist, although {device} does") from None
+    if not stat.S_ISCHR(info.st_mode) or info.st_rdev != os.makedev(major, minor):
+        raise TokenCrateError(f"{who}: {node} is not the device {device} names ({major}:{minor})")
+    if info.st_mode & 0o006 != 0o006 and info.st_gid == 0:
+        raise TokenCrateError(f"{who}: {node} is open to group root only, which no agent container gets")
+    if not os.access(node, os.R_OK | os.W_OK):
+        raise TokenCrateError(
+            f"{who}: you cannot open {node} for reading and writing; the container gets no access you lack "
+            "(when the node is not open to everyone, membership in its group, usually render, grants it)"
+        )
+    return str(node)
+
+
 def selected_features(settings: Settings, feature_names: str | None) -> list[features.Feature]:
     return features.select(settings.root, settings.get("LLM_FEATURES") if feature_names is None else feature_names)
 
 
 def render_image(settings: Settings, selected: list[features.Feature]) -> dict[str, str]:
     """The pi image is rendered from the selected features; its tag names
-    the selection."""
+    the selection, and the container gets the process limit the selection
+    needs."""
     tag = features.render(settings.root, settings.build_dir, selected)
     names = ", ".join(entry.name for entry in selected if entry.kind == "feature") or "none"
     shown = "".join(f"; UI: {entry.name}" for entry in selected if entry.kind == "ui")
     print(f"Features: {names}{shown} (image tag suffix {tag}).", flush=True)
-    return {"TOKENCRATE_FEATURES_TAG": tag}
+    return {"TOKENCRATE_FEATURES_TAG": tag, "TOKENCRATE_AGENT_PIDS_LIMIT": str(features.pids_limit(selected))}
 
 
 def session_variables(project: Path, home: Path, profile: str) -> dict[str, str]:
@@ -386,7 +455,7 @@ def prepare(
     and the variables those add up to. `selected` is the pi selection (oh-my-pi has none); with `ui`, the
     start is that browser UI, whose state directory is mounted
     too."""
-    selection = require_session_ready(settings, engine, configuration, profile, request)
+    selection = require_session_ready(settings, engine, configuration, profile, request, selected)
     skills.ensure(skills.catalog(settings.config_dir), selection, settings.skills_dir)
     prepare_mountpoints(home, agent, ui.ui.state if ui is not None else None)
     settings.local_skills_dir.mkdir(parents=True, exist_ok=True)
@@ -432,6 +501,10 @@ class Launch:
     # With a route out and --memory, the memory server's address
     # (`memory_address`); it adds the memory overlay.
     memory_server: str = ""
+    # The GPU render node the selection asks for (`render_node`); it adds
+    # the render-node overlay, and the render-group one for a node not
+    # everyone may open.
+    render_node: str = ""
 
     def build(self, engine: Engine) -> None:
         """The image, from the rendered Dockerfile. The egress overlay only
@@ -478,6 +551,7 @@ class Launch:
                 compose_profiles=self.compose_profiles,
                 egress=self.egress,
                 memory_network=bool(self.memory_server),
+                render_node=self.render_node,
                 check=detach,
                 stdin=subprocess.DEVNULL if not tty and sys.stdin.isatty() else None,
                 **self.variables,
@@ -520,9 +594,10 @@ def plan(
     the model it extracts with. An offline session reaches it on the
     agents network; one with a route out gets its address on the memory
     network (`memory_address`). With a route out, a pi start with the
-    judge feature gets the judge's address (`judge_url`). The keys file is
+    judge feature gets the judge's address (`judge_url`). A selection that
+    asks for a GPU render node gets it (`render_node`). The keys file is
     checked first, before the profile and the pre-flight, which all cost
-    something."""
+    something, and the render node before the pre-flight."""
     keys = cloud_keys_file(settings, project) if cloud else None
     egress = egress or cloud
     profile = chosen_profile(settings, profile)
@@ -533,7 +608,8 @@ def plan(
             selected.append(added)
     names = {entry.name for entry in selected or []}
     if memory and not names & set(MEMORY_FEATURES):
-        raise TokenCrateError("--memory needs the memory or hindsight feature (--features or LLM_FEATURES)")
+        raise TokenCrateError("--memory needs the memory or hindsight feature (--features, --stack, or LLM_FEATURES)")
+    node = render_node(selected or [])
     hindsight = bool(memory) and "hindsight" in names
     server = hindsight and settings.memory_server
     if hindsight and not server:
@@ -554,8 +630,22 @@ def plan(
     arguments = memory_arguments(settings, home, project, memory, server) if memory else ()
     judge = judge_url(settings, engine) if egress and "judge" in names else ""
     warn_about(egress, keys, memory, address)
+    if node:
+        print(f"GPU render node: {node}, passed to the agent container.", flush=True)
     service = "agent-ui" if ui is not None else f"agent-{agent}"
     compose_profiles = ("ui",) if ui is not None else (service,)
     return Launch(
-        agent, service, compose_profiles, project, home, profile, egress, keys, variables, arguments, judge, address
+        agent,
+        service,
+        compose_profiles,
+        project,
+        home,
+        profile,
+        egress,
+        keys,
+        variables,
+        arguments,
+        judge,
+        address,
+        node,
     )

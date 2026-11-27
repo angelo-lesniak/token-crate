@@ -434,7 +434,7 @@
       "id": 8,
       "type": "state-timeline",
       "title": "Loaded profile",
-      "description": "1 while the named profile was loaded on two consecutive polls of the exporter, which scrapes only then; the router row is 1 while the router answered.",
+      "description": "1 while the exporter's last poll found the named profile loaded; the router row is 1 while the router answered.",
       "datasource": {
         "type": "prometheus",
         "uid": "tokencrate-victoriametrics"

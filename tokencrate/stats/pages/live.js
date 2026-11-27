@@ -220,7 +220,7 @@
     var kind = !last.up ? "down" : typeof last.model !== "string" ? "idle" : "up";
     setState(kind);
     var refreshed = " \u00b7 refreshed " + clockLabel(last.t, true);
-    if (kind === "down") { state.textContent = "model server not reachable at " + api + " (is the stack up?)" + refreshed; }
+    if (kind === "down") { state.textContent = "model server not reachable at " + api + " (run: bash bin/tokencrate up)" + refreshed; }
     else if (kind === "idle") { state.textContent = "no profile loaded" + refreshed; }
     else if (!last.scraped) { state.textContent = last.model + " loaded, first sample" + refreshed; }
     else { state.textContent = last.model + " loaded" + refreshed; }

@@ -28,8 +28,9 @@ from ..runtime import model_states
 LIVE_INTERVAL = 2.0
 LIVE_SAMPLES = 300
 LIVE_TIMEOUT = 2
-# What a scrape keeps of `GET /metrics?model=`: the two token counters the
-# rates come from and the two request gauges. Every other line is dropped.
+# What a scrape keeps of `GET /metrics?model=&autoload=false`: the two
+# token counters the rates come from and the two request gauges. Every
+# other line is dropped.
 LIVE_COUNTERS = ("llamacpp:prompt_tokens_total", "llamacpp:tokens_predicted_total")
 LIVE_GAUGES = ("llamacpp:requests_processing", "llamacpp:requests_deferred")
 # The speculative-decoding counters of an MTP profile, cumulative since its
@@ -129,10 +130,11 @@ class LiveSampler:
     """The ring of samples behind `/live`. A snapshot scrapes the model
     server first when the previous scrape is at least `interval` old, so
     however many pages poll, the API sees one request pair per interval
-    and none while no page is open. Only a profile that `GET /models`
-    reported loaded on this and the previous snapshot is asked for its
-    counters: a scrape routes to the profile, and asking for one that just
-    unloaded would load it again. The lock covers the ring and the timing
+    and none while no page is open. The profile that `GET /models`
+    reported loaded is asked for its counters with `autoload=false`: a
+    request that names a model loads it unless it says so, and with it the
+    router refuses a profile that unloaded in between instead of loading it
+    again. The lock covers the ring and the timing
     only, never a request, so a slow router or GPU query delays one poll,
     not every page; one scrape runs at a time, so samples stay in order
     and the previous counters belong to the scrape before."""
@@ -152,7 +154,6 @@ class LiveSampler:
         self.lock = threading.Lock()
         self.scraped_at: float | None = None
         self.scraping = False
-        self.loaded: str | None = None
         self.previous: tuple[str, dict[str, float], float] | None = None
 
     def snapshot(self) -> list[Sample]:
@@ -190,12 +191,10 @@ class LiveSampler:
     def scrape(self) -> Sample:
         up, model = self.loaded_profile()
         sample = Sample(time.time(), up, model, False, None, None, None, None)
-        settled = up and model is not None and model == self.loaded
-        self.loaded = model
-        if not settled:
+        if model is None:
             self.previous = None
             return sample
-        body = http_get(f"{self.settings.service_url}/metrics?model={model}", timeout=LIVE_TIMEOUT)
+        body = http_get(f"{self.settings.service_url}/metrics?model={model}&autoload=false", timeout=LIVE_TIMEOUT)
         if body is None:
             self.previous = None
             return sample

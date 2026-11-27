@@ -382,6 +382,7 @@ RESOLVERS: dict[str, Callable[[dict[str, str]], Resolution]] = {
     "LLAMA_CPP_TAG": resolve_llama_cpp,
     "PI_VERSION": resolve_pi,
     "OMP_VERSION": functools.partial(resolve_npm, "OMP_VERSION", "@oh-my-pi/pi-coding-agent"),
+    "PLAYWRIGHT_VERSION": functools.partial(resolve_npm, "PLAYWRIGHT_VERSION", "@playwright/test"),
     "NODE_TAG": functools.partial(
         resolve_tag,
         "NODE_TAG",

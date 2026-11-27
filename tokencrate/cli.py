@@ -36,13 +36,14 @@ from . import (
     runtime,
     session,
     skills,
+    stacks,
     stats,
     transcriptlog,
     uis,
     warn,
 )
 from . import engine as engines
-from .names import PROFILE_NAME_RE, parse_list, select_entries
+from .names import NAME_RE, PROFILE_NAME_RE, parse_list, select_entries
 from .stats import page as statspage
 from .stats import server as statsserver
 
@@ -119,6 +120,7 @@ FEATURES = Flag("a comma-separated list of features (or an empty string)")
 SKILLS = Flag("a comma-separated list of skills, each <skill> or <source>/<skill> (or an empty string)")
 UI = Flag("a UI name", bool)
 SKILL_SETS = Flag("a comma-separated list of skill sets (or an empty string)")
+STACK = Flag("a stack name", NAME_RE.fullmatch)
 DIRECTORY = Flag("a directory", bool)
 SINCE = Flag("a duration (30m, 12h, 7d, 2w) or an ISO date or date-time")
 MEMORY = Flag("project or global", ("project", "global").__contains__)
@@ -322,6 +324,23 @@ def run_doctor(context: Context, profile: str, facts: doctor.HostFacts | None = 
     )
 
 
+def apply_stack(context: Context, options: Options, agent: str) -> Options:
+    """The options with `--stack` expanded to the `--features`,
+    `--skill-sets`, and `--skills` it stands for. Combined with any of
+    them it is refused, so neither the stack nor a flag is dropped
+    silently."""
+    if "--stack" not in options:
+        return options
+    if agent != "pi":
+        raise TokenCrateError(session.STACK_IS_PI_ONLY)
+    given = [flag for flag in ("--features", "--skills", "--skill-sets") if flag in options]
+    if given:
+        raise TokenCrateError(
+            f"--stack cannot be combined with {', '.join(given)}: the stack names the features and skills"
+        )
+    return {**options, **stacks.expand(context.settings, options["--stack"])}
+
+
 def stats_filter(options: Options) -> stats.Filter:
     """The cutoff is resolved once, so a served page shows what it says."""
     since = stats.since_cutoff(options["--since"]) if "--since" in options else None
@@ -392,6 +411,7 @@ def cmd_smoke(context: Context, options: Options, _names: list[str]) -> int:
 
 def cmd_agent_check(context: Context, options: Options, _names: list[str]) -> int:
     agent = options["--agent"]
+    options = apply_stack(context, options, agent)
     if "--features" in options and agent != "pi":
         raise TokenCrateError(session.FEATURES_ARE_PI_ONLY)
     if "--ui" in options and agent != "pi":
@@ -452,6 +472,7 @@ def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
     [agent] = names
     if agent not in agenthome.AGENTS:
         raise TokenCrateError(f"unsupported agent: {agent} (choose pi or omp)")
+    options = apply_stack(context, options, agent)
     if "--features" in options and agent != "pi":
         raise TokenCrateError(session.FEATURES_ARE_PI_ONLY)
     if "--cloud" in options and agent != "pi":
@@ -478,9 +499,17 @@ def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
 def cmd_features_list(context: Context, _options: Options, _names: list[str]) -> None:
     settings = context.settings
     for name, entry in features.catalog(settings.root).items():
-        print(f"{name} - {entry.description}")
+        brings = "; ".join(
+            f"{key} {', '.join(values)}"
+            for key, values in (("requires", entry.requires), ("skills", entry.skills))
+            if values
+        )
+        print(f"{name} - {entry.description}" + (f" [{brings}]" if brings else ""))
     selected = settings.get("LLM_FEATURES") or "none"
-    print(f"Selected by LLM_FEATURES ({selected}) or --features; private features go below local/features.")
+    print(
+        f"Selected by LLM_FEATURES ({selected}), or --features or a stack for one start; "
+        "private features go below local/features."
+    )
 
 
 def cmd_ui_list(context: Context, _options: Options, _names: list[str]) -> None:
@@ -489,6 +518,7 @@ def cmd_ui_list(context: Context, _options: Options, _names: list[str]) -> None:
 
 def cmd_ui(context: Context, options: Options, names: list[str]) -> int:
     settings = context.settings
+    options = apply_stack(context, options, "pi")
     return uis.start(
         settings,
         engines.detect(settings),
@@ -544,7 +574,8 @@ def skill_request(options: Options) -> session.SkillRequest:
 def selected_skills_line(settings: env.Settings) -> str:
     return (
         f"Selected by LLM_SKILLS ({settings.get('LLM_SKILLS') or 'none'}) and LLM_SKILL_SETS "
-        f"({settings.get('LLM_SKILL_SETS') or 'none'}), or --skills and --skill-sets for one start."
+        f"({settings.get('LLM_SKILL_SETS') or 'none'}), or --skills and --skill-sets or a stack for one start, "
+        "plus the skills of the selected features."
     )
 
 
@@ -579,6 +610,18 @@ def cmd_skill_sets_list(context: Context, _options: Options, _names: list[str]) 
         private = " [local]" if entry.origin == "local" else ""
         print(f"{name}{private} - {entry.description}: {', '.join(entry.skills)}")
     print(f"{selected_skills_line(settings)} Private skill sets go below local/skill-sets.")
+
+
+def cmd_stacks_list(context: Context, _options: Options, _names: list[str]) -> None:
+    for name, entry in stacks.stacks(context.settings.root).items():
+        private = " [local]" if entry.origin == "local" else ""
+        parts = (("features", entry.features), ("skill sets", entry.skill_sets), ("skills", entry.skills))
+        members = "; ".join(f"{label} {', '.join(values)}" for label, values in parts if values)
+        print(f"{name}{private} - {entry.description}: {members}")
+    print(
+        "Selected by --stack for one pi start, in place of --features, --skill-sets, and --skills. "
+        "Private stacks go below local/stacks."
+    )
 
 
 def cmd_pins(context: Context, _options: Options, _names: list[str]) -> None:
@@ -632,19 +675,20 @@ COMMANDS = (
     Command(
         "smoke",
         "[--profile id] [--basic]",
-        "Run API probes against the running stack and save a report "
+        "Run API probes against the running model server and save a report "
         "(--basic skips the checks that need a capable model).",
         {"--profile": PROFILE, "--basic": SWITCH},
         cmd_smoke,
     ),
     Command(
         "smoke --agent",
-        "<pi|omp> [--profile id] [--features names (pi only)] [--ui name (pi only)] [--skills names] "
-        "[--skill-sets names] [--egress]",
+        "<pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] "
+        "[--skills names] [--skill-sets names] [--egress]",
         "Prove from inside an agent container what is reachable: only the model, or with --egress also the routes out.",
         {
             "--agent": AGENT,
             "--profile": PROFILE,
+            "--stack": STACK,
             "--features": FEATURES,
             "--ui": UI,
             "--skills": SKILLS,
@@ -684,13 +728,14 @@ COMMANDS = (
     ),
     Command(
         "agent",
-        "<pi|omp> [--profile id] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress] "
-        "[--cloud] [--memory project|global] [-- args]",
+        "<pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] "
+        "[--dir path] [--egress] [--cloud] [--memory project|global] [-- args]",
         "Open a coding agent in the current (or named) project directory; "
         "--cloud (pi only) mounts LLM_CLOUD_KEYS_FILE; --memory (pi only) keeps the memory features' store "
         "for the project or for all projects.",
         {
             "--profile": PROFILE,
+            "--stack": STACK,
             "--features": FEATURES,
             "--skills": SKILLS,
             "--skill-sets": SKILL_SETS,
@@ -706,11 +751,12 @@ COMMANDS = (
     Command("features list", "", "List the features that can be rendered into the pi image.", {}, cmd_features_list),
     Command(
         "ui",
-        "<name> [--profile id] [--features names] [--skills names] [--skill-sets names] [--dir path] [--port port] "
-        "[--egress] [--cloud]",
+        "<name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] "
+        "[--port port] [--egress] [--cloud]",
         "Start a browser UI for pi in the background; --cloud mounts LLM_CLOUD_KEYS_FILE into it.",
         {
             "--profile": PROFILE,
+            "--stack": STACK,
             "--features": FEATURES,
             "--skills": SKILLS,
             "--skill-sets": SKILL_SETS,
@@ -796,6 +842,7 @@ COMMANDS = (
         arguments=(1, None),
     ),
     Command("skill-sets list", "", "List the skill sets and their skills.", {}, cmd_skill_sets_list),
+    Command("stacks list", "", "List the stacks and the features and skills each one selects.", {}, cmd_stacks_list),
     Command("pins", "", "Show the pinned components (pins.env).", {}, cmd_pins),
     Command(
         "pins check",

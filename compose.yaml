@@ -6,8 +6,9 @@ name: "${COMPOSE_PROJECT_NAME:?exported by bin/tokencrate from .env}"
 # and tests/podman-compose.sh and tests/static.sh export the documented
 # defaults for a render. The variables one agent or UI start sets
 # (LLM_AGENT_PROJECT_DIR, TOKENCRATE_AGENT_HOME, TOKENCRATE_PROFILE,
-# TOKENCRATE_FEATURES_TAG, TOKENCRATE_UI_*) and the label `up` sets
-# (TOKENCRATE_CONFIG_SHA256) keep an inert fallback, because both parsers
+# TOKENCRATE_FEATURES_TAG, TOKENCRATE_AGENT_PIDS_LIMIT, TOKENCRATE_UI_*)
+# and the label `up` sets (TOKENCRATE_CONFIG_SHA256) keep an inert
+# fallback, because both parsers
 # interpolate every service on every call, selected Compose profile or not, so a
 # required session variable would fail `up`. GIT_AUTHOR_NAME and
 # GIT_AUTHOR_EMAIL are optional settings (commented out in .env.example).
@@ -31,7 +32,9 @@ x-hardened: &hardened
 # running UI unless the UI was started with a route out as well.
 x-agent-common: &agent-common
   <<: *hardened
-  pids_limit: 512
+  # Set per start: 512, or the highest `pids_limit` of the selected
+  # features (tokencrate/features.py, AGENT_PIDS_LIMIT).
+  pids_limit: "${TOKENCRATE_AGENT_PIDS_LIMIT:-512}"
   stdin_open: true
   tty: true
   networks: [agents]

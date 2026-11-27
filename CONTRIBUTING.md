@@ -54,7 +54,7 @@ Run the integration checks after changing the package, images, chat
 template, agents, or Compose files;
 [`tests/integration.py`](tests/integration.py) lists the checks and what
 they need. They take over this checkout's Compose project: `up` replaces
-a running stack and cleanup stops it with `down`. CI runs them weekly
+running containers and cleanup stops them with `down`. CI runs them weekly
 and for changes to the paths in `.github/workflows/integration.yml`.
 
 [Validation](docs/validation.md) holds the host acceptance procedures.
@@ -131,6 +131,8 @@ shipped feature also needs:
 
 A shipped UI needs its `THIRD_PARTY_NOTICES.md` row too, and its name in
 [UIs](docs/features.md#uis).
+A shipped stack needs a row in [Stacks](docs/features.md#stacks); a
+contract test checks it.
 
 ## Weights, profiles, and skills
 
@@ -149,8 +151,10 @@ the repository, the `sha256` tree digest of that directory, and in
 digest, pin 64 zeros as `sha256` and run `bash bin/tokencrate skills
 fetch <source>`: the refusal prints the tree digest to pin. Read each
 `SKILL.md` and every file under its `scripts/` directory before pinning
-it; commit pinning is not a code review. A skill set lists
-`<source>/<skill>` entries in `skills`.
+it; commit pinning is not a code review. Pin a skill only when its
+licence is open and no pinned skill does its job; the source file says
+why a candidate was left out. A skill set lists `<source>/<skill>`
+entries in `skills`.
 
 Do not commit models, tokens, `.env`, `build/`, `data/`, `local/`, or
 `reports/`.
@@ -178,8 +182,10 @@ gaps](docs/validation.md#known-gaps) names; repeat them after a
   request`; `GET /props` without `?model=` answers the router's own
   properties, and `POST /tokenize` and `GET /metrics` need `?model=` or
   a `model` field; the probe sends one to each. A `/metrics`
-  request for an unloaded profile loads it, so scrape only profiles
-  `GET /models` reports loaded.
+  request for an unloaded profile loads it unless it carries
+  `autoload=false`, which answers 400 `model is not loaded` instead
+  and proxies only to a running profile; the dashboard exporter and
+  the live panel send it.
 - Preset file (`models.ini`): keys are llama-server option names
   without dashes (`ui-config-file` becomes `--webui-config-file`,
   `gpu-layers` `--n-gpu-layers`); a key given twice keeps the last value
@@ -195,9 +201,9 @@ Each entry gives the decision, its reason, and when to reconsider it;
 the linked page holds the mechanism. Challenge one only with evidence
 against its reason.
 
-- **The nouns are profile, weights, feature, UI, skill source, and
-  skill set.** Their flags (`--profile`, `--weights`, `--features`,
-  `--skills`, `--skill-sets`) repeat no flag of pi, which owns
+- **The nouns are profile, weights, feature, UI, skill source, skill
+  set, and stack.** Their flags (`--profile`, `--weights`, `--features`,
+  `--skills`, `--skill-sets`, `--stack`) repeat no flag of pi, which owns
   `--model`, `--models`, and `--skill`; an agent's own flags follow `--`
   on the same command line. `--skills` also names an oh-my-pi flag,
   accepted because `--` separates the two. Reconsider if pi takes one of
@@ -212,6 +218,22 @@ against its reason.
   the tools note, pi-lens's configuration, and the package list; pi
   settings stay the same, so the model sees one tool vocabulary.
   Reconsider if a feature needs different pi settings.
+- **The `browser` feature is Playwright with its own three engines.**
+  One CLI drives Chromium, Firefox, and WebKit, and its skill is
+  versioned with it; Debian's Chromium with a DevTools extension covers
+  one engine. The CLI is `playwright cli` from the stable
+  `@playwright/test`, because every `@playwright/cli` release pins an
+  alpha playwright-core with other browser builds. Playwright checks no
+  hash of its downloads, so the builds are assets with a `sha256`.
+  Reconsider if `@playwright/cli` depends on a stable playwright-core, or
+  a project needs performance traces, Lighthouse, or heap snapshots.
+- **A device reaches an agent container only as a vendor-pinned render
+  node.** `render_node` names a vendor, and the wrapper passes the one
+  node with that PCI vendor in sysfs, so no manifest can pass the NVIDIA
+  card that serves the model or any other host device, which a `devices`
+  list would allow. Only AMD is offered, the GPU the host validation
+  used ([igpu](docs/features.md#igpu)). Reconsider if another vendor's
+  integrated GPU is needed or a feature needs a device that is not a GPU.
 - **A browser UI is built into the pi image like a feature.** It runs in
   a pi container with the selected features, and a separate forwarder
   publishes its port because Docker cannot publish a container attached
@@ -281,11 +303,19 @@ against its reason.
 - **Skills are selected per start, and a start fetches what it lacks.**
   Skill sets group skills for a use case and `LLM_SKILLS` adds single
   ones; `--skills` or `--skill-sets` replaces both settings, so a start
-  loads exactly what was typed. Only missing skills are fetched, so a
-  start with every skill present needs no network, and a copy off its
-  pin warns instead of blocking an offline start. Reconsider if adding
-  to the settings for one start is needed more often than replacing
-  them.
+  loads what was typed; a feature's `skills` load with the feature,
+  because they are the instructions for its tools. Only missing
+  skills are fetched, so a start with every skill present needs no
+  network, and a copy off its pin warns instead of blocking an offline
+  start. Reconsider if adding to the settings for one start is needed
+  more often than replacing them.
+- **A stack replaces the whole selection, for one start.** `--stack` is
+  refused with `--features`, `--skills`, or `--skill-sets`, so neither
+  the stack nor a flag is dropped silently. There is no `LLM_STACK`
+  setting, which would overlap `LLM_FEATURES` and the skill settings,
+  and a stack names no profile, which depends on the GPU, not the
+  project ([Stacks](docs/features.md#stacks)). Reconsider if starts
+  often need a stack plus one more feature or skill.
 - **Cloud sessions are egress sessions, not filtered ones.** A `--cloud`
   session has the full route out of `--egress`: Node clients honor proxy
   variables only by opt-in, so only a network-level filter would filter,
@@ -321,11 +351,10 @@ against its reason.
   can disagree with Compose about its default.
 - **The dashboard is an opt-in Compose profile, and two scrapers carry
   one rule.** The Compose profile is off by default because it adds three or four
-  containers; the exporter and the live panel share the two-poll rule
-  ([Dashboard](docs/configuration.md#dashboard)), which
-  `tests/test_statspage.py` pins in both copies. Reconsider the exporter
-  when the router serves counters without loading a model, and the second
-  copy when the page can read the exporter instead.
+  containers; the exporter and the live panel both scrape with
+  `autoload=false` ([Router behavior](#router-behavior-the-wrapper-relies-on)),
+  which `tests/test_statspage.py` pins in both copies. Reconsider the
+  second copy when the page can read the exporter instead.
 - **The memory server is an opt-in Compose profile, as the dashboard
   is.** It
   adds a container and extraction requests on the default profile.
@@ -350,6 +379,13 @@ against its reason.
   library, which only the host writes; they cost code size, not
   behavior. Reconsider when the threat model in `SECURITY.md` changes or
   a check refuses a layout a user needs.
+- **Vision is a profile's default, not a setting.** A profile on weights
+  with a projector loads it unless it sets `mmproj = false`, so a profile
+  id has one GPU footprint, the one its `[requires]` and comments state;
+  an `LLM_VISION` setting or a `--no-vision` flag would give each id two,
+  and a text-only variant is a profile of its own
+  ([Vision](docs/models.md#vision)). Reconsider if users often need the
+  same profile with and without the projector.
 - **The 96 GB RAM tier is Flash-Next and GLM-5.3-Flash.** Both fit one
   32 GB card with 96 GB of system memory ([The 96 GB RAM
   tier](docs/models.md#the-96-gb-ram-tier)). GLM ships because

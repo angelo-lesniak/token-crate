@@ -1,6 +1,7 @@
 schema = 1
 description = "TypeScript 6.0.3, typescript-language-server 6.0.3, and the Vue 3.3.14 language tools and vue-tsc"
-note = "node with typescript, typescript-language-server, and vue-tsc. npm install needs --egress. For .vue files run `vue-tsc --noEmit`."
+brings = "TypeScript 6 and vue-tsc"
+note = "After editing .vue files, run `vue-tsc --noEmit`."
 # TypeScript stays on 6 until a stable vue-tsc supports 7 (Vue's language
 # tools 4, which need TypeScript 7.1): 7 ships no lib/tsc, on which vue-tsc
 # crashes, and no tsserver, so the move also replaces

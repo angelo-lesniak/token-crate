@@ -1,16 +1,17 @@
 // The model server's counters for the dashboard services, on the pinned Node
 // image without a build. VictoriaMetrics scrapes this process; this process
 // asks the router which profile is loaded (GET /models) every POLL_MS and
-// reads the counters of a profile only when two consecutive polls reported
-// it loaded: a request for `/metrics?model=` routes to the profile and would
-// load one that just unloaded, so a scraper that names profiles blindly
-// would swap models. What it serves is the last scraped `llamacpp:` lines
-// whose value is a finite number, labelled with the profile, plus three
-// lines of its own; a line with another name, a text value, or a label
-// other than `position` is dropped, so nothing but numbers and the
-// profile's name leaves the router. A read of the counters that fails or
-// runs long keeps the last good lines, and `tokencrate_scrape_age_seconds`
-// says how old they are.
+// reads that profile's counters with `/metrics?model=<profile>&autoload=false`.
+// In router mode a request that names a model loads it unless it says
+// `autoload=false`; with it the router answers 400 for a profile that is
+// not running and never starts one, so a profile that unloads between the
+// two requests stays unloaded and only that read fails. What it serves is
+// the last scraped `llamacpp:` lines whose value is a finite number,
+// labelled with the profile, plus three lines of its own; a line with
+// another name, a text value, or a label other than `position` is dropped,
+// so nothing but numbers and the profile's name leaves the router. A read
+// of the counters that fails or runs long keeps the last good lines, and
+// `tokencrate_scrape_age_seconds` says how old they are.
 //
 // The same process is Grafana's way to the store: the query gate on
 // QUERY_PORT forwards only the Prometheus read paths to VictoriaMetrics,
@@ -48,7 +49,6 @@ const READ_PATHS = new Set([
 ]);
 const LABEL_VALUES_RE = /^\/api\/v1\/label\/[A-Za-z_][A-Za-z0-9_]*\/values$/;
 
-let loaded = null; // the profile the last poll reported loaded
 let polling = false;
 let served = { up: 0, profile: null, lines: [], at: 0 };
 
@@ -99,19 +99,18 @@ async function poll() {
   polling = true;
   try {
     const models = await get("/models", MODELS_TIMEOUT_MS);
-    const profile = models === null ? null : loadedProfile(models);
-    const settled = profile !== null && profile === loaded;
-    loaded = profile;
     const up = models === null ? 0 : 1;
-    if (!settled) {
+    const profile = models === null ? null : loadedProfile(models);
+    if (profile === null) {
       // Nothing read: no lines, and no age for them.
       served = { up, profile: null, lines: [], at: 0 };
       return;
     }
-    const metrics = await get(`/metrics?model=${encodeURIComponent(profile)}`, METRICS_TIMEOUT_MS);
+    const metrics = await get(`/metrics?model=${encodeURIComponent(profile)}&autoload=false`, METRICS_TIMEOUT_MS);
     if (metrics === null) {
-      // The profile is loaded either way; keep the lines read last for the
-      // same profile, whose age then grows.
+      // A busy profile, or one that unloaded since /models answered, which
+      // the next poll then reports; keep the lines read last for the same
+      // profile, whose age grows.
       const same = served.profile === profile;
       served = { up, profile, lines: same ? served.lines : [], at: same ? served.at : 0 };
       return;

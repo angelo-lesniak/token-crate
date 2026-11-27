@@ -1,0 +1,527 @@
+#!/usr/bin/env bash
+# Runs windowed programs on private Xvfb displays and captures, drives, and
+# compares their windows. Each run is a supervisor in a session of its own,
+# with the program's output in a capped log: pi closes a bash call's output
+# pipes and may kill its process group, and neither reaches the program. The
+# supervisor records its display under STATE_DIR, so later shells (each pi
+# bash call is one) find it without DISPLAY.
+set -Eeuo pipefail
+
+readonly STATE_DIR=/tmp/tokencrate-display
+# capture and key wait this long for a window to appear.
+readonly WINDOW_WAIT=10
+# A process that ignores TERM gets KILL after this many seconds.
+readonly STOP_WAIT=5
+# /tmp is a small tmpfs; a chatty program must not fill it.
+readonly LOG_LIMIT=16M
+
+usage() {
+  cat <<'EOF'
+usage: tokencrate-display run [--size WxH] [--wait] [--timeout seconds] -- <command> [args...]
+       tokencrate-display capture [--window id | --name pattern] <file.png>
+       tokencrate-display key [--window id | --name pattern] [--hold ms] <key>...
+       tokencrate-display compare [--max-percent p] <approved.png> <new.png>
+       tokencrate-display stop
+
+run starts a display (default 1920x1080) and the command on it in the
+background, with the command's output in a log (the first 16 MB), and
+returns once the command shows a window, waiting up to --timeout seconds
+(default 30). It prints the display, the window, and the log. If the
+command exits first, run prints the end of the log. With --wait, run
+returns when the command exits, for a program that ends by itself;
+--timeout then stops the command after that many seconds (default: no
+limit). The display stops when its command exits.
+
+capture and key act on $DISPLAY when it is set (inside a run, or under
+xvfb-run), else on the newest run. They pick the topmost window unless
+--window (an id) or --name (a pattern xdotool matches against window names)
+picks one, and wait up to 10 seconds for it. capture prints the number of
+colours, and retries a one-colour frame, which a window shows until it
+draws, for 2 seconds. key holds each key for --hold milliseconds (default
+50, so a program that reads keys once per frame at 60 frames a second sees
+it); keys are X key names, such as space, Return, Escape, Left, a, or
+ctrl+s.
+
+compare passes when at most --max-percent (default 0.1) of the pixels
+differ by more than 2 % in colour; images of different sizes differ.
+
+stop ends every run, whatever $DISPLAY is.
+
+Exit status: run exits 0 once a window shows, with the command's status
+when the command ends first, and 1 when that status is 0 but no window
+showed; run --wait exits with the command's status. A wait that runs out
+(--timeout, or the window wait of capture and key) exits 124. compare
+exits 0 on a match and 1 on a difference. Every command exits 2 on an
+error.
+EOF
+}
+
+die() {
+  printf 'tokencrate-display: %s\n' "$*" >&2
+  exit 2
+}
+
+# Dies with timeout(1)'s status, for a wait that ran out.
+timed_out() {
+  printf 'tokencrate-display: %s\n' "$*" >&2
+  exit 124
+}
+
+# Writes a line to a file through a rename, so a reader never sees it half
+# written.
+write_file() {
+  printf '%s\n' "$2" >"$1.new.$$"
+  mv -f -- "$1.new.$$" "$1"
+}
+
+# Copies the first LOG_LIMIT bytes of the input and drains the rest, so the
+# writer never gets SIGPIPE. GNU head reads no byte past its limit, so one
+# more byte means the output was cut; stdbuf makes head write each read at
+# once instead of buffering it until it exits.
+cap_log() {
+  stdbuf -o0 head -c "$LOG_LIMIT"
+  if [[ "$(dd bs=1 count=1 status=none | wc -c)" == 1 ]]; then
+    printf '\n[tokencrate-display: the log stops at %s MB; the rest of the output was dropped]\n' "${LOG_LIMIT%M}"
+    cat >/dev/null
+  fi
+}
+
+# Sends TERM to a process, or with a leading - to a process group, and KILL
+# when it is still there after STOP_WAIT seconds.
+terminate() {
+  local target=$1 i
+  kill -TERM -- "$target" 2>/dev/null || return 0
+  for ((i = 0; i < STOP_WAIT * 10; i++)); do
+    kill -0 -- "$target" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  kill -KILL -- "$target" 2>/dev/null || true
+}
+
+# Prints the state files of the runs whose Xvfb still runs, oldest first,
+# and removes the others. A state file holds the supervisor's PID, Xvfb's
+# PID, the program's process group, and the log.
+live_states() {
+  local file xvfb
+  { find "$STATE_DIR" -maxdepth 1 -type f -name '[0-9]*' ! -name '*.*' -printf '%T@ %p\n' 2>/dev/null || true; } | sort -n |
+    while read -r _ file; do
+      if read -r _ xvfb _ <"$file" 2>/dev/null && kill -0 "$xvfb" 2>/dev/null; then
+        printf '%s\n' "$file"
+      else
+        rm -f -- "$file"
+      fi
+    done
+}
+
+# Dies saying that no run is live, and how the last one ended.
+no_display() {
+  local display status ended log
+  if read -r display status ended log <"$STATE_DIR/last" 2>/dev/null; then
+    die "no running display; the last run (display :$display) ended with status $status at $(date -d "@$ended" +%T); its log: $log"
+  fi
+  die 'no running display; start one with: tokencrate-display run -- <command>'
+}
+
+# Prints the topmost viewable child of the root window. xwininfo lists the
+# children bottom to top and includes unmapped ones; it also finds windows
+# without a name, which `xdotool search --name` does not. grep without -q
+# reads to the end, so pipefail never sees xwininfo die of SIGPIPE.
+topmost_window() {
+  local -a ids
+  local i
+  mapfile -t ids < <(xwininfo -root -children 2>/dev/null | awk '$1 ~ /^0x[0-9a-f]+$/ { print $1 }')
+  for ((i = ${#ids[@]} - 1; i >= 0; i--)); do
+    if xwininfo -id "${ids[i]}" 2>/dev/null | grep 'Map State: IsViewable' >/dev/null; then
+      printf '%s\n' "${ids[i]}"
+      return 0
+    fi
+  done
+}
+
+# Sets DISPLAY and WINDOW for capture and key, waiting WINDOW_WAIT seconds
+# for the window. An empty window id must never reach `import`, which then
+# waits for a mouse click.
+find_window() {
+  local window=$1 name=$2 file log='' deadline=$((SECONDS + WINDOW_WAIT))
+  if [[ -z "${DISPLAY:-}" ]]; then
+    file=$(live_states | tail -n 1)
+    [[ -n "$file" ]] || no_display
+    read -r _ _ _ log <"$file"
+    export DISPLAY=":${file##*/}"
+  fi
+  WINDOW=''
+  while :; do
+    if [[ -n "$window" ]]; then
+      xwininfo -id "$window" >/dev/null 2>&1 && WINDOW=$window
+    elif [[ -n "$name" ]]; then
+      WINDOW=$(xdotool search --onlyvisible --name "$name" 2>/dev/null | tail -n 1) || WINDOW=''
+      [[ -z "$WINDOW" ]] || WINDOW=$(printf '0x%x' "$WINDOW")
+    else
+      WINDOW=$(topmost_window)
+    fi
+    [[ -z "$WINDOW" ]] || return 0
+    if ((SECONDS >= deadline)); then
+      timed_out "no matching window on display $DISPLAY after $WINDOW_WAIT seconds; the program may still be starting${log:+; check its log: $log}"
+    fi
+    sleep 0.2
+  done
+}
+
+# Parses --window, --name, and --hold into WINDOW_ARG, NAME_ARG, and
+# HOLD_ARG; REST holds the remaining arguments.
+window_options() {
+  WINDOW_ARG='' NAME_ARG='' HOLD_ARG=''
+  while (($#)); do
+    case $1 in
+      --window)
+        [[ "${2:-}" =~ ^(0x[0-9a-fA-F]+|[0-9]+)$ ]] || die '--window takes a window id, such as 0x200001'
+        WINDOW_ARG=$2
+        shift 2
+        ;;
+      --name)
+        [[ -n "${2:-}" ]] || die '--name takes a pattern'
+        NAME_ARG=$2
+        shift 2
+        ;;
+      --hold)
+        [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die '--hold takes milliseconds, such as 500'
+        HOLD_ARG=$2
+        shift 2
+        ;;
+      *) break ;;
+    esac
+  done
+  REST=("$@")
+}
+
+cmd_run() {
+  local size=1920x1080 timeout='' wait=false caller=0 token file display window started
+  while (($#)); do
+    case $1 in
+      --size)
+        [[ "${2:-}" =~ ^[1-9][0-9]*x[1-9][0-9]*$ ]] || die '--size takes WxH, such as 1920x1080'
+        size=$2
+        shift 2
+        ;;
+      --timeout)
+        [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || die '--timeout takes seconds, such as 120'
+        timeout=$2
+        shift 2
+        ;;
+      --wait)
+        wait=true
+        shift
+        ;;
+      --)
+        shift
+        break
+        ;;
+      *) die 'run: put -- before the command' ;;
+    esac
+  done
+  (($#)) || die 'run: no command after --'
+  [[ "$wait" == true || -n "$timeout" ]] || timeout=30
+  mkdir -m 0700 "$STATE_DIR" 2>/dev/null || [[ -d "$STATE_DIR" ]] || die "cannot create $STATE_DIR"
+  sweep
+  for file in $(live_states); do
+    printf 'tokencrate-display: display :%s still runs; capture and key act on the newest run, and stop ends every run\n' "${file##*/}" >&2
+  done
+  # The supervisor renames the log to <display>.log, writes <token>.display
+  # once the command runs, and writes <token>.status when it ends while
+  # <token>.waiting exists, which this loop keeps fresh for `sweep`.
+  token=$(mktemp -u "$STATE_DIR/.run.XXXXXX")
+  : >"$token.waiting"
+  # A --wait run ends with its caller, also when pi kills the caller's
+  # process group, which the supervisor's session is outside of.
+  [[ "$wait" == false ]] || caller=$$
+  setsid "$0" _supervise "$size" "$caller" "$token" -- "$@" </dev/null >"$token.log" 2>&1 &
+  SUPERVISOR=$!
+  if [[ "$wait" == true ]]; then
+    trap 'kill -TERM "$SUPERVISOR" 2>/dev/null; exit 143' TERM
+    trap 'kill -TERM "$SUPERVISOR" 2>/dev/null; exit 130' INT
+  fi
+  started=$SECONDS
+  display=''
+  while :; do
+    : >"$token.waiting"
+    [[ ! -f "$token.status" ]] || end_of_run "$token" "$wait"
+    if ! kill -0 "$SUPERVISOR" 2>/dev/null; then
+      [[ ! -f "$token.status" ]] || end_of_run "$token" "$wait"
+      die "the run ended without a status; log: $token.log"
+    fi
+    if [[ -n "$timeout" ]] && ((SECONDS - started >= timeout)); then
+      run_timed_out "$token" "$wait" "$timeout" "$display"
+    fi
+    if [[ "$wait" == false ]]; then
+      [[ -n "$display" || ! -f "$token.display" ]] || display=$(<"$token.display")
+      if [[ -n "$display" ]]; then
+        window=$(DISPLAY=":$display" topmost_window)
+        if [[ -n "$window" ]]; then
+          rm -f -- "$token.waiting" "$token.display"
+          printf 'display :%s, window %s (%s), log %s\n' "$display" "$window" \
+            "$(DISPLAY=":$display" xwininfo -id "$window" | awk '/Width:/ { w = $2 } /Height:/ { h = $2 } END { print w "x" h }')" \
+            "$STATE_DIR/$display.log"
+          return 0
+        fi
+      fi
+    fi
+    sleep 0.1
+  done
+}
+
+# Removes the files of runs whose caller left more than a minute ago.
+sweep() {
+  find "$STATE_DIR" -maxdepth 1 -name '.run.*' -mmin +1 -delete 2>/dev/null || true
+}
+
+# Ends a run whose --timeout ran out: a --wait run, or a run that is still
+# starting, is stopped; a run that shows no window keeps running.
+run_timed_out() {
+  local token=$1 wait=$2 timeout=$3 display=$4 i log
+  if [[ "$wait" == true || -z "$display" ]]; then
+    kill -TERM "$SUPERVISOR" 2>/dev/null || true
+    for ((i = 0; i < (2 * STOP_WAIT + 1) * 10; i++)); do
+      [[ ! -f "$token.status" ]] || break
+      sleep 0.1
+    done
+    log="$token.log"
+    [[ ! -f "$token.status" ]] || read -r _ log _ <"$token.status"
+    rm -f -- "$token.waiting" "$token.display" "$token.status"
+    if [[ -z "$display" && "$wait" == false ]]; then
+      timed_out "the display did not start within $timeout seconds and was stopped; log: $log"
+    fi
+    printf 'the command did not end within %s seconds and was stopped; the end of its log (%s):\n' "$timeout" "$log"
+    tail -n 20 -- "$log"
+    exit 124
+  fi
+  rm -f -- "$token.waiting" "$token.display"
+  timed_out "no window after $timeout seconds; the command still runs on display :$display (log $STATE_DIR/$display.log); capture waits for a window, and stop ends the run"
+}
+
+# Prints how a run ended and the end of its log, removes its token files,
+# and exits: with 2 when the display did not start, else with the
+# command's status, or 1 for a status of 0 before a window showed.
+end_of_run() {
+  local token=$1 wait=$2 status log started
+  read -r status log started <"$token.status" || die "the run ended without a status; log: $token.log"
+  rm -f -- "$token.waiting" "$token.display" "$token.status"
+  if [[ "$started" == 0 ]]; then
+    printf 'the display did not start; the end of its log (%s):\n' "$log"
+    tail -n 20 -- "$log"
+    exit 2
+  fi
+  if [[ "$wait" == true ]]; then
+    printf 'the command exited with status %s; the end of its log (%s):\n' "$status" "$log"
+  else
+    printf 'the command exited with status %s before a window showed; the end of its log (%s):\n' "$status" "$log"
+    ((status != 0)) || status=1
+  fi
+  tail -n 20 -- "$log"
+  exit "$status"
+}
+
+# Globals, because the EXIT trap reads them: TOKEN, LOG, CAP_PID,
+# WATCHER_PID, FIFO, XVFB_PID, DISPLAY_NUMBER, STATE, CHILD_PGID.
+cmd_supervise() {
+  local size=$1 caller=$2 status=0 ready=0
+  TOKEN=$3
+  shift 4
+  LOG="$TOKEN.log"
+  # Everything, Xvfb included, reaches the log through one cap.
+  exec > >(cap_log) 2>&1
+  CAP_PID=$!
+  trap 'cleanup "$?"' EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  trap 'exit 129' HUP
+  if [[ "$caller" != 0 ]]; then
+    { while kill -0 "$caller" 2>/dev/null; do sleep 1; done; kill -TERM "$$"; } >/dev/null 2>&1 &
+    WATCHER_PID=$!
+  fi
+  FIFO="$TOKEN.fd"
+  mkfifo -m 0600 "$FIFO"
+  # -displayfd writes the display number once the server accepts clients.
+  # Without TCP and Unix listeners clients reach it through the abstract
+  # socket, which is private to the container's network namespace.
+  Xvfb -displayfd 3 -screen 0 "${size}x24" -nolisten tcp -nolisten unix 3>"$FIFO" &
+  XVFB_PID=$!
+  # A server that exits before it is ready closes the FIFO, ending the read.
+  read -r -t 10 DISPLAY_NUMBER <"$FIFO" || ready=$?
+  if ((ready > 128)); then
+    DISPLAY_NUMBER=''
+    printf 'tokencrate-display: Xvfb did not start within 10 seconds\n'
+    exit 2
+  fi
+  if ((ready != 0)) || [[ ! "$DISPLAY_NUMBER" =~ ^[0-9]+$ ]]; then
+    DISPLAY_NUMBER=''
+    printf 'tokencrate-display: Xvfb failed; see the log above\n'
+    exit 2
+  fi
+  rm -f -- "$FIFO"
+  mv -f -- "$LOG" "$STATE_DIR/$DISPLAY_NUMBER.log"
+  LOG="$STATE_DIR/$DISPLAY_NUMBER.log"
+  # setsid gives the command a process group of its own, which cleanup
+  # ends with everything the command started (`odin run` runs the built
+  # program as its child). SDL_VIDEODRIVER overrides the odin feature's
+  # dummy driver; Mesa's shader cache needs a writable cache directory.
+  DISPLAY=":$DISPLAY_NUMBER" SDL_VIDEODRIVER=x11 XDG_CACHE_HOME="${XDG_CACHE_HOME:-/tmp/cache}" setsid "$@" &
+  CHILD_PGID=$!
+  STATE="$STATE_DIR/$DISPLAY_NUMBER"
+  write_file "$STATE" "$$ $XVFB_PID $CHILD_PGID $LOG"
+  write_file "$TOKEN.display" "$DISPLAY_NUMBER"
+  wait "$CHILD_PGID" || status=$?
+  exit "$status"
+}
+
+cleanup() {
+  local status=$1 started=0 i
+  [[ -z "${WATCHER_PID:-}" ]] || kill "$WATCHER_PID" 2>/dev/null || true
+  if [[ -n "${CHILD_PGID:-}" ]]; then
+    started=1
+    terminate "-$CHILD_PGID"
+  fi
+  [[ -z "${XVFB_PID:-}" ]] || terminate "$XVFB_PID"
+  rm -f -- "${STATE:-}" "${FIFO:-}"
+  # Closing the log pipe lets cap_log finish writing, so the caller's tail
+  # of the log is complete.
+  exec >/dev/null 2>&1
+  for ((i = 0; i < 20; i++)); do
+    kill -0 "$CAP_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+  write_file "$STATE_DIR/last" "${DISPLAY_NUMBER:-none} $status $(date +%s) $LOG"
+  if [[ -f "$TOKEN.waiting" ]]; then
+    write_file "$TOKEN.status" "$status $LOG $started"
+    # The caller may have left between the two looks.
+    [[ -f "$TOKEN.waiting" ]] || rm -f -- "$TOKEN.status"
+  fi
+}
+
+cmd_capture() {
+  local file attempt colours x y w h screen_w screen_h
+  window_options "$@"
+  [[ -z "$HOLD_ARG" ]] || die '--hold is an option of key'
+  ((${#REST[@]} == 1)) || die 'capture takes one output file'
+  file=${REST[0]}
+  # Lossy formats add noise that `compare` counts as differing pixels.
+  [[ "$file" == *.png ]] || die 'capture writes PNG; name the file *.png'
+  find_window "$WINDOW_ARG" "$NAME_ARG"
+  # import copies only what lies on the screen.
+  read -r x y w h < <(xwininfo -id "$WINDOW" | awk '/Absolute upper-left X:/ { x = $4 } /Absolute upper-left Y:/ { y = $4 }
+    /Width:/ { w = $2 } /Height:/ { h = $2 } END { print x, y, w, h }')
+  read -r screen_w screen_h < <(xwininfo -root | awk '/Width:/ { w = $2 } /Height:/ { h = $2 } END { print w, h }')
+  if ((x < 0 || y < 0 || x + w > screen_w || y + h > screen_h)); then
+    printf 'tokencrate-display: window %sx%s at %s,%s extends past the %sx%s screen, so the capture is cropped; start the run with a larger --size\n' \
+      "$w" "$h" "$x" "$y" "$screen_w" "$screen_h" >&2
+  fi
+  # A window that was just mapped shows one colour until its first frame is
+  # presented (seen with SDL2), so a one-colour capture is retried for 2 s.
+  for attempt in {1..10}; do
+    timeout "$WINDOW_WAIT" import -window "$WINDOW" "$file" || die "capturing window $WINDOW failed"
+    colours=$(identify -format '%k' "$file") || die "cannot read $file"
+    ((colours == 1 && attempt < 10)) || break
+    sleep 0.2
+  done
+  printf 'captured window %s on %s to %s (%s, colours: %s)\n' "$WINDOW" "$DISPLAY" "$file" "$(identify -format '%wx%h' "$file")" "$colours"
+}
+
+cmd_key() {
+  local hold seconds key output
+  local -a actions=()
+  window_options "$@"
+  ((${#REST[@]})) || die 'key takes one or more key names, such as space or Left'
+  # xdotool's own key command holds a key for about 6 ms, and a program
+  # that reads keys once per frame misses most such presses at 60 frames
+  # a second.
+  hold=${HOLD_ARG:-50}
+  seconds=$(awk -v ms="$hold" 'BEGIN { printf "%.3f", ms / 1000 }')
+  for key in "${REST[@]}"; do
+    actions+=(keydown "$key" sleep "$seconds" keyup "$key" sleep "$seconds")
+  done
+  find_window "$WINDOW_ARG" "$NAME_ARG"
+  # xdotool skips an unknown key name with a warning and exits 0.
+  output=$(timeout "$((WINDOW_WAIT + (${#REST[@]} * 2 * hold + 999) / 1000))" \
+    xdotool windowfocus --sync "$WINDOW" "${actions[@]}" 2>&1) || die "sending keys to window $WINDOW failed: $output"
+  if [[ "$output" == *"No such key name"* ]]; then
+    die "unknown key name $(grep -m 1 -o "'[^']*'" <<<"$output"), skipped; key names are X key names, such as space, Return, Escape, Left, a, or ctrl+s"
+  fi
+}
+
+cmd_compare() {
+  local max=0.1 output status=0 differing size_a size_b
+  if [[ "${1:-}" == --max-percent ]]; then
+    [[ "${2:-}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || die '--max-percent takes a number, such as 0.1'
+    max=$2
+    shift 2
+  fi
+  (($# == 2)) || die 'compare takes two PNG files'
+  [[ "$1" == *.png && "$2" == *.png ]] || die 'compare takes PNG files; lossy formats differ in most pixels'
+  [[ -r "$1" && -r "$2" ]] || die "cannot read $1 or $2"
+  size_a=$(identify -format '%wx%h' "$1") || die "cannot read $1 as an image"
+  size_b=$(identify -format '%wx%h' "$2") || die "cannot read $2 as an image"
+  if [[ "$size_a" != "$size_b" ]]; then
+    printf 'differ: sizes %s and %s\n' "$size_a" "$size_b"
+    return 1
+  fi
+  # -alpha off: an opaque alpha channel in one file only (raylib's
+  # TakeScreenshot writes one) is no difference.
+  output=$(compare -alpha off -metric AE -fuzz 2% "$1" "$2" null: 2>&1) || status=$?
+  ((status <= 1)) || die "compare failed: $output"
+  differing=${output%% *}
+  awk -v d="$differing" -v size="$size_a" -v max="$max" 'BEGIN {
+    split(size, s, "x")
+    p = 100 * d / (s[1] * s[2])
+    printf "%s: %d of %d pixels differ (%.3f %%, limit %s %%)\n", (p <= max ? "match" : "differ"), d, s[1] * s[2], p, max
+    exit !(p <= max)
+  }'
+}
+
+cmd_stop() {
+  local file supervisor xvfb pgid i n
+  local -a files states
+  (($# == 0)) || die 'stop takes no arguments'
+  sweep
+  mapfile -t files < <(live_states)
+  if ((${#files[@]} == 0)); then
+    printf 'no running display\n'
+    return 0
+  fi
+  # Read first: a supervisor removes its state file as it ends.
+  for file in "${files[@]}"; do
+    states+=("$(<"$file")")
+  done
+  for i in "${!files[@]}"; do
+    read -r supervisor _ <<<"${states[i]}"
+    kill -TERM "$supervisor" 2>/dev/null || true
+  done
+  # The supervisor gives its program and Xvfb STOP_WAIT seconds each; what
+  # outlives it, or a supervisor that was killed alone, gets KILL.
+  for i in "${!files[@]}"; do
+    read -r supervisor xvfb pgid _ <<<"${states[i]}"
+    for ((n = 0; n < (2 * STOP_WAIT + 1) * 10; n++)); do
+      kill -0 "$supervisor" 2>/dev/null || break
+      sleep 0.1
+    done
+    if kill -0 "$xvfb" 2>/dev/null || kill -0 -- "-$pgid" 2>/dev/null; then
+      kill -KILL -- "-$pgid" "$supervisor" "$xvfb" 2>/dev/null || true
+      rm -f -- "${files[i]}"
+    fi
+    printf 'stopped display :%s\n' "${files[i]##*/}"
+  done
+}
+
+command=${1:-}
+(($# == 0)) || shift
+case $command in
+  run) cmd_run "$@" ;;
+  _supervise) cmd_supervise "$@" ;;
+  capture) cmd_capture "$@" ;;
+  key) cmd_key "$@" ;;
+  compare) cmd_compare "$@" ;;
+  stop) cmd_stop "$@" ;;
+  -h | --help | help) usage ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

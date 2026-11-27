@@ -138,10 +138,10 @@ class EvaluateTests(unittest.TestCase):
             self.assertIn(expected, lines)
 
     def test_findings_follow_the_report_order(self) -> None:
-        lines = evaluate(healthy_facts(), profile="qwen3.8-27b-q4-mtp-2x128k", required_vram_gib=24, required_ram_gib=1)
+        lines = evaluate(healthy_facts(), profile="qwen3.8-27b-q4-mtp-2x112k", required_vram_gib=24, required_ram_gib=1)
         order = [
             "[ok] checking the GPU path (LLM_GPU=true)",
-            "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k",
+            "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x112k",
             "[ok] git is available",
             "[ok] podman version 6.1.0-fake",
             "[ok] NVIDIA GPU: Fake RTX 5090, driver 610.57.04, 32607 MiB",
@@ -565,7 +565,7 @@ class RunTests(unittest.TestCase):
             status = doctor.run(
                 settings,
                 min_driver_major=MIN_DRIVER_MAJOR,
-                profile="qwen3.8-27b-q4-mtp-2x128k",
+                profile="qwen3.8-27b-q4-mtp-2x112k",
                 required_vram_gib=24,
                 required_ram_gib=1,
             )
@@ -591,13 +591,46 @@ class RunTests(unittest.TestCase):
         gather.assert_not_called()
         self.assertEqual(status, 0)
 
+    def test_a_feature_skill_that_names_no_skill_is_a_feature_problem(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copy(SOURCE_ROOT / ".env.example", root)
+            shutil.copytree(SOURCE_ROOT / "config" / "skill-sources", root / "config" / "skill-sources")
+            fixture = root / "local" / "features" / "fixture"
+            fixture.mkdir(parents=True)
+            (fixture / "feature.toml").write_text('schema = 1\ndescription = "x"\nskills = ["pocock/nothing"]\n')
+
+            def problems(skills_value: str) -> list[SetProblem]:
+                environ = {"LLM_FEATURES": "fixture", "LLM_SKILLS": skills_value, "LLM_SKILL_SETS": ""}
+                return doctor._set_problems(env.load(root, environ=environ))
+
+            self.assertEqual(
+                problems(""),
+                [
+                    SetProblem(
+                        "LLM_FEATURES",
+                        "feature fixture: skill source pocock pins no skill nothing "
+                        "(run: bash bin/tokencrate skills list)",
+                    )
+                ],
+            )
+            # A setting that fails on its own is named alone, under its own label.
+            self.assertEqual(
+                problems("absent"),
+                [
+                    SetProblem(
+                        "LLM_SKILLS and LLM_SKILL_SETS", "unknown skill: absent (run: bash bin/tokencrate skills list)"
+                    )
+                ],
+            )
+
     def test_healthy_report_exits_zero(self) -> None:
         status, output = self.run_doctor(healthy_facts(), {"LLM_GPU": "true"})
         self.assertEqual(status, 0)
         lines = output.splitlines()
         self.assertEqual(lines[0], "== TokenCrate host doctor ==")
         self.assertEqual(lines[1], "[ok] checking the GPU path (LLM_GPU=true)")
-        self.assertEqual(lines[2], "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k")
+        self.assertEqual(lines[2], "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x112k")
         self.assertIn(NOTE, lines)
         self.assertEqual(lines[-2], "")
         self.assertEqual(lines[-1], "Doctor completed with 0 failure(s) and 0 warning(s).")
@@ -837,7 +870,7 @@ class GatherTests(unittest.TestCase):
         # Docker is absent on this PATH; the record still names it.
         facts = doctor.gather(self.settings())
         self.assertEqual(facts.engine, EngineFacts(name="docker"))
-        with self.assertRaisesRegex(TokenCrateError, "the stack runs on docker, not podman"):
+        with self.assertRaisesRegex(TokenCrateError, "the containers run on docker, not podman"):
             doctor.gather(self.settings(CONTAINER_ENGINE="podman"))
         self.assertEqual(facts.selection, Selection(chosen=EngineFacts(name="docker")))
         self.assertEqual(

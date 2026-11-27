@@ -2,7 +2,7 @@
 """End-to-end check of TokenCrate with real containers and the fixture models.
 
 The setup copies the fixture weights and profiles into config/, fetches
-the two shipped skill sources, and runs `up` (which waits for the default
+the shipped skill sources, and runs `up` (which waits for the default
 profile). The checks run the smoke and bench probes (which swap the loaded
 model between the two fixture profiles), the agent check and a prompt for
 each agent (pi for every shipped toolchain selection), the thinking-level
@@ -46,9 +46,11 @@ from tokencrate import engine as engines  # noqa: E402
 FIXTURES = ROOT / "tests/fixtures"
 WEIGHTS = ("ci-tiny", "ci-small")
 PROFILES = ("ci-tiny", "ci-small", "ci-think")
-SKILL_SOURCES = ("pocock", "skill-crate")
-# Shipped skill sets that select skills of both sources.
+SKILL_SOURCES = ("anthropic", "playwright", "pocock", "skill-crate", "superpowers")
+# Shipped skill sets the agent checks load.
 SKILL_SETS = ("core", "poc")
+# Shipped skills in no skill set, which the agent checks load too.
+SKILLS = ("anthropic/frontend-design", "anthropic/mcp-builder", "superpowers/verification-before-completion")
 # Every shipped feature selection: the agent check and a prompt run for each.
 SELECTIONS = (
     "coding",
@@ -120,6 +122,7 @@ class IntegrationTests(unittest.TestCase):
         os.environ.update(
             LLM_DEFAULT_PROFILE="ci-small",
             LLM_SKILL_SETS=",".join(SKILL_SETS),
+            LLM_SKILLS=",".join(SKILLS),
             LLM_SKILLS_DIR=str(cls.scratch / "skills"),
             LLM_PROJECT_ROOTS=os.path.realpath(tempfile.gettempdir()),
         )

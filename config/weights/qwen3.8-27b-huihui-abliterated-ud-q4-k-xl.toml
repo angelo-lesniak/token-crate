@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-27B uncensored (abliterated by huihui-ai): Unsloth's UD-Q4_K_XL requantized after abliteration (17.4 GB), with MTP heads"
+description = "Qwen3.8-27B uncensored (abliterated by huihui-ai): Unsloth's UD-Q4_K_XL requantized after abliteration (17.4 GB), with MTP heads, and its BF16 vision projector (0.9 GB)"
 upstream_model = "Qwen/Qwen3.8-27B"
 model_card = "https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF/blob/8f1b52408a2f6e317535190c9386f776cacf0079/README.md"
 # The same file layout as unsloth/Qwen3.8-27B-GGUF UD-Q4_K_XL (arch qwen35,
@@ -23,3 +23,15 @@ revision = "8f1b52408a2f6e317535190c9386f776cacf0079"
 source = "Huihui-Qwen3.8-27B-abliterated-UD-Q4_K_XL.gguf"
 size = 17378626464
 sha256 = "ebbc66b45cf36bf47dc052d560337ff047a8b4eef851c8919d83d623703b6aa4"
+
+# The repository's own projector, the only one it ships: BF16, the
+# qwen3vl_merger type and 5120-wide projection of Unsloth's F16 file (read
+# from both GGUF headers); the card says the abliteration left vision
+# untouched.
+[[file]]
+role = "mmproj"
+repository = "huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF"
+revision = "8f1b52408a2f6e317535190c9386f776cacf0079"
+source = "mmproj-model-bf16.gguf"
+size = 931145888
+sha256 = "c9a09064683620bea3d3bfed5d4462e1a97a7d2fff7e5045d6862a0a85eeb5b5"

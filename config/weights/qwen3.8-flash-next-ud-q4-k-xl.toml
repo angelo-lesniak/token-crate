@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-Flash-Next (125B total, 6B active, plus a 51B n-gram embedding table; Qwen Community License), Unsloth UD-Q4_K_XL in 4 parts (111.3 GB): the 96 GB RAM tier"
+description = "Qwen3.8-Flash-Next (125B total, 6B active, plus a 51B n-gram embedding table; Qwen Community License), Unsloth UD-Q4_K_XL in 4 parts (111.3 GB) and the F16 vision projector (0.9 GB): the 96 GB RAM tier"
 upstream_model = "Qwen/Qwen3.8-Flash-Next"
 model_card = "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/blob/38bb39ee97821de2c9009abb7e93950eec396e66/README.md"
 # The 4-bit tier of Unsloth's table (https://unsloth.ai/docs/models/qwen3.8-next):
@@ -51,3 +51,13 @@ revision = "38bb39ee97821de2c9009abb7e93950eec396e66"
 source = "UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00004-of-00004.gguf"
 size = 12087983520
 sha256 = "753bda48b98ba4f1636134a90a967de1b2d3908a236c026e464777342e53510a"
+
+# The repository's F16 projector at the same commit: qwen3vl_merger with a
+# 2560-wide projection for this model (read from its GGUF header).
+[[file]]
+role = "mmproj"
+repository = "unsloth/Qwen3.8-Flash-Next-GGUF"
+revision = "38bb39ee97821de2c9009abb7e93950eec396e66"
+source = "mmproj-F16.gguf"
+size = 904004000
+sha256 = "1f7b7f0b984cf065c604360c29c8098362ed61b290db0ff12c6f360bb1a8a980"

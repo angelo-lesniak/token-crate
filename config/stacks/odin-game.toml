@@ -1,0 +1,8 @@
+schema = 1
+description = "A native game in Odin, run and debugged on a virtual display"
+# A stack replaces LLM_FEATURES, so it lists the default coding and metrics too.
+# game-dev selects the orchestrating skill, which delegates through the
+# subagent tool of roles and keeps the project's state in work/; guard is
+# the loop guard such long runs need.
+features = ["coding", "metrics", "guard", "roles", "odin", "display", "debug"]
+skill_sets = ["game-dev"]

@@ -15,7 +15,7 @@ from tokencrate.session import SkillRequest
 
 SOURCES = PROJECT_ROOT / "config" / "skill-sources"
 ALLOWED_HOSTS = SOURCES / "allowed-git-hosts.txt"
-SHIPPED_SOURCES = {"pocock", "skill-crate"}
+SHIPPED_SOURCES = {"anthropic", "playwright", "pocock", "skill-crate", "superpowers"}
 SHIPPED_SETS = {"core", "game-dev", "poc"}
 REPOSITORY = "https://github.com/example/skills"
 
@@ -108,10 +108,11 @@ class SkillManifestTests(unittest.TestCase):
 
     def test_skill_set_manifest_rules(self):
         cases = {
-            'schema = 1\ndescription = "x"\n': "non-empty list",
-            'schema = 1\ndescription = "x"\nskills = []\n': "non-empty list",
-            'schema = 1\ndescription = "x"\nskills = ["demo"]\n': "is not a <source>/<skill> name",
-            'schema = 1\ndescription = "x"\nskills = ["a/Bad"]\n': "is not a <source>/<skill> name",
+            'schema = 1\ndescription = "x"\n': "skills must name at least one skill",
+            'schema = 1\ndescription = "x"\nskills = "a/b"\n': "skills must be a list of strings",
+            'schema = 1\ndescription = "x"\nskills = []\n': "skills must name at least one skill",
+            'schema = 1\ndescription = "x"\nskills = ["demo"]\n': "skills entry is not a <source>/<skill> name: 'demo'",
+            'schema = 1\ndescription = "x"\nskills = ["a/Bad"]\n': "entry is not a <source>/<skill> name: 'a/Bad'",
             'schema = 1\ndescription = "x"\nskills = ["a/b"]\nextra = 1\n': "unknown key",
         }
         for index, (text, message) in enumerate(cases.items()):
@@ -220,7 +221,45 @@ class ResolveTests(unittest.TestCase):
         selection = self.resolve("one/top")
         self.assertEqual(dict(selection.required_by), {"one/base": "one/top", "one/middle": "one/top"})
         self.assertIn("one/top requires it; leave one/top out", selection.origin("one/base"))
-        self.assertIn("(--skills, --skill-sets, LLM_SKILLS, LLM_SKILL_SETS)", selection.origin("one/top"))
+        self.assertIn("(--skills, --skill-sets, --stack, LLM_SKILLS, LLM_SKILL_SETS)", selection.origin("one/top"))
+
+    def test_feature_skills_follow_the_selection_and_name_their_feature(self):
+        chosen = {"web": ("two/solo", "one/base"), "game": ("two/solo", "local/mine")}
+        selection = skills.resolve(self.sources, self.sets, ["mine"], "one/base", "", chosen)
+        self.assertEqual(selection.references, ("one/base", "two/solo", "local/mine"))
+        self.assertEqual(
+            selection.by_feature,
+            (("two/solo", "web"), ("one/base", "web"), ("two/solo", "game"), ("local/mine", "game")),
+        )
+        # A refusal names every way out: each feature, and the settings too
+        # when they also name the skill.
+        self.assertEqual(
+            selection.origin("two/solo"), "the features web, game select it; leave them out of the feature selection"
+        )
+        self.assertEqual(
+            selection.origin("one/base"),
+            "the web feature selects it; leave web out of the feature selection, and leave it out of the "
+            "selection (--skills, --skill-sets, --stack, LLM_SKILLS, LLM_SKILL_SETS)",
+        )
+        # Their requirements come along and name the feature behind them.
+        required = skills.resolve(self.sources, self.sets, [], "", "", {"web": ("one/top",)})
+        self.assertEqual(required.references, ("one/top", "one/base", "one/middle"))
+        self.assertEqual(
+            required.origin("one/base"),
+            "one/top requires it; the web feature selects one/top; leave web out of the feature selection",
+        )
+        with self.assertRaisesRegex(
+            TokenCrateError,
+            "^two selected skills are named shared: two/shared and one/shared; select one: "
+            "the web feature selects one/shared; leave web out of the feature selection$",
+        ):
+            skills.resolve(self.sources, self.sets, [], "two/shared", "", {"web": ("one/shared",)})
+        for entry, message in (
+            ("three/solo", "^feature web: unknown skill source: three"),
+            ("one/solo", "^feature web: skill source one pins no skill solo"),
+        ):
+            with self.subTest(entry=entry), self.assertRaisesRegex(TokenCrateError, message):
+                skills.resolve(self.sources, self.sets, [], "", "", {"web": (entry,)})
 
     def test_selected_private_skills_pass_the_frontmatter_rule(self):
         local = Path(tempfile.mkdtemp())

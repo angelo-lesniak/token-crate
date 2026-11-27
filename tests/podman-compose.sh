@@ -73,6 +73,11 @@ render --file compose.yaml --file compose.podman.yaml --profile memory
 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render --file compose.yaml --file compose.podman.yaml \
   --file compose.agent-egress.yaml --file compose.agent-memory.yaml --profile agent-pi
 render --file compose.yaml --file compose.gpu.yaml --file compose.podman.yaml --profile judge
+TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 render --file compose.yaml \
+  --file compose.podman.yaml --file compose.agent-render-node.yaml --profile agent-pi --profile ui
+TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=keep-groups render --file compose.yaml \
+  --file compose.podman.yaml --file compose.agent-render-node.yaml --file compose.agent-render-group.yaml \
+  --profile agent-pi --profile ui
 
 # Network placement: agents join only the internal network unless the egress
 # overlay is added; llama joins the published default network and the agents
@@ -102,6 +107,31 @@ grep -Fq -- '--read-only' "$network_log" \
   || { printf 'podman-compose compatibility: agent-pi is not read-only\n' >&2; exit 1; }
 grep -Fq -- 'keep-id' "$network_log" \
   || { printf 'podman-compose compatibility: agent-pi does not use keep-id\n' >&2; exit 1; }
+if grep -Eq -- '--(device|group-add)' "$network_log"; then
+  printf 'podman-compose compatibility: agent-pi got a device without the render-node overlay\n' >&2
+  exit 1
+fi
+
+# The render-node overlay passes the one node the wrapper found to a
+# terminal session and a browser UI; the group overlay, for a node not
+# everyone may open, adds the caller's groups.
+export TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=keep-groups
+for service in agent-pi agent-ui; do
+  run_logged "$service" "${podman_files[@]}" --file compose.agent-render-node.yaml --profile agent-pi --profile ui
+  grep -Fq -- '--device /dev/dri/renderD128' "$network_log" \
+    || { printf 'podman-compose compatibility: the render-node overlay passed no node to %s\n' "$service" >&2; exit 1; }
+  test "$(grep -o -- '--device' "$network_log" | wc -l)" = 1 \
+    || { printf 'podman-compose compatibility: %s got a device besides the render node\n' "$service" >&2; exit 1; }
+  if grep -Fq -- '--group-add' "$network_log"; then
+    printf 'podman-compose compatibility: %s got a group without the render-group overlay\n' "$service" >&2
+    exit 1
+  fi
+  run_logged "$service" "${podman_files[@]}" --file compose.agent-render-node.yaml \
+    --file compose.agent-render-group.yaml --profile agent-pi --profile ui
+  grep -Fq -- '--group-add keep-groups' "$network_log" \
+    || { printf 'podman-compose compatibility: the render-group overlay kept no groups for %s\n' "$service" >&2; exit 1; }
+done
+unset TOKENCRATE_RENDER_NODE TOKENCRATE_RENDER_GROUP
 
 # oh-my-pi's service sits on the agents network alone, like pi's.
 run_logged agent-omp "${podman_files[@]}" --profile agent-omp

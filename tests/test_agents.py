@@ -18,6 +18,7 @@ from unittest import mock
 
 from tests.support import SOURCE_ROOT, Scratch
 from tokencrate import TokenCrateError, agenthome, agents, env, profiles, runtime, session
+from tokencrate.features import Feature
 
 
 class ProjectDirectoryTests(unittest.TestCase):
@@ -305,7 +306,7 @@ class LaunchTests(unittest.TestCase):
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
         self.settings = env.load(
-            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
+            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k")
         )
         self.engine = mock.MagicMock()
         self.engine.name = "docker"
@@ -354,6 +355,7 @@ class LaunchTests(unittest.TestCase):
                 "compose_profiles": ("agent-pi",),
                 "egress": False,
                 "memory_network": False,
+                "render_node": "",
                 "check": False,
                 "stdin": None,
                 "TOKENCRATE_PROFILE": "p",
@@ -393,7 +395,7 @@ class LaunchTests(unittest.TestCase):
         keys.chmod(0o600)
         settings = env.load(
             self.scratch.root,
-            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_CLOUD_KEYS_FILE=str(keys)),
+            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k", LLM_CLOUD_KEYS_FILE=str(keys)),
         )
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
             launch = session.plan(settings, self.engine, None, "pi", "", self.scratch.project, cloud=True)
@@ -437,6 +439,153 @@ class LaunchTests(unittest.TestCase):
                 self.assertFalse(agents.terminal_is_ours())
 
 
+class RenderNodeTests(unittest.TestCase):
+    """The render node a feature asks for, found in a fake sysfs tree; a
+    link to /dev/null (1:3) stands in for a device node."""
+
+    def setUp(self) -> None:
+        self.scratch = Scratch()
+        self.addCleanup(self.scratch.close)
+        self.drm = self.scratch.tmp / "drm"
+        self.dri = self.scratch.tmp / "dri"
+        self.dri.mkdir()
+        self.igpu = Feature("igpu", SOURCE_ROOT, "config/features/igpu", "x", render_node="amd")
+
+    def device(self, name: str, vendor: str | None, dev: str = "1:3", node: str | None = "/dev/null") -> None:
+        device = self.drm / name
+        (device / "device").mkdir(parents=True)
+        if vendor is not None:
+            (device / "device" / "vendor").write_text(f"{vendor}\n")
+        (device / "dev").write_text(f"{dev}\n")
+        if node is not None:
+            (self.dri / name).symlink_to(node)
+
+    def find(self, *selected: Feature) -> str:
+        return session.render_node(list(selected), self.drm, self.dri)
+
+    def test_a_selection_without_the_key_reads_no_sysfs_and_gets_no_node(self) -> None:
+        self.device("renderD128", "0x1002")
+        coding = Feature("coding", SOURCE_ROOT, "config/features/coding", "x")
+        with mock.patch.object(session.Path, "glob", side_effect=AssertionError("sysfs was read")):
+            self.assertEqual(self.find(coding), "")
+            self.assertEqual(self.find(), "")
+
+    def test_the_amd_node_is_found_beside_other_vendors(self) -> None:
+        self.device("renderD128", "0x10de")
+        self.device("renderD129", "0x1002")
+        self.device("renderD130", None)
+        self.assertEqual(self.find(self.igpu, self.igpu), str(self.dri / "renderD129"))
+
+    def test_no_other_vendor_is_ever_selected(self) -> None:
+        # The VM's virtio-gpu, NVIDIA's card, Intel's, a node without a PCI
+        # vendor (vgem): each is listed in the refusal and none is passed.
+        for vendor in ("0x1af4", "0x10de", "0x8086", None):
+            with self.subTest(vendor=vendor):
+                shutil.rmtree(self.drm, ignore_errors=True)
+                shutil.rmtree(self.dri)
+                self.dri.mkdir()
+                self.device("renderD128", vendor)
+                with self.assertRaisesRegex(
+                    TokenCrateError,
+                    r"^igpu needs the render node of an AMD GPU \(PCI vendor 0x1002\), and .* lists none \(renderD128 ",
+                ):
+                    self.find(self.igpu)
+        shutil.rmtree(self.drm)
+        with self.assertRaisesRegex(TokenCrateError, r"lists none \(no render node\)"):
+            self.find(self.igpu)
+
+    def test_several_amd_nodes_are_refused(self) -> None:
+        self.device("renderD128", "0x1002")
+        self.device("renderD129", "0x1002")
+        with self.assertRaisesRegex(TokenCrateError, r"lists several of PCI vendor 0x1002 \(renderD128, renderD129\)"):
+            self.find(self.igpu)
+
+    def test_the_node_must_be_the_device_sysfs_names(self) -> None:
+        for dev, node, message in (
+            ("1:5", "/dev/null", r"is not the device .* names \(1:5\)"),
+            ("1:3", str(self.scratch.tmp / "plain"), "is not the device"),
+            ("1:3", None, "does not exist"),
+        ):
+            with self.subTest(message=message):
+                shutil.rmtree(self.drm, ignore_errors=True)
+                shutil.rmtree(self.dri)
+                self.dri.mkdir()
+                (self.scratch.tmp / "plain").write_text("")
+                self.device("renderD128", "0x1002", dev, node)
+                with self.assertRaisesRegex(TokenCrateError, f"^igpu: .*{message}"):
+                    self.find(self.igpu)
+
+    def test_the_container_gets_no_access_the_caller_lacks(self) -> None:
+        self.device("renderD128", "0x1002")
+        with (
+            mock.patch.object(session.os, "access", return_value=False),
+            self.assertRaisesRegex(TokenCrateError, "you cannot open .*renderD128 for reading and writing"),
+        ):
+            self.find(self.igpu)
+
+    def test_a_node_only_group_root_may_open_is_refused(self) -> None:
+        # A group-only node is passed with its group; group 0 never is. A
+        # node open to everyone needs no group, whatever its group is.
+        self.device("renderD128", "0x1002")
+        node, real = self.dri / "renderD128", os.stat
+        for mode, gid, refused in ((0o660, 0, True), (0o660, 987, False), (0o666, 0, False)):
+            info = os.stat_result((stat.S_IFCHR | mode, 0, 0, 1, 0, gid, 0, 0, 0, 0), {"st_rdev": os.makedev(1, 3)})
+
+            def fake(path, *args, info=info, **kwargs):
+                return info if Path(path) == node else real(path, *args, **kwargs)
+
+            with (
+                self.subTest(mode=oct(mode), gid=gid),
+                mock.patch.object(session.os, "stat", side_effect=fake),
+                mock.patch.object(session.os, "access", return_value=True),
+            ):
+                if refused:
+                    with self.assertRaisesRegex(TokenCrateError, "is open to group root only"):
+                        self.find(self.igpu)
+                else:
+                    self.assertEqual(self.find(self.igpu), str(node))
+
+    def test_a_device_number_sysfs_does_not_give_is_refused(self) -> None:
+        self.device("renderD128", "0x1002", dev="none")
+        with self.assertRaisesRegex(TokenCrateError, r"^igpu: .*renderD128/dev names no device number"):
+            self.find(self.igpu)
+        (self.drm / "renderD128" / "dev").unlink()
+        with self.assertRaisesRegex(TokenCrateError, r"^igpu: .*renderD128/dev names no device number"):
+            self.find(self.igpu)
+
+    def test_the_plan_refuses_before_the_pre_flight_and_runs_with_the_node(self) -> None:
+        settings = env.load(
+            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k")
+        )
+        engine = mock.MagicMock()
+        engine.command.return_value.returncode = 0
+        with mock.patch("tokencrate.session.prepare", return_value={}) as prepare:
+            refused = TokenCrateError("igpu needs a render node")
+            with (
+                mock.patch("tokencrate.session.render_node", side_effect=refused),
+                self.assertRaises(TokenCrateError),
+            ):
+                session.plan(settings, engine, None, "pi", "", self.scratch.project, feature_names="igpu")
+            prepare.assert_not_called()
+            with (
+                mock.patch("tokencrate.session.render_node", return_value="/dev/dri/renderD128") as found,
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+            ):
+                launch = session.plan(settings, engine, None, "pi", "", self.scratch.project, feature_names="igpu")
+            self.assertEqual([entry.name for entry in found.call_args.args[0]], ["display", "igpu"])
+            self.assertIn("GPU render node: /dev/dri/renderD128, passed to the agent container.", stdout.getvalue())
+            launch.run(engine, "tokencrate-agent-000000000000")
+            self.assertEqual(engine.compose.call_args.kwargs["render_node"], "/dev/dri/renderD128")
+            # The build needs no device.
+            launch.build(engine)
+            self.assertNotIn("render_node", engine.compose.call_args.kwargs)
+            # oh-my-pi has no features, so it never asks.
+            with mock.patch("tokencrate.session.render_node", return_value="") as found:
+                launch = session.plan(settings, engine, None, "omp", "", self.scratch.project)
+            found.assert_called_once_with([])
+            self.assertEqual(launch.render_node, "")
+
+
 class JudgeAddressTests(unittest.TestCase):
     """A start with a route out reaches the judge by its address on the
     default network, never by name, and only while the judge runs; against
@@ -455,7 +604,7 @@ class JudgeAddressTests(unittest.TestCase):
     def judge_arguments(self, *, server: str = "true", features: str = "judge", agent: str = "pi", **options) -> list:
         settings = env.load(
             self.scratch.root,
-            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_JUDGE_SERVER=server),
+            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k", LLM_JUDGE_SERVER=server),
         )
         with contextlib.redirect_stderr(io.StringIO()):
             launch = session.plan(
@@ -477,7 +626,7 @@ class JudgeAddressTests(unittest.TestCase):
         self.engine.container_ids.assert_called_once_with("judge")
         self.engine.network_address.assert_called_once_with("judge-id", "default")
         # A browser UI with the judge feature and a route out is planned the same way.
-        ui = mock.Mock(ui=mock.Mock(state=".ui-state"))
+        ui = mock.Mock(ui=mock.Mock(state=".ui-state"), render_node="")
         ui.name = "pi-web"
         self.assertEqual(self.judge_arguments(egress=True, ui=ui), ["TOKENCRATE_JUDGE_URL=http://10.89.0.4:8080"])
 
@@ -514,7 +663,7 @@ class MemorySessionTests(unittest.TestCase):
     approval for an offline session, and the refusals, against a mocked
     engine (the pre-flight proper is mocked as in LaunchTests)."""
 
-    PROFILE = "qwen3.8-27b-q4-mtp-2x128k"
+    PROFILE = "qwen3.8-27b-q4-mtp-2x112k"
 
     def setUp(self) -> None:
         self.scratch = Scratch()
@@ -706,7 +855,7 @@ class CloudSessionTests(unittest.TestCase):
     which prints the credential variables it sees and the keys file's path
     (from the `-v` of the `run`)."""
 
-    PROFILE = "qwen3.8-27b-q4-mtp-2x128k"
+    PROFILE = "qwen3.8-27b-q4-mtp-2x112k"
 
     def setUp(self) -> None:
         self.scratch = Scratch()

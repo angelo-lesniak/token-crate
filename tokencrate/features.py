@@ -5,9 +5,9 @@ A feature is a directory with a `feature.toml` (config/features/<name> in
 the repository, local/features/<name> for private ones); a UI is a
 directory with a `ui.toml` (config/uis/<name>, local/uis/<name>) in the
 same vocabulary plus a required `[ui]` table. The user names the features
-to load in LLM_FEATURES or with `--features`, and `ui <name>` adds one UI;
-the wrapper renders the base pi stage plus one `agent` stage with every
-selected entry into
+to load in LLM_FEATURES or with `--features`, a feature brings the
+features it requires, and `ui <name>` adds one UI; the wrapper renders
+the base pi stage plus one `agent` stage with every selected entry into
 build/agents/pi/<tag>/, together with the files the entrypoint reads (the pi
 package list, the tools note, the pi-lens configuration). The tag is a
 digest of the selection, so images of different selections coexist and
@@ -30,8 +30,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import TokenCrateError
-from .names import NAME_RE, SHA256_RE, parse_list, read_toml, relative_path
+from .names import NAME_RE, SHA256_RE, names_list, parse_list, read_toml, relative_path
 from .names import description as read_description
+from .skills import QUALIFIED, QUALIFIED_RE
 
 MANIFEST = "feature.toml"
 UI_MANIFEST = "ui.toml"
@@ -46,11 +47,16 @@ PI_LENS_FILE = "/opt/tokencrate/pi-lens.json"
 # runs each as the container user.
 CHECKS_DIR = "/opt/tokencrate/checks"
 # True whichever way the session was started: the note cannot see the flag.
+# The tools line names what the pi stage of services/agents/Dockerfile
+# installs; pi's default tools search through bash.
 NOTE_HEADER = (
     "This container has no internet unless the session was started with --egress or --cloud; "
     "without it, package installs (npm, pip, apt) fail. "
-    "Try an install once before working around a missing package."
+    "Try an install once before working around a missing package.\n"
+    "`rg`, `fd` and `jq` are installed; prefer `rg` and `fd` over `grep` and `find`."
 )
+# Heads the selected features' `brings` lines, which follow NOTE_HEADER.
+INVENTORY_HEADER = "This container has:"
 # Per kind: the manifest file name, the directory below config/ and local/,
 # and where the image holds an entry's files.
 KINDS = {
@@ -78,11 +84,16 @@ KNOWN_KEYS = {
     "build",
     "check",
     "note",
+    "brings",
     "pi_packages",
     "pi_lens",
     "ui",
+    "requires",
+    "skills",
+    "pids_limit",
+    "render_node",
 }
-ASSET_KEYS = {"url", "sha256", "sha512", "into", "strip", "mode"}
+ASSET_KEYS = {"url", "sha256", "sha512", "into", "strip", "mode", "members"}
 UI_KEYS = {"command", "port", "state"}
 UI_OPTIONAL_KEYS = {"host_port", "path"}
 # A UI's name ends the names of its two containers, `tokencrate-ui-<name>`
@@ -100,6 +111,16 @@ COMMAND_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 UI_PATH_RE = re.compile(r"^/(?:[A-Za-z0-9._~/?=&%+-]|\{project\})*$")
 PROJECT_PLACEHOLDER = "{project}"
 STATE_RE = re.compile(r"^\.?[A-Za-z0-9][A-Za-z0-9._-]*$")
+# The process limit of an agent container (compose.yaml, x-agent-common,
+# whose fallback is the same number); a selected entry's `pids_limit`
+# raises it for that start.
+AGENT_PIDS_LIMIT = 512
+MAX_PIDS_LIMIT = 32768
+# The vendors whose render node a feature may ask for (`render_node`), by
+# the PCI vendor id sysfs reports. A key per vendor, not a device list: the
+# NVIDIA card serves the model, and no manifest can hand it, or any other
+# device, to an agent container.
+RENDER_NODE_VENDORS = {"amd": "0x1002"}
 
 
 @dataclass(frozen=True)
@@ -114,6 +135,9 @@ class Asset:
     mode: str
     # How it is installed: extracted (`tar`, `zip`) or copied as one file.
     kind: str
+    # The paths a zip asset extracts, so that the rest of a large archive
+    # reaches no layer; empty: all of them.
+    members: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -151,11 +175,23 @@ class Feature:
     # the report. tests/test_features.py requires it of every shipped entry.
     check: list[str] = field(default_factory=list)
     note: str = ""
+    # What the entry puts in the container for the model, in a few words;
+    # one line of the inventory in the tools note.
+    brings: str = ""
     pi_packages: list[str] = field(default_factory=list)
     pi_lens: dict = field(default_factory=dict)
     # A UI's `[ui]` table; None for a feature.
     ui: UiSpec | None = None
     kind: str = "feature"
+    # The features selected with this one, and the skills it adds to the
+    # skill selection as `<source>/<skill>`; a UI has neither.
+    requires: tuple[str, ...] = ()
+    skills: tuple[str, ...] = ()
+    # The agent container's process limit this entry needs; None: the default.
+    pids_limit: int | None = None
+    # The vendor (RENDER_NODE_VENDORS) whose GPU render node the agent
+    # container gets; empty: none.
+    render_node: str = ""
 
     @property
     def target(self) -> str:
@@ -183,7 +219,8 @@ def asset_kind(url: str) -> str:
     """How an asset is installed: extracted (`tar`, `zip`) or copied as one file."""
     if url.endswith((".tar.gz", ".tgz")):
         return "tar"
-    if url.endswith(".zip"):
+    # Godot's export templates are a zip named .tpz.
+    if url.endswith((".zip", ".tpz")):
         return "zip"
     return "file"
 
@@ -212,7 +249,12 @@ def read_asset(entry: dict, context: str) -> Asset:
     mode = entry.get("mode", "0644")
     if not isinstance(mode, str) or not MODE_RE.fullmatch(mode) or ("mode" in entry and kind != "file"):
         raise fail(context, f"asset {url}: mode is an octal mode such as 0755 and applies to plain files only")
-    return Asset(url, sha256, sha512, into, strip, mode, kind)
+    members = expect_list_of_strings(entry, "members", context)
+    if members and kind != "zip":
+        raise fail(context, f"asset {url}: members applies to .zip assets only")
+    for member in members:
+        relative_path(member, f"asset {url} members entry", context)
+    return Asset(url, sha256, sha512, into, strip, mode, kind, tuple(members))
 
 
 def read_npm(table: dict, directory: Path, context: str) -> dict | None:
@@ -302,6 +344,9 @@ def read_manifest(directory: Path, source: str, kind: str = "feature") -> Featur
     note = table.get("note", "")
     if not isinstance(note, str):
         raise fail(context, "note must be a string")
+    brings = table.get("brings", "")
+    if not isinstance(brings, str) or "\n" in brings:
+        raise fail(context, "brings must be a string of one line")
 
     pi_packages = [
         relative_path(item, "pi_packages entry", context)
@@ -316,6 +361,22 @@ def read_manifest(directory: Path, source: str, kind: str = "feature") -> Featur
     except TypeError:
         raise fail(context, "pi_lens is written as JSON and may not contain TOML dates or times") from None
 
+    if kind == "ui" and ("requires" in table or "skills" in table or "brings" in table):
+        raise fail(context, "a UI has no requires, skills, or brings; name them in a feature")
+    requires = names_list(table, "requires", context, NAME_RE, "feature name")
+    skills = names_list(table, "skills", context, QUALIFIED_RE, QUALIFIED)
+
+    pids_limit = table.get("pids_limit")
+    if pids_limit is not None and (
+        not isinstance(pids_limit, int)
+        or isinstance(pids_limit, bool)
+        or not AGENT_PIDS_LIMIT <= pids_limit <= MAX_PIDS_LIMIT
+    ):
+        raise fail(context, f"pids_limit must be an integer from {AGENT_PIDS_LIMIT} to {MAX_PIDS_LIMIT}")
+    render_node = table.get("render_node", "")
+    if "render_node" in table and not (isinstance(render_node, str) and render_node in RENDER_NODE_VENDORS):
+        raise fail(context, f"render_node must be one of: {', '.join(sorted(RENDER_NODE_VENDORS))}")
+
     return Feature(
         name,
         directory,
@@ -328,10 +389,15 @@ def read_manifest(directory: Path, source: str, kind: str = "feature") -> Featur
         build,
         check,
         note.strip(),
+        brings.strip(),
         pi_packages,
         pi_lens,
         read_ui(table, name, kind, context),
         kind,
+        requires,
+        skills,
+        pids_limit,
+        render_node,
     )
 
 
@@ -391,9 +457,43 @@ def load_ui(root: Path, name: str) -> Feature:
 
 
 def select(root: Path, requested: str) -> list[Feature]:
-    """The features named in `requested` (a comma-separated list), each
-    once, in order; only the named manifests are read."""
-    return [load_feature(root, name) for name in parse_list(requested, "feature")]
+    """The features named in `requested` (a comma-separated list) and every
+    feature they require, each once, in a canonical order, so one set of
+    features renders one image tag however it was named: a feature comes
+    after the features it requires, whose tools its build lines may use,
+    and otherwise in name order. Only the manifests the selection reaches
+    are read."""
+    reached: dict[str, Feature] = {}
+
+    def visit(name: str, chain: tuple[str, ...]) -> None:
+        if name in chain:
+            cycle = " requires ".join((*chain[chain.index(name) :], name))
+            raise TokenCrateError(f"features require each other: {cycle}")
+        if name in reached:
+            return
+        try:
+            entry = load_feature(root, name)
+        except TokenCrateError as error:
+            if not chain:
+                raise
+            raise TokenCrateError(f"feature {chain[-1]}: {error}") from None
+        for required in entry.requires:
+            visit(required, (*chain, name))
+        reached[name] = entry
+
+    for name in parse_list(requested, "feature"):
+        visit(name, ())
+    ordered: list[Feature] = []
+    while reached:
+        ready = min(name for name, entry in reached.items() if not reached.keys() & set(entry.requires))
+        ordered.append(reached.pop(ready))
+    return ordered
+
+
+def pids_limit(selected: list[Feature]) -> int:
+    """The process limit of an agent container that runs the selection:
+    the default, or the highest `pids_limit` a selected entry asks for."""
+    return max((AGENT_PIDS_LIMIT, *(entry.pids_limit for entry in selected if entry.pids_limit is not None)))
 
 
 # --- Rendering ---------------------------------------------------------------
@@ -413,7 +513,9 @@ def asset_lines(asset: Asset) -> list[str]:
         strip = f" --strip-components={asset.strip}" if asset.strip else ""
         lines += [f"mkdir -p {into}", f"tar -xzf {download} -C {into}{strip}"]
     elif asset.kind == "zip":
-        lines += [f"mkdir -p {into}", f"unzip -q {download} -d {into}"]
+        # unzip fails when the archive lacks a member.
+        members = "".join(f" {member}" for member in asset.members)
+        lines += [f"mkdir -p {into}", f"unzip -q {download}{members} -d {into}"]
     else:
         lines.append(f"install -D -m {asset.mode} {download} {into}")
     lines.append(f"rm -f {download}")
@@ -513,6 +615,9 @@ def render_selection(base_dockerfile: str, selected: list[Feature]) -> Rendered:
     ]
     packages: list[str] = []
     notes = [NOTE_HEADER]
+    inventory = [f"- {entry.brings}" for entry in selected if entry.brings]
+    if inventory:
+        notes += [INVENTORY_HEADER, *inventory]
     pi_lens: dict = {}
     checks: dict[str, str] = {}
     for entry in selected:

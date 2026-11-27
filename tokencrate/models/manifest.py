@@ -28,7 +28,9 @@ TEMPLATE_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.jinja$")
 LLAMA_BUILD_RE = re.compile(r"^b[1-9][0-9]*$")
 UNRELEASED_BUILD = "unreleased"
 SPLIT_RE = re.compile(r"^(?P<stem>.+)-(?P<index>\d{5})-of-(?P<total>\d{5})\.gguf$")
-ROLES = ("main", "split")
+# mmproj: the multimodal projector, which the weights' profiles load unless
+# they set `mmproj = false`.
+ROLES = ("main", "split", "mmproj")
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,10 @@ class Weights:
     @property
     def splits(self) -> tuple[ModelFile, ...]:
         return tuple(model_file for model_file in self.files if model_file.role == "split")
+
+    @property
+    def mmproj(self) -> ModelFile | None:
+        return next((model_file for model_file in self.files if model_file.role == "mmproj"), None)
 
 
 def require_keys(table: dict, allowed: set[str], context: str) -> None:
@@ -191,6 +197,8 @@ def validate_roles(name: str, files: list[ModelFile]) -> None:
         by_role[model_file.role].append(model_file)
     if len(by_role["main"]) != 1:
         raise TokenCrateError(f'{name}: exactly one file must have role = "main"')
+    if len(by_role["mmproj"]) > 1:
+        raise TokenCrateError(f'{name}: at most one file may have role = "mmproj"')
     main = by_role["main"][0]
     splits = by_role["split"]
     main_match = SPLIT_RE.fullmatch(PurePosixPath(main.source).name)

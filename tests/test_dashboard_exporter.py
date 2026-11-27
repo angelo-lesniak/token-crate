@@ -1,8 +1,9 @@
 """The dashboard services's llama exporter (services/dashboard/llama-exporter.js),
-driven under node against a fake router and a fake store: it scrapes a
-profile only after two polls reported it loaded, keeps numeric llamacpp
-lines alone, serves them at /metrics, and its query gate forwards the
-Prometheus read paths to the store and nothing else."""
+driven under node against a fake router and a fake store: it scrapes the
+loaded profile with `autoload=false`, so a profile that unloads between
+its two requests stays unloaded, keeps numeric llamacpp lines alone,
+serves them at /metrics, and its query gate forwards the Prometheus read
+paths to the store and nothing else."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import subprocess
 import threading
 import time
 import unittest
+import urllib.parse
 import urllib.request
 
 from tests.support import SOURCE_ROOT, free_port
@@ -23,26 +25,47 @@ EXPORTER = SOURCE_ROOT / "services" / "dashboard" / "llama-exporter.js"
 
 
 class Router(http.server.BaseHTTPRequestHandler):
-    loaded = "ci-small"
+    """llama-server in router mode, as far as the exporter sees it: a
+    `/metrics?model=` request for a profile that is not loaded loads it,
+    unless it carries `autoload=false`, which makes it a 400 instead."""
+
+    loaded: str | None = "ci-small"
     metrics_fail = False
+    # One-shot: unload the profile right after the next /models answer,
+    # as a profile switch landing between the exporter's two requests.
+    unload_after_models = False
     asked: list[str] = []
+    loads: list[str] = []
 
     def log_message(self, *_args) -> None:
         pass
 
     def do_GET(self) -> None:
         if self.path == "/models":
+            listed = [{"id": Router.loaded, "status": {"value": "loaded"}}] if Router.loaded else []
             body = json.dumps(
                 {
                     "data": [
-                        {"id": Router.loaded, "status": {"value": "loaded"}},
+                        *listed,
                         {"id": "ci-tiny", "status": {"value": "unloaded"}},
                         {"id": "<script>alert(1)</script>", "status": {"value": "loaded"}},
                     ]
                 }
             ).encode()
+            if Router.unload_after_models:
+                Router.unload_after_models = False
+                Router.loaded = None
         elif self.path.startswith("/metrics"):
             Router.asked.append(self.path)
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            model = query.get("model", [""])[0]
+            if model != Router.loaded:
+                if query.get("autoload") == ["false"]:
+                    self.send_response(400)
+                    self.end_headers()
+                    return
+                Router.loads.append(model)
+                Router.loaded = model
             if Router.metrics_fail:
                 self.send_response(503)
                 self.end_headers()
@@ -108,7 +131,9 @@ def fetch(port: int, path: str = "/metrics", method: str = "GET", body: bytes | 
 class ExporterTests(unittest.TestCase):
     def setUp(self) -> None:
         Router.asked = []
+        Router.loads = []
         Router.loaded = "ci-small"
+        Router.unload_after_models = False
         Store.seen = []
         self.router = http.server.HTTPServer(("127.0.0.1", 0), Router)
         threading.Thread(target=self.router.serve_forever, daemon=True).start()
@@ -152,14 +177,10 @@ class ExporterTests(unittest.TestCase):
         self.process.terminate()
         self.process.wait(timeout=10)
 
-    def test_the_settled_profile_is_scraped_and_only_numbers_pass(self) -> None:
-        _, first = fetch(self.port)
-        # One poll so far: the router is up, no profile is settled, nothing asked.
-        self.assertIn("tokencrate_router_up 1\n", first)
-        self.assertIn("tokencrate_profile_loaded 0\n", first)
-        self.assertNotIn("llamacpp:", first)
-        time.sleep(2.2)
+    def test_the_loaded_profile_is_scraped_and_only_numbers_pass(self) -> None:
+        time.sleep(1.2)
         _, body = fetch(self.port)
+        self.assertIn("tokencrate_router_up 1\n", body)
         self.assertIn('tokencrate_profile_loaded{profile="ci-small"} 1\n', body)
         self.assertIn('llamacpp:prompt_tokens_total{profile="ci-small"} 1200\n', body)
         self.assertIn('llamacpp:tokens_predicted_total{profile="ci-small"} 34.5\n', body)
@@ -169,18 +190,34 @@ class ExporterTests(unittest.TestCase):
         self.assertRegex(body, r"tokencrate_scrape_age_seconds \d+\.\d\n")
         for dropped in ("nan", "TOPSECRET", "other_metric", "rm -rf", "# HELP", "script"):
             self.assertNotIn(dropped, body)
-        # Only the settled profile was ever asked for, by its validated name.
-        self.assertTrue(Router.asked, "the router was never scraped")
-        self.assertEqual(set(Router.asked), {"/metrics?model=ci-small"})
-        # A swap: the new profile is named a poll later and scraped after that.
+        # A swap: the new profile is scraped on the next poll.
         Router.loaded = "ci-tiny"
         time.sleep(1.2)
-        self.assertIn("tokencrate_profile_loaded 0\n", fetch(self.port)[1])
-        time.sleep(1.2)
         self.assertIn('tokencrate_profile_loaded{profile="ci-tiny"} 1\n', fetch(self.port)[1])
-        self.assertEqual(set(Router.asked), {"/metrics?model=ci-small", "/metrics?model=ci-tiny"})
+        # Only loaded profiles were asked for, by their validated names, and
+        # never in a way that loads one.
+        self.assertEqual(
+            set(Router.asked), {"/metrics?model=ci-small&autoload=false", "/metrics?model=ci-tiny&autoload=false"}
+        )
+        self.assertEqual(Router.loads, [])
         # Anything but GET /metrics is refused.
         self.assertEqual(fetch(self.port, "/")[0], 404)
+
+    def test_a_profile_unloaded_between_the_two_requests_stays_unloaded(self) -> None:
+        time.sleep(1.2)
+        self.assertIn('llamacpp:prompt_tokens_total{profile="ci-small"} 1200\n', fetch(self.port)[1])
+        # The switch away lands after /models named ci-small loaded and
+        # before its counters are read: the read is refused, nothing loads,
+        # and the next poll reports no profile.
+        asked = len(Router.asked)
+        Router.unload_after_models = True
+        time.sleep(2.2)
+        self.assertGreater(len(Router.asked), asked, "the counters were not read after /models")
+        self.assertEqual(Router.loads, [])
+        self.assertIsNone(Router.loaded)
+        _, body = fetch(self.port)
+        self.assertIn("tokencrate_profile_loaded 0\n", body)
+        self.assertNotIn("llamacpp:", body)
 
     def test_the_query_gate_forwards_read_paths_only(self) -> None:
         status, body = fetch(self.query_port, "/api/v1/query?query=up")
@@ -219,7 +256,7 @@ class ExporterTests(unittest.TestCase):
         self.assertNotIn("tokencrate_scrape_age_seconds", body)
 
     def test_a_failed_counter_read_keeps_the_profile_and_the_last_lines(self) -> None:
-        time.sleep(2.2)
+        time.sleep(1.2)
         self.assertIn('llamacpp:prompt_tokens_total{profile="ci-small"} 1200\n', fetch(self.port)[1])
         # The router still names the profile loaded, but its counters do not
         # answer: the profile stays reported and the last lines age.

@@ -26,7 +26,7 @@ check = [
   "jq -e '.youtube.enabled == false and .video.enabled == false and .pdf.provider == \"unpdf\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/pi/web-search.json\" >/dev/null",
   "echo \"pi-web-access $(node -p 'require(\"/opt/tokencrate/features/search/node_modules/pi-web-access/package.json\").version') parses and its settings are seeded\"",
 ]
-note = "Without internet, web_search and fetch_content fail at once (fetch failed, EAI_AGAIN); do not retry them."
+note = "When `web_search` or `fetch_content` fails with `fetch failed` or `EAI_AGAIN`, the session has no internet; do not retry them."
 
 [npm]
 omit_peer = true

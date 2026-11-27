@@ -53,8 +53,9 @@ and the `grafana` service in `compose.yaml` set the switches. Not
 switched off, and able to reach the internet with a route out: what you
 start in pi-web's settings (skill search, installs, and update checks,
 plugin installs, model discovery and the models.dev catalogue, provider
-usage) and its browser notifications, the `browser` feature's browser tool, and the
-`search` feature's tools.
+usage) and its browser notifications, the `browser` feature's
+`playwright-cli` and `playwright test`, and the `search` feature's
+tools.
 
 | Component | Switched off |
 | --- | --- |

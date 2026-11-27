@@ -22,7 +22,7 @@ sha256 = "90ffda44b65b9a6ea2b87fd13b9c016ae585f567638b283d14dc6480d21fc32c"
 [[skill]]
 name = "game-design"
 path = "skills/game-design"
-sha256 = "e7b067e3110e592c11a40d6d6ac6862d854208db47d08d1f366af9f4e50158ff"
+sha256 = "50ecf08d5dd55cabbfe64aa98b72577453fab44637f7758c7e2d4f47881afb88"
 
 [[skill]]
 name = "ux-design"

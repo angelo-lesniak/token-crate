@@ -27,6 +27,8 @@ COPIED = (
     "compose.docker.yaml",
     "compose.agent-egress.yaml",
     "compose.agent-memory.yaml",
+    "compose.agent-render-node.yaml",
+    "compose.agent-render-group.yaml",
     "pins.env",
     ".env.example",
 )

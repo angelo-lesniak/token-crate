@@ -118,7 +118,12 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
             "LLM_MEMORY_SERVER needs LLM_DEFAULT_PROFILE, the profile the memory server extracts with"
         )
     if settings.judge_server and profiles.missing_files(
-        configuration.weights_catalog[JUDGE_WEIGHTS], weights_directory(settings)
+        [
+            model_file
+            for model_file in configuration.weights_catalog[JUDGE_WEIGHTS].files
+            if model_file.role != "mmproj"
+        ],
+        weights_directory(settings),
     ):
         raise TokenCrateError(
             f"LLM_JUDGE_SERVER needs the weights {JUDGE_WEIGHTS} "

@@ -24,9 +24,10 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
 # A relative path a manifest names: below its own directory, no `.` or `..`
 # segment, and only characters that survive a rendered Dockerfile line and a
-# shell command unquoted, because the feature renderer writes them there.
-# Every shipped skill path and weights destination fits.
-RELATIVE_PATH_RE = re.compile(r"^[A-Za-z0-9._+@-]+(/[A-Za-z0-9._+@-]+)*$")
+# shell command unquoted, because the feature renderer writes them there;
+# no leading `-`, which a command would read as an option. Every shipped
+# skill path and weights destination fits.
+RELATIVE_PATH_RE = re.compile(r"^[A-Za-z0-9._+@][A-Za-z0-9._+@-]*(/[A-Za-z0-9._+@-]+)*$")
 
 
 def parse_list(value: str, kind: str, pattern: re.Pattern[str] = NAME_RE) -> list[str]:
@@ -44,6 +45,18 @@ def parse_list(value: str, kind: str, pattern: re.Pattern[str] = NAME_RE) -> lis
         if name not in names:
             names.append(name)
     return names
+
+
+def names_list(document: dict, key: str, context: str, valid: re.Pattern[str], what: str) -> tuple[str, ...]:
+    """The names a manifest lists under key, each once, in order; a missing
+    key lists none. A refusal names the entry the pattern rejects."""
+    value = document.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise TokenCrateError(f"{context}: {key} must be a list of strings")
+    for item in value:
+        if not valid.fullmatch(item):
+            raise TokenCrateError(f"{context}: {key} entry is not a {what}: {item!r}")
+    return tuple(dict.fromkeys(value))
 
 
 def read_toml(path: Path, known_keys: set[str], context: str) -> dict:

@@ -145,6 +145,19 @@ def inspect_engine(name: str, env: dict[str, str]) -> EngineFacts:
     return facts
 
 
+def render_group(engine: str, node: str) -> str:
+    """The group an agent container needs to open the render node, as the
+    engine spells it, or empty for a node everyone may read and write.
+    Rootless Podman maps no host group into the container; crun's
+    keep-groups keeps the caller's own, all of them, for access checks.
+    Docker adds the node's group by number (session.render_node refuses
+    group 0)."""
+    info = os.stat(node)
+    if info.st_mode & 0o006 == 0o006:
+        return ""
+    return "keep-groups" if engine == "podman" else str(info.st_gid)
+
+
 @dataclass
 class Engine:
     name: str
@@ -173,6 +186,7 @@ class Engine:
         compose_profiles: tuple[str, ...] = (),
         egress: bool = False,
         memory_network: bool = False,
+        render_node: str = "",
         capture: bool = False,
         check: bool = True,
         stdin: int | None = None,
@@ -180,7 +194,10 @@ class Engine:
     ) -> subprocess.CompletedProcess:
         """Run `engine compose` with the wrapper's file list, from the repository
         root. `stdin` is passed to the subprocess (`subprocess.DEVNULL` keeps a
-        terminal the wrapper may not read from away from the container)."""
+        terminal the wrapper may not read from away from the container).
+        `render_node` is the GPU render node an agent container gets
+        (`session.render_node`), with the group that opens it
+        (`render_group`)."""
         files = ["--file", "compose.yaml"]
         if self.settings.gpu:
             files += ["--file", "compose.gpu.yaml"]
@@ -192,6 +209,11 @@ class Engine:
             files += ["--file", "compose.agent-egress.yaml"]
         if memory_network:
             files += ["--file", "compose.agent-memory.yaml"]
+        group = render_group(self.name, render_node) if render_node else ""
+        if render_node:
+            files += ["--file", "compose.agent-render-node.yaml"]
+        if group:
+            files += ["--file", "compose.agent-render-group.yaml"]
         for profile in compose_profiles:
             files += ["--profile", profile]
         env = self.settings.subprocess_env(**extra)
@@ -201,6 +223,10 @@ class Engine:
         # Podman rejects tmpfs uid=/gid=; U assigns the configured container
         # user. Docker accepts uid=/gid= and does not understand U.
         env["TOKENCRATE_HOME_OWNER"] = "U" if self.name == "podman" else f"uid={env['HOST_UID']},gid={env['HOST_GID']}"
+        if render_node:
+            env["TOKENCRATE_RENDER_NODE"] = render_node
+        if group:
+            env["TOKENCRATE_RENDER_GROUP"] = group
         if self.name == "podman":
             # Podman's OCI output cannot retain Dockerfile SHELL metadata; keep
             # the Bash/pipefail build semantics for every Podman-backed provider.
@@ -455,7 +481,7 @@ def recorded_engine(settings: Settings) -> str:
         return ""
     except (OSError, ValueError) as error:
         raise TokenCrateError(
-            f"cannot read the stack record {path}: {error}; remove it if no stack is running"
+            f"cannot read the record of the running containers {path}: {error}; remove it if no container is running"
         ) from error
     if not isinstance(record, dict) or record.get("project") != settings.project_name:
         return ""
@@ -476,7 +502,7 @@ def requested_engine(settings: Settings) -> str:
 
 def stack_runs_on(recorded: str, requested: str) -> str:
     return (
-        f"the stack runs on {recorded}, not {requested} (build/stack.json); "
+        f"the containers run on {recorded}, not {requested} (build/stack.json); "
         f"run: CONTAINER_ENGINE={recorded} bash bin/tokencrate down"
     )
 

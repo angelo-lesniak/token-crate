@@ -6,6 +6,10 @@ weights = "qwen3.8-27b-ud-q4-k-xl"
 # (262,144 tokens, max_position_embeddings of Qwen/Qwen3.8-27B); a larger
 # slot would need RoPE scaling. The cache grows by about 2.1 GiB per 64K
 # in q8_0, so this profile holds about 6 GiB more than the 128K one.
+# The profile that sets mmproj = false: with the projector, one 256K slot
+# on the abliterated file left 1.3 GiB of an RTX 5090 free after an image
+# request, and llama-server holds this file with 0.5 GiB more (28.1 against
+# 27.6 GiB at 256K without the projector), which would leave about 0.8 GiB.
 [server]
 ctx_size = 262144
 n_predict = 32768
@@ -17,6 +21,7 @@ cache_type_v = "q8_0"
 spec_type = "draft-mtp"
 spec_draft_n_max = 3
 ctx_checkpoints = 32
+mmproj = false
 reasoning_effort = "xhigh"
 reasoning_efforts = ["low", "medium", "xhigh"]
 

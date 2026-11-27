@@ -11,8 +11,8 @@ on the date.
 | --- | --- | --- | --- |
 | [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-11-22 in strict mode | does not apply |
 | [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_GPU=true` | 2026-11-22 | 2026-11-09, Engine 29.9.2 with Docker Compose 5.6.1 |
-| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-13 and 2026-11-14, scripted part, for every profile the pinned build loads except the Qwen3.8-27B ones with several slots, and 2026-11-22 `smoke` and `bench` for those (driver 615.78.08, Podman 6.1.4); 2026-11-23 scripted part for the default and `qwen3.8-27b-q4-mtp-2x128k`; 2026-11-09 for its hands-on checks | does not apply | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-11-25 for `roles` and `coding,guard,judge,roles,todo` without the judge and memory servers, for `coding,guard,judge` beside the judge server, and for `coding,guard,roles` with `--egress`; 2026-11-23 beside the judge and memory servers for `coding`, `coding,metrics`, `coding,web`, `coding,pi-web`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `coding,guard,judge,roles,todo`, `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi, and with `--egress` for `coding`, `coding,guard,judge`, `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi; 2026-11-23 for `coding` with pi-web running, with and without `--egress` | 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `roles,memory,hindsight,metrics`, `coding,pi-web`, and oh-my-pi, without the judge and memory services; 2026-11-22 for `coding,guard,judge,roles,todo`, and, with the memory server, for `roles,guard,memory,hindsight,metrics`, `hindsight,search` with and without `--egress`, and oh-my-pi with and without `--egress` | 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, and oh-my-pi |
+| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-13 and 2026-11-14, scripted part, for every profile the pinned build loads except the Qwen3.8-27B ones with several slots, and 2026-11-22 `smoke` and `bench` for `qwen3.8-27b-q4-mtp-2x96k` (driver 615.78.08, Podman 6.1.4), all without the vision projector; 2026-11-23 scripted part for the default, without the projector; 2026-11-27 `doctor`, an image request, and `bench --long`, with the GPU memory after each, for every Qwen3.8 profile that loads the projector except `qwen3.8-flash-next-q4-uncensored-128k`, and beside the judge server for `qwen3.8-27b-q4-mtp-128k`, `qwen3.8-27b-q4-mtp-2x64k`, and `qwen3.8-27b-q4-uncensored-mtp-128k`; 2026-11-09 for its hands-on checks | does not apply | does not apply |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-11-25 for `roles` and `coding,guard,judge,roles,todo` without the judge and memory servers, for `coding,guard,judge` beside the judge server, and for `coding,guard,roles` with `--egress`; 2026-11-23 beside the judge and memory servers for `coding`, `coding,metrics`, `coding,web`, `coding,pi-web`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `coding,guard,judge,roles,todo`, `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi, and with `--egress` for `coding`, `coding,guard,judge`, `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi; 2026-11-23 for `coding` with pi-web running, with and without `--egress` | 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `roles,memory,hindsight,metrics`, `coding,pi-web`, and oh-my-pi, without the judge and memory services; 2026-11-22 for `coding,guard,judge,roles,todo`, and, with the memory server, for `roles,guard,memory,hindsight,metrics`, `hindsight,search` with and without `--egress`, and oh-my-pi with and without `--egress` | 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,odin`, and oh-my-pi |
 | [Agent home check](#agent-home-check) | 2026-11-23 | 2026-11-22 | 2026-11-09 |
 | [Cross-project containment check](#cross-project-containment-check) | 2026-11-23, with pi-web running, with and without `--egress`, and with online `--memory` sessions | 2026-11-22, with an `--egress` and a `--cloud` UI and with online `--memory` sessions | 2026-09-20, with a `--cloud` UI, Engine 29.8.1 |
 | [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
@@ -33,6 +33,13 @@ No run covers:
   CORS setting, the dashboard services, and the memory server;
 - `glm-5.3-flash-q2-uncensored-64k`, which waits behind the
   [build gate](models.md#build-gate);
+- the projector of `qwen3.8-flash-next-orcarouter-uncensored-q4-k-s`:
+  the GPU memory of `qwen3.8-flash-next-q4-uncensored-128k` with it is
+  an estimate;
+- `qwen3.8-27b-q4-mtp-2x112k`, `qwen3.8-27b-q6-mtp-80k`, and
+  `qwen3.8-27b-q4-uncensored-mtp-240k` loaded under these ids: their
+  settings ran as profiles of other names;
+- MTP drafting in the turns after an image turn;
 - a 16 GB card: `gpt-oss-20b-32k` and `qwen3.8-27b-q3-32k` were
   measured on a 32 GB card;
 - an internal bridge that forwards: no recorded start met one, so the
@@ -60,6 +67,21 @@ No run covers:
 - the loop guard's thresholds in real sessions, the `mcp` feature with a
   server, and `roles` on a live cloud provider;
 - pi-web on Docker Engine and with `--cloud`;
+- the `browser`, `display`, and `godot` features and the `web-game`,
+  `odin-game`, and `godot-game` stacks in a pi session on the GPU host:
+  the model driving `playwright-cli` in the three engines, running
+  windowed programs with `tokencrate-display` and keys, capturing Godot
+  frames, checking a web export, and judging captures by numbers or with
+  the vision projector;
+- the `igpu` feature: its check, a start through the wrapper
+  (podman-compose and Docker Engine), and the `display`, `browser`,
+  `godot`, and `odin` checks beside it; also an AMD GPU other than the
+  Radeon 610M, a render node that only its group may open (the measured
+  one is open to everyone), and a host with several AMD render nodes,
+  which a start refuses;
+- the dashboard exporter's and the stats page's `autoload=false`
+  requests against the running model server: that a profile switched
+  away from stays unloaded while both scrape;
 - Kev-4B's verdicts in real agent sessions;
 - a `--memory` session with `hindsight` and a route out on Docker
   Engine;
@@ -97,7 +119,7 @@ bash bin/tokencrate doctor
 bash bin/tokencrate up --weights qwen3.8-27b-ud-q4-k-xl
 bash bin/tokencrate status
 bash bin/tokencrate smoke
-bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-128k
+bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x112k,qwen3.8-27b-q4-mtp-128k
 ```
 
 Then `smoke --profile` and `bench --profiles` for every other shipped profile

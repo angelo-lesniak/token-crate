@@ -23,6 +23,9 @@ def http_get(url: str, timeout: float = 5) -> str | None:
     try:
         with OPENER.open(url, timeout=timeout) as response:
             return response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as error:
+        error.close()
+        return None
     except (OSError, ValueError):
         return None
 

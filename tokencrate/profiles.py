@@ -70,7 +70,10 @@ INT_KEYS = {
     # model larger than the card); 0 keeps everything on the GPU.
     "n_cpu_moe": 0,
 }
-BOOL_KEYS = ("enable_thinking", "thinking_toggle")
+# mmproj: whether the profile loads the weights' projector file, which the
+# renderer names as it names the model file (default: whether the weights
+# have one).
+BOOL_KEYS = ("enable_thinking", "thinking_toggle", "mmproj")
 CHOICE_KEYS = {
     "flash_attn": FLASH_ATTN_VALUES,
     "cache_type_k": CACHE_TYPES,
@@ -105,6 +108,8 @@ class Profile:
     server: dict
     sampling: dict
     requires: dict
+    # [server] mmproj, or its default: the weights have a projector.
+    mmproj: bool
 
     @property
     def parallel(self) -> int:
@@ -251,9 +256,12 @@ def read_profile(path: Path, weights_catalog: dict) -> Profile:
         raise TokenCrateError(f"{context}: draft-mtp needs weights with mtp = true")
     if (server.get("spec_type", "none") != "none") and "spec_draft_n_max" not in server:
         raise TokenCrateError(f"{context}: a spec_type other than none needs spec_draft_n_max")
+    has_projector = weights_catalog[weights].mmproj is not None
+    if server.get("mmproj") and not has_projector:
+        raise TokenCrateError(f'{context}: mmproj needs weights with a file of role = "mmproj"')
     if server.get("cache_type_v") not in (None, "f16", "bf16") and server.get("flash_attn") == "off":
         raise TokenCrateError(f"{context}: a quantized cache_type_v needs flash_attn on or auto")
-    return Profile(name, description, weights, server, sampling, requires)
+    return Profile(name, description, weights, server, sampling, requires, server.get("mmproj", has_projector))
 
 
 def load_profiles(profiles_dir: Path, weights_catalog: dict) -> list[Profile]:
@@ -295,6 +303,8 @@ def profile_section(profile: Profile, weights, *, startup: bool) -> list[str]:
     pairs: list[tuple[str, object]] = [("model", model_path(weights.main.destination))]
     if weights.chat_template_file:
         pairs.append(("chat-template-file", f"{CHAT_TEMPLATES_IN_CONTAINER}/{weights.chat_template_file}"))
+    if profile.mmproj:
+        pairs.append(("mmproj", model_path(weights.mmproj.destination)))
     if startup:
         pairs.append(("load-on-startup", True))
     pairs += [
@@ -397,12 +407,17 @@ def load(config_dir: Path, pinned_build: int) -> Configuration:
     return Configuration(weights_catalog, tuple(load_profiles(config_dir / "profiles", weights_catalog)), pinned_build)
 
 
-def missing_files(weights, models_root: Path | None) -> list[str]:
+def profile_files(profile: Profile, weights) -> list:
+    """The weights' files the profile loads: the projector only with mmproj."""
+    return [model_file for model_file in weights.files if model_file.role != "mmproj" or profile.mmproj]
+
+
+def missing_files(files, models_root: Path | None) -> list[str]:
     if models_root is None:
         return []
     return [
         model_file.destination
-        for model_file in weights.files
+        for model_file in files
         if not (models_root / Path(*PurePosixPath(model_file.destination).parts)).is_file()
     ]
 
@@ -439,6 +454,7 @@ def agent_models(rendered: list[RenderedProfile]) -> list[dict]:
                 # Whether the template honors enable_thinking=false (Qwen) or
                 # always thinks (gpt-oss harmony).
                 "thinking_toggle": profile.server.get("thinking_toggle", True) is not False,
+                "input": ["text", "image"] if profile.mmproj else ["text"],
             }
         )
     return models_list
@@ -461,7 +477,7 @@ def evaluate(configuration: Configuration, default_profile: str, models_root: Pa
     rendered = []
     for profile in profiles:
         wait = build_wait(weights_catalog[profile.weights], pinned_build)
-        missing = [] if wait else missing_files(weights_catalog[profile.weights], models_root)
+        missing = [] if wait else missing_files(profile_files(profile, weights_catalog[profile.weights]), models_root)
         rendered.append(RenderedProfile(profile, not (wait or missing), missing, wait))
     for item in rendered:
         if item.wait:

@@ -210,12 +210,14 @@ def _storage_facts(settings: Settings) -> list[StorageFact]:
 
 def _set_problems(settings: Settings) -> list[SetProblem]:
     """The names in LLM_FEATURES, LLM_SKILL_SETS, and LLM_SKILLS that do not
-    resolve, worded as the start refuses them. Fetched or not is the start's
-    business: it fetches what it lacks."""
+    resolve, the selected features' skills among them, worded as the start
+    refuses them. Fetched or not is the start's business: it fetches what
+    it lacks."""
     problems = []
+    selected: list[features.Feature] = []
     try:
         # The start's own check, so a UI named here gets the same refusal.
-        features.select(settings.root, settings.get("LLM_FEATURES"))
+        selected = features.select(settings.root, settings.get("LLM_FEATURES"))
     except TokenCrateError as error:
         problems.append(SetProblem("LLM_FEATURES", str(error)))
     try:
@@ -229,15 +231,22 @@ def _set_problems(settings: Settings) -> list[SetProblem]:
             except TokenCrateError as error:
                 problems.append(SetProblem(key, str(error)))
                 return problems
-        skills.resolve(
+        arguments = (
             skills.catalog(settings.config_dir),
             skills.skill_sets(settings.root),
             skills.local_skills(settings.local_skills_dir),
             settings.get("LLM_SKILLS"),
             settings.get("LLM_SKILL_SETS"),
         )
+        skills.resolve(*arguments)
     except TokenCrateError as error:
         problems.append(SetProblem("LLM_SKILLS and LLM_SKILL_SETS", str(error)))
+        return problems
+    # The settings resolve alone, so what still fails comes with the features.
+    try:
+        skills.resolve(*arguments, {entry.name: entry.skills for entry in selected})
+    except TokenCrateError as error:
+        problems.append(SetProblem("LLM_FEATURES", str(error)))
     return problems
 
 

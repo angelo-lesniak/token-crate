@@ -101,7 +101,7 @@ models, sessions, and images. If a command fails, start with
 | Watch the model server over weeks in Grafana | [Dashboard](docs/configuration.md#dashboard) |
 | Pick another profile, write one for another card, or add a GGUF model | [Models and profiles](docs/models.md) |
 | Use oh-my-pi, a cloud model, a browser UI, skills, or network access | [Coding agents and skills](docs/agents.md) |
-| Choose or write a pi toolchain or browser UI | [Features](docs/features.md) |
+| Choose or write a pi toolchain, stack, or browser UI | [Features](docs/features.md) |
 | Understand what leaves the machine | [Privacy and containment](docs/privacy.md) |
 | Change a setting, a storage path, or a port, or update pins | [Configuration](docs/configuration.md) |
 | See what is validated, or validate a change | [Validation](docs/validation.md) |

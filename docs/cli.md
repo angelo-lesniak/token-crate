@@ -15,7 +15,7 @@ General rules:
   [README](../README.md#start-here) lists host tools and engine
   requirements. [Privacy and containment](privacy.md#what-leaves-the-machine)
   lists commands that use the network.
-- While a stack runs, every command uses the engine `up` recorded
+- Between `up` and `down`, every command uses the engine `up` recorded
   ([When a change takes effect](configuration.md#when-a-change-takes-effect)).
 - `--profile <id>` selects a profile instead of `LLM_DEFAULT_PROFILE` for
   `doctor`, `smoke`, `agent`, and `ui`; `bench --profiles <ids>` takes a
@@ -25,14 +25,14 @@ General rules:
   (`--features`, `--skills`, `--skill-sets`, `--weights`, `--profiles`)
   is comma-separated and parsed like the list settings in [The `.env`
   file](configuration.md#the-env-file).
-- The commands that change the stack (`up`, `down`, `ui`, and
+- The commands that start or stop containers (`up`, `down`, `ui`, and
   `smoke --agent`) take one lock per checkout and Compose project,
   `build/locks/<COMPOSE_PROJECT_NAME>.lock`; a waiting command names the
   holder. A terminal `agent` session never takes it: its pre-flight
-  checks refuse on their own when the stack moves. Do not delete
-  `build/locks/`: the lock is an `flock` on the open file, so a command
-  that starts after the deletion takes a new lock and changes the stack
-  while the holder still does.
+  checks refuse on their own when the running containers change. Do not
+  delete `build/locks/`: the lock is an `flock` on the open file, so a
+  command that starts after the deletion takes a new lock and starts or
+  stops containers while the holder still does.
 
 ## init
 
@@ -156,7 +156,7 @@ process's port), until interrupted.
 
 ```text
 bin/tokencrate smoke [--profile id] [--basic]
-bin/tokencrate smoke --agent <pi|omp> [--profile id] [--features names (pi only)] [--ui name (pi only)] [--skills names] [--skill-sets names] [--egress]
+bin/tokencrate smoke --agent <pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] [--skills names] [--skill-sets names] [--egress]
 ```
 
 **Model checks:** without `--agent`, runs the API probes of
@@ -179,7 +179,7 @@ not what the reachable model does. For pi, `--features` overrides
 feature](features.md#write-a-feature)) add one line per feature.
 `--ui <name>` builds that [UI](features.md#uis) into the checked image
 too, so its `check` lines run; the container is still a terminal
-agent's. `--skills` and `--skill-sets` select the skills as for
+agent's. `--skills`, `--skill-sets`, and `--stack` select as for
 [`agent`](#agent).
 UI isolation is tested only while a browser UI runs.
 
@@ -210,7 +210,7 @@ written to `reports/bench-<timestamp>.md`, with the per-iteration
 measurements in `reports/bench-<timestamp>.json`.
 
 ```bash
-bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-128k
+bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x112k,qwen3.8-27b-q4-mtp-128k
 ```
 
 ## stats
@@ -221,8 +221,8 @@ bin/tokencrate stats --serve [--port port] [--since when] [--agent <pi|omp>]
 ```
 
 Summarizes the retained transcripts below `LLM_AGENTS_DIR` ([storage
-layout](configuration.md#storage-layout)), so it works with the stack
-down; each transcript with at least one model answer counts as one
+layout](configuration.md#storage-layout)), so it works with no
+container running; each transcript with at least one model answer counts as one
 session. `smoke --agent` adds nothing, and deleting a project's
 directories removes it from the report. The command reads usage numbers
 and metadata only, never message content; the report carries no
@@ -252,8 +252,8 @@ token rates over the last ten minutes, with GPU tiles when `LLM_GPU` is
 true and `nvidia-smi` is on the host's `PATH`. The rates follow counters
 that llama.cpp advances when a request completes, so a long answer
 shows as one burst at its end. The panel polls only while a page is
-open, with the [dashboard](configuration.md#dashboard)'s two-poll rule,
-so a poll never loads a profile. The server binds loopback only and
+open and, as the [dashboard](configuration.md#dashboard) does, never
+loads a profile. The server binds loopback only and
 answers only requests whose `Host` header names its own address;
 anything local that can open the port can read the report's numbers and
 the live samples. It runs in the foreground until Ctrl-C;
@@ -278,7 +278,7 @@ compactions, changes of model and thinking level, and each answer's
 context, output tokens, and stop reason. A subagent's transcript follows
 its session, labeled `child <id>`. Unlike [`stats`](#stats), the output
 contains conversation text and project paths; nothing is saved, and it
-works with the stack down. Each field is cut to one line of at most 160
+works with no container running. Each field is cut to one line of at most 160
 characters, and control and format characters print as spaces, so transcript text
 cannot change the terminal.
 
@@ -300,24 +300,30 @@ bash bin/tokencrate transcripts --follow --since 30m
 ## agent
 
 ```text
-bin/tokencrate agent <pi|omp> [--profile id] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress] [--cloud] [--memory project|global] [-- args]
+bin/tokencrate agent <pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress] [--cloud] [--memory project|global] [-- args]
 ```
 
 Opens a coding agent in a container with the project directory mounted
 read-write at the same absolute path it has on the host. For pi,
 `--features` overrides `LLM_FEATURES` for this session (an empty string
-selects plain pi); each feature selection has its own image, built
-before its first session ([Features](features.md)). oh-my-pi rejects
-the flag.
+selects plain pi), and a feature brings the features it requires; each
+feature selection has its own image, built before its first session
+([Features](features.md)). oh-my-pi rejects the flag.
 
 The session loads the [skills](agents.md#skills) of the skill sets in
-`LLM_SKILL_SETS` and the skills in `LLM_SKILLS`, plus every skill those
-require. `--skills` and `--skill-sets` replace both settings for this
-session when either is given, so `--skills ''` loads none. A skill is
+`LLM_SKILL_SETS`, the skills in `LLM_SKILLS`, and the skills its
+features name, plus every skill those require. `--skills` and
+`--skill-sets` replace both settings for this session when either is
+given, so `--skills ''` loads only the features' skills and what they
+require. A skill is
 named `<skill>`, or `<source>/<skill>` when the bare name is in several
 sources ([`skills`](#skills)). Before the container starts, the wrapper
 fetches each selected skill that is not fetched yet; a start whose
 skills are all present uses no network.
+
+`--stack <name>` selects a [stack](features.md#stacks) for one launch in
+place of `--features`, `--skill-sets`, and `--skills`; it is refused with
+any of them and for `omp`.
 
 The project defaults to the current directory; `--dir` selects
 another. After symbolic links are resolved, the project directory must:
@@ -392,6 +398,7 @@ and cannot touch.
 bash bin/tokencrate agent pi --dir ~/src/my-project
 bash bin/tokencrate agent omp --profile qwen3.8-27b-q4-mtp-128k --egress --dir ~/src/my-project
 bash bin/tokencrate agent pi --dir ~/src/my-project -- -p "Summarize this repository"
+bash bin/tokencrate agent pi --stack web-game --dir ~/src/my-game
 ```
 
 ## features
@@ -401,13 +408,14 @@ bin/tokencrate features list
 ```
 
 Prints every feature under `config/features` and `local/features`
-with its description, then the current `LLM_FEATURES`.
+with its description and, in brackets, the features it requires and the
+skills it names, then the current `LLM_FEATURES`.
 [Features](features.md) says what a feature is and how to write one.
 
 ## ui
 
 ```text
-bin/tokencrate ui <name> [--profile id] [--features names] [--skills names] [--skill-sets names] [--dir path] [--port port] [--egress] [--cloud]
+bin/tokencrate ui <name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--port port] [--egress] [--cloud]
 bin/tokencrate ui list
 bin/tokencrate ui stop [<name>]
 bin/tokencrate ui logs [<name>]
@@ -418,9 +426,9 @@ bin/tokencrate ui logs [<name>]
 
 `ui <name>` starts one instance of that UI in the background and
 prints its loopback address; a feature name is refused. The image
-contains `LLM_FEATURES`, or `--features` for this launch, plus the
+contains `LLM_FEATURES`, or `--features` or `--stack` for this launch, plus the
 named UI. The project directory, `--profile`, the skill selection
-(`--skills`, `--skill-sets`), and pre-flight checks are those of
+(`--skills`, `--skill-sets`), `--stack`, and pre-flight checks are those of
 [`agent`](#agent). A launch does not remember options from
 an earlier one and replaces only the named UI; other UIs and the model
 server keep running. A terminal session and a UI can use one project
@@ -561,6 +569,17 @@ Prints every skill set under `config/skill-sets` and `local/skill-sets`
 `<source>/<skill>`, then the selection settings. A skill set groups
 skills for one use case; `LLM_SKILL_SETS` and `--skill-sets` select
 sets ([`agent`](#agent)). A set name in both directories is refused.
+
+## stacks
+
+```text
+bin/tokencrate stacks list
+```
+
+Prints every [stack](features.md#stacks) under `config/stacks` and
+`local/stacks` (marked `[local]`) with its description, its features,
+and its skill sets and skills. `--stack` selects one for a pi start
+([`agent`](#agent)). A stack name in both directories is refused.
 
 ## pins
 

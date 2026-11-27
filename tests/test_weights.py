@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import http.server
 import io
@@ -201,8 +202,21 @@ class WeightsTests(unittest.TestCase):
             self.read(MANIFEST_HEAD + file_row("split", "m-00002-of-00002.gguf"))
         with self.assertRaisesRegex(TokenCrateError, "exactly one"):
             self.read(MANIFEST_HEAD + file_row("main", "a.gguf") + file_row("main", "b.gguf"))
-        with self.assertRaisesRegex(TokenCrateError, "role must be one of main, split"):
-            self.read(MANIFEST_HEAD + file_row("mmproj", "mmproj.gguf"))
+        with self.assertRaisesRegex(TokenCrateError, "role must be one of main, split, mmproj"):
+            self.read(MANIFEST_HEAD + file_row("vision", "mmproj.gguf"))
+
+    def test_a_manifest_takes_at_most_one_projector(self):
+        self.assertIsNone(self.read(MANIFEST_HEAD + file_row("main", "a.gguf")).mmproj)
+        weights = self.read(MANIFEST_HEAD + file_row("main", "a.gguf") + file_row("mmproj", "mmproj-F16.gguf"))
+        self.assertEqual(weights.mmproj.destination, "example/model/mmproj-F16.gguf")
+        self.assertEqual(weights.main.source, "a.gguf")
+        with self.assertRaisesRegex(TokenCrateError, 'at most one file may have role = "mmproj"'):
+            self.read(
+                MANIFEST_HEAD
+                + file_row("main", "a.gguf")
+                + file_row("mmproj", "mmproj-F16.gguf")
+                + file_row("mmproj", "mmproj-BF16.gguf")
+            )
 
     def test_split_rows_must_match_the_weights_file(self):
         body = MANIFEST_HEAD + file_row("main", "m-00001-of-00003.gguf") + file_row("split", "m-00002-of-00003.gguf")
@@ -289,6 +303,30 @@ class WeightsTests(unittest.TestCase):
         url_path = "/example/models/resolve/" + "a" * 40 + "/weights/model.gguf"
         self.assertTrue(requests)
         self.assertEqual({(path, token) for path, _, token in requests}, {(url_path, "Bearer fixture-token")})
+
+    def test_fetch_downloads_and_verifies_the_projector_like_the_main_file(self):
+        content, projector = b"small pinned model", b"small projector"
+        weights, model_file = self.fixture_weights(content)
+        mmproj = dataclasses.replace(
+            model_file,
+            role="mmproj",
+            source="weights/mmproj-F16.gguf",
+            destination="example/models/weights/mmproj-F16.gguf",
+            size=len(projector),
+            sha256=hashlib.sha256(projector).hexdigest(),
+        )
+        weights = dataclasses.replace(weights, files=(model_file, mmproj))
+        self.use_hub(
+            self.serve(lambda handler: serve_bytes(handler, projector if "mmproj" in handler.path else content))
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            models_root = Path(directory)
+            self.fetch(weights, models_root, None)
+            self.assertEqual((models_root / mmproj.destination).read_bytes(), projector)
+            (models_root / mmproj.destination).unlink()
+            corrupt = dataclasses.replace(weights, files=(model_file, dataclasses.replace(mmproj, sha256="0" * 64)))
+            with self.assertRaisesRegex(TokenCrateError, "checksum does not match the manifest: .*mmproj-F16.gguf"):
+                self.fetch(corrupt, models_root, None)
 
     def test_interrupted_download_resumes_with_a_range_request(self):
         content = bytes(range(256)) * 64
@@ -704,6 +742,9 @@ class WeightsTests(unittest.TestCase):
                 {"rfilename": "model-00001-of-00002.gguf", "size": 5, "lfs": {"sha256": "1" * 64}},
                 {"rfilename": "model-00002-of-00002.gguf", "size": 6, "lfs": {"sha256": "2" * 64}},
                 {"rfilename": "mmproj-F16.gguf", "size": 7, "lfs": {"sha256": "3" * 64}},
+                {"rfilename": "mmproj-BF16.gguf", "size": 8, "lfs": {"sha256": "4" * 64}},
+                {"rfilename": "Model-mmproj-Q8_0.gguf", "size": 9, "lfs": {"sha256": "5" * 64}},
+                {"rfilename": "mmproj-notes.md", "size": 10},
             ],
         }
         self.addCleanup(setattr, drafts, "hub_json", drafts.hub_json)
@@ -717,7 +758,13 @@ class WeightsTests(unittest.TestCase):
         self.assertIn('role = "main"', text)
         self.assertIn('role = "split"', text)
         self.assertIn('source = "model-00002-of-00002.gguf"', text)
-        self.assertNotIn("mmproj", text)
+        # Each projector is offered commented out, so it is not fetched unasked.
+        self.assertIn('# role = "mmproj"\n', text)
+        self.assertIn('# source = "mmproj-BF16.gguf"\n# size = 8\n# sha256 = "' + "4" * 64 + '"', text)
+        self.assertIn('# source = "mmproj-F16.gguf"\n# size = 7\n# sha256 = "' + "3" * 64 + '"', text)
+        self.assertIn('# source = "Model-mmproj-Q8_0.gguf"\n', text)
+        self.assertNotIn("mmproj-notes.md", text)
+        self.assertNotIn('\nrole = "mmproj"', text)
         self.assertIn('upstream_model = "example/base"', text)
         self.assertIn('name = "TODO: apache-2.0 (example/model)"', text)
         self.assertIn("/blob/" + "d" * 40 + "/README.md", text)
@@ -726,7 +773,16 @@ class WeightsTests(unittest.TestCase):
             manifest.write_text(text, encoding="utf-8")
             weights = models.read_manifest(manifest)
         self.assertEqual(len(weights.splits), 1)
+        self.assertIsNone(weights.mmproj)
         self.assertEqual(json.dumps(weights.main.destination), '"example/model/model-00001-of-00002.gguf"')
+        # Uncommenting one projector gives a valid manifest that names it.
+        offered = text.split("# [[file]]")
+        offered[-1] = "\n".join(line.removeprefix("# ") for line in offered[-1].splitlines())
+        uncommented = "# [[file]]".join(offered[:-1]) + "[[file]]" + offered[-1] + "\n"
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "draft.toml"
+            manifest.write_text(uncommented, encoding="utf-8")
+            self.assertEqual(models.read_manifest(manifest).mmproj.source, "mmproj-F16.gguf")
 
     def test_draft_without_a_card_license_falls_back_to_a_placeholder(self):
         payload = {"sha": "d" * 40, "siblings": [{"rfilename": "m.gguf", "size": 5, "lfs": {"sha256": "1" * 64}}]}
