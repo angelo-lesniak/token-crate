@@ -1,10 +1,11 @@
 name: "${COMPOSE_PROJECT_NAME:?exported by bin/tokencrate from .env}"
 
-# Interpolation: every setting of .env.example and the four values the
-# wrapper derives (HOST_UID, HOST_GID, TOKENCRATE_ROOT, TOKENCRATE_HOME_OWNER)
-# are required (`:?`): bin/tokencrate exports each on every Compose call,
-# and tests/podman-compose.sh and tests/static.sh export the documented
-# defaults for a render. The variables one agent or UI start sets
+# Interpolation: every setting of .env.example and the five values the
+# wrapper derives (HOST_UID, HOST_GID, TOKENCRATE_ROOT, TOKENCRATE_HOME_OWNER,
+# TOKENCRATE_JUDGE_TIMEOUT_MS) are required (`:?`): bin/tokencrate exports
+# each on every Compose call, and tests/podman-compose.sh and
+# tests/static.sh export the documented defaults for a render. The
+# variables one agent or UI start sets
 # (LLM_AGENT_PROJECT_DIR, TOKENCRATE_AGENT_HOME, TOKENCRATE_PROFILE,
 # TOKENCRATE_FEATURES_TAG, TOKENCRATE_AGENT_PIDS_LIMIT, TOKENCRATE_UI_*)
 # and the label `up` sets (TOKENCRATE_CONFIG_SHA256) keep an inert
@@ -148,6 +149,9 @@ x-agent-environment: &agent-environment
   # whose resolver could send the name off the machine; the wrapper passes
   # such a start the judge's address on the default network instead.
   TOKENCRATE_JUDGE_URL: http://judge:8080
+  # How long the judge feature waits for an answer: longer on the slower
+  # devices the judge service may run on (devices.JUDGE_TIMEOUT_MS).
+  TOKENCRATE_JUDGE_TIMEOUT_MS: "${TOKENCRATE_JUDGE_TIMEOUT_MS:?set by bin/tokencrate}"
   TOKENCRATE_PROJECT_DIR: "${LLM_AGENT_PROJECT_DIR:-/workspace}"
   # Optional settings: unset unless .env names an identity.
   GIT_AUTHOR_NAME: "${GIT_AUTHOR_NAME:-}"
@@ -156,15 +160,25 @@ x-agent-environment: &agent-environment
   GIT_COMMITTER_EMAIL: "${GIT_AUTHOR_EMAIL:-}"
 
 services:
+  # The model server, as it runs on the CPU (LLM_DEVICE=cpu). For a GPU the
+  # wrapper adds the overlay of the device's backend after this file
+  # (engine.model_files): compose.llama-cuda.yaml for nvidia,
+  # compose.llama-vulkan.yaml or compose.llama-rocm.yaml for amd, each with
+  # its image and device; compose.llama-render-group.yaml adds the group
+  # that opens an AMD node not everyone may open.
   llama:
     # Every image tag is interpolated from pins.env (--env-file).
-    image: "tokencrate/llama:${LLAMA_CPP_TAG:?pin it in pins.env}"
+    image: "tokencrate/llama:${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
     build:
       context: .
       dockerfile: services/llama/Dockerfile
+      # A device overlay names its own pins. podman-compose appends an
+      # overlay's args to these instead of replacing them, and Podman keeps
+      # the last value of a repeated build argument (tests/podman-compose.sh
+      # checks the build gets the overlay's).
       args:
-        LLAMA_CPP_TAG: "${LLAMA_CPP_TAG:?pin it in pins.env}"
-        LLAMA_CPP_DIGEST: "${LLAMA_CPP_DIGEST:?pin it in pins.env}"
+        LLAMA_CPP_TAG: "${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
+        LLAMA_CPP_DIGEST: "${LLAMA_CPP_CPU_DIGEST:?pin it in pins.env}"
     <<: *hardened
     restart: "${RESTART_POLICY:?exported by bin/tokencrate from .env}"
     # Model servers unload in seconds; a minute covers a busy one.
@@ -176,8 +190,6 @@ services:
       # Published on loopback only; no setting widens it. Container port 8080
       # must match the --port of the router in services/llama/Dockerfile.
       - "127.0.0.1:${LLM_PORT:?exported by bin/tokencrate from .env}:8080"
-    # The GPU device request lives in compose.gpu.yaml so CPU-only checks can
-    # run the same image without a CDI device.
     networks: [default, agents, ui, dashboard]
     volumes:
       - &models-mount
@@ -197,9 +209,10 @@ services:
         source: ./config/llama/ui-config.json
         target: /etc/tokencrate/ui-config.json
         read_only: true
-    # The judge service runs the same server with the same environment.
+    # The judge service runs the same server with the same environment;
+    # the CUDA overlays add NVIDIA's.
     environment: &llama-environment
-      # CDI is the only device source; the base image's inherited
+      # CDI is the only device source; an image's inherited
       # NVIDIA_VISIBLE_DEVICES=all must not inject a second device set.
       NVIDIA_VISIBLE_DEVICES: void
       # llama.cpp offline mode for the router and every model server it
@@ -211,13 +224,7 @@ services:
       # the server acts on, which docs/privacy.md states). The built-in UI
       # is same-origin and needs no CORS.
       LLAMA_ARG_CORS_ORIGINS: localhost
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility
-      # The CUDA backend runs every fp32 GEMM as TF32 unless told otherwise;
-      # on GLM-5.3-Flash that dropped top-1 agreement from 0.9995 to 0.896
-      # (llama.cpp pull request 27754). Harmless for the profiles that run today.
-      NVIDIA_TF32_OVERRIDE: "0"
       HOME: /tmp
-      CUDA_CACHE_PATH: /tmp/cuda-cache
       LLAMA_CACHE: /tmp/llama-cache
     labels:
       # SHA-256 of the rendered build/models.ini the container was started
@@ -228,15 +235,22 @@ services:
 
   # The decision model of the judge feature (Compose profile `judge`, which `up`
   # starts after the model when LLM_JUDGE_SERVER is true): a second
-  # llama-server from the llama image, without the router, that serves
-  # Kev-4B (weights kev-4b-q4-k-m) for /v1/systemone on the GPU beside
-  # the default profile. It sits on `agents` and `ui`, the networks of the
+  # llama-server from a llama image, without the router, that serves
+  # Kev-4B (weights kev-4b-q4-k-m) for /v1/systemone beside the default
+  # profile. As written here it runs on the CPU; for a GPU the wrapper adds
+  # the overlay of LLM_JUDGE_DEVICE's backend (compose.judge-<backend>.yaml)
+  # as it does for llama. It sits on `agents` and `ui`, the networks of the
   # offline sessions and the browser UIs, and on the default network, where
   # sessions and UIs with a route out reach it by address, as they reach
   # llama. It keeps no state, holds no secret, and calls out to nothing.
-  # The GPU device comes from compose.gpu.yaml, as for llama.
   judge:
-    image: "tokencrate/llama:${LLAMA_CPP_TAG:?pin it in pins.env}"
+    image: "tokencrate/llama:${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
+    build:
+      context: .
+      dockerfile: services/llama/Dockerfile
+      args:
+        LLAMA_CPP_TAG: "${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
+        LLAMA_CPP_DIGEST: "${LLAMA_CPP_CPU_DIGEST:?pin it in pins.env}"
     profiles: ["judge"]
     <<: *hardened
     restart: "${RESTART_POLICY:?exported by bin/tokencrate from .env}"
@@ -251,7 +265,10 @@ services:
        "--ctx-size", "8192", "--parallel", "1", "--gpu-layers", "all", "--fit", "off", "--no-webui", "--no-slots"]
     volumes:
       - *models-mount
-    environment: *llama-environment
+    # A mapping of its own: an overlay that adds to llama's must not reach
+    # the judge's, which a shared YAML alias would let it do.
+    environment:
+      <<: *llama-environment
 
   agent-pi:
     <<: [*agent-common, *agent-pi-image]
@@ -493,9 +510,9 @@ services:
         read_only: true
 
   # The GPU's own numbers for the dashboard (Compose profile `dashboard-gpu`, which
-  # `up` adds to the dashboard services when LLM_GPU is true): NVIDIA's
+  # `up` adds to the dashboard services when LLM_DEVICE is nvidia): NVIDIA's
   # dcgm-exporter with its default counters, on the CDI device from
-  # compose.gpu.yaml, as the host user like every service. Its image
+  # compose.llama-cuda.yaml, as the host user like every service. Its image
   # declares root and NVIDIA_VISIBLE_DEVICES=all; neither is needed, and
   # the llama service's `void` keeps CDI the only device source.
   gpu-exporter:

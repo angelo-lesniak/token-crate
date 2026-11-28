@@ -10,8 +10,10 @@ import re
 import socket
 import stat
 import subprocess
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from tests.support import Scratch
@@ -59,25 +61,33 @@ class EngineTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "drops CDI GPU devices"):
             engine.detect(self.settings(CONTAINER_ENGINE="podman", FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN="true"))
         cpu = engine.detect(
-            self.settings(CONTAINER_ENGINE="podman", FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN="true", LLM_GPU="false")
+            self.settings(CONTAINER_ENGINE="podman", FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN="true", LLM_DEVICE="cpu")
         )
         self.assertEqual(cpu.name, "podman")
+        # A judge on nvidia needs the CDI devices too, but only when it runs.
+        judged = {"FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN": "true", "LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "nvidia"}
+        engine.detect(self.settings(CONTAINER_ENGINE="podman", **judged))
+        with self.assertRaisesRegex(TokenCrateError, "drops CDI GPU devices"):
+            engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_JUDGE_SERVER="true", **judged))
 
     def test_compose_file_list_follows_gpu_engine_and_egress(self) -> None:
         docker = engine.detect(self.settings(CONTAINER_ENGINE="docker"))
         trace = docker.compose("ps", capture=True).stdout
+        self.assertIn("--file compose.yaml --file compose.docker.yaml --env-file pins.env ps", trace)
+        trace = docker.compose("up", "llama", model_overlays=True, capture=True).stdout
         self.assertIn(
-            "--file compose.yaml --file compose.gpu.yaml --file compose.docker.yaml --env-file pins.env ps", trace
+            "--file compose.yaml --file compose.llama-cuda.yaml --file compose.docker.yaml --env-file pins.env up",
+            trace,
         )
         self.assertNotIn("compose.podman.yaml", trace)
-        podman = engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_GPU="false"))
+        podman = engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_DEVICE="cpu"))
         trace = podman.compose("ps", compose_profiles=("agent-pi",), egress=True, capture=True).stdout
         self.assertIn(
             "--file compose.yaml --file compose.podman.yaml --file compose.agent-egress.yaml "
             "--profile agent-pi --env-file pins.env ps",
             trace,
         )
-        self.assertNotIn("compose.gpu.yaml", trace)
+        self.assertNotIn("compose.llama-", trace)
         self.assertNotIn("compose.docker.yaml", trace)
         self.assertNotIn("compose.agent-memory.yaml", trace)
         # The memory overlay comes last: it replaces the networks the egress overlay set.
@@ -90,6 +100,168 @@ class EngineTests(unittest.TestCase):
             capture=True,
         ).stdout
         self.assertIn("--file compose.agent-egress.yaml --file compose.agent-memory.yaml --profile agent-pi", trace)
+
+    def amd_host(self, mode: int = 0o666, kfd: int | None = None, gfx_target_version: int = 100306) -> Path:
+        """A sysfs and /dev tree with one AMD render node (renderD128, 226:128)
+        of `mode`, group 989, and with `kfd` a compute node of that mode,
+        group 990, whose topology names the render node's gfx target."""
+        root = Path(tempfile.mkdtemp(dir=self.scratch.tmp))
+        device = root / "sys/class/drm/renderD128"
+        (device / "device").mkdir(parents=True)
+        (device / "device" / "vendor").write_text("0x1002\n")
+        (device / "dev").write_text("226:128\n")
+        (root / "dev/dri").mkdir(parents=True)
+        (root / "dev/dri/renderD128").touch()
+        (root / "dev/kfd").touch()
+        node = root / "sys/class/kfd/kfd/topology/nodes/1"
+        node.mkdir(parents=True)
+        (node / "properties").write_text(f"gfx_target_version {gfx_target_version}\ndrm_render_minor 128\n")
+        nodes = {
+            str(root / "dev/dri/renderD128"): (mode, 989, os.makedev(226, 128)),
+            str(root / "dev/kfd"): (kfd, 990, os.makedev(235, 0)),
+        }
+        real_stat = os.stat
+
+        def fake_stat(path, *args, **kwargs):
+            if str(path) in nodes:
+                node_mode, gid, rdev = nodes[str(path)]
+                if node_mode is None:
+                    raise FileNotFoundError(path)
+                result = list(real_stat(root))
+                result[stat.ST_MODE], result[stat.ST_GID] = stat.S_IFCHR | node_mode, gid
+                return os.stat_result((*result[:10],), {"st_rdev": rdev})
+            return real_stat(path, *args, **kwargs)
+
+        for target, value in (
+            ("tokencrate.devices.DRM_CLASS", root / "sys/class/drm"),
+            ("tokencrate.devices.DRI_DIRECTORY", root / "dev/dri"),
+            ("tokencrate.devices.KFD", root / "dev/kfd"),
+            ("tokencrate.devices.KFD_TOPOLOGY", root / "sys/class/kfd/kfd/topology/nodes"),
+        ):
+            patcher = patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for target in ("tokencrate.devices.os.stat", "tokencrate.engine.os.stat"):
+            patcher = patch(target, side_effect=fake_stat)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch("tokencrate.devices.os.access", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return root
+
+    def model_compose(self, name: str, **overrides: str) -> tuple[list[str], dict[str, str]]:
+        """The model-service overlays and the variables of one Compose call."""
+        selected = engine.detect(self.settings(CONTAINER_ENGINE=name, **overrides))
+        with patch("tokencrate.engine._run") as run:
+            run.return_value.returncode = 0
+            selected.compose("up", model_overlays=True)
+        command, environment = run.call_args.args[:2]
+        files = [value for flag, value in zip(command, command[1:], strict=False) if flag == "--file"]
+        return files, environment
+
+    def test_the_model_overlays_follow_each_services_device(self) -> None:
+        # compose.yaml is the CPU configuration of both services; each
+        # service on a GPU gets its backend's overlay, the judge only when it
+        # runs, before the engine's overlay. The judge runs on the CPU unless
+        # LLM_JUDGE_DEVICE names a GPU.
+        root = self.amd_host()
+        node = str(root / "dev/dri/renderD128")
+        judge_on_amd = {"LLM_AMD_BACKEND": "vulkan", "LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "amd"}
+        for name, overrides, expected in (
+            ("podman", {}, ["compose.llama-cuda.yaml"]),
+            ("docker", {"LLM_JUDGE_SERVER": "true"}, ["compose.llama-cuda.yaml"]),
+            (
+                "podman",
+                {"LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "nvidia"},
+                ["compose.llama-cuda.yaml", "compose.judge-cuda.yaml"],
+            ),
+            ("docker", {"LLM_DEVICE": "cpu"}, []),
+            ("podman", {"LLM_DEVICE": "cpu", "LLM_JUDGE_SERVER": "true"}, []),
+            (
+                "podman",
+                {"LLM_DEVICE": "amd", **judge_on_amd},
+                ["compose.llama-vulkan.yaml", "compose.judge-vulkan.yaml"],
+            ),
+            (
+                "docker",
+                {"LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "amd", "LLM_JUDGE_SERVER": "true"},
+                ["compose.judge-vulkan.yaml"],
+            ),
+        ):
+            with self.subTest(engine=name, **overrides):
+                files, environment = self.model_compose(name, **overrides)
+                engine_overlay = f"compose.{name}.yaml"
+                self.assertEqual(files[: files.index(engine_overlay)], ["compose.yaml", *expected])
+                on_amd = any(file.endswith("vulkan.yaml") for file in expected)
+                self.assertEqual(environment.get("TOKENCRATE_AMD_RENDER_NODE"), node if on_amd else None)
+                self.assertNotIn("TOKENCRATE_AMD_RENDER_GROUP", environment)
+
+    def test_the_judge_timeout_follows_the_judges_device(self) -> None:
+        for overrides, timeout in (
+            ({}, "60000"),
+            ({"LLM_JUDGE_DEVICE": "nvidia"}, "5000"),
+            ({"LLM_DEVICE": "cpu"}, "60000"),
+            ({"LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "amd"}, "180000"),
+        ):
+            with self.subTest(**overrides):
+                self.assertEqual(self.model_compose("docker", **overrides)[1]["TOKENCRATE_JUDGE_TIMEOUT_MS"], timeout)
+
+    def test_an_amd_node_not_everyone_may_open_adds_a_group_per_service_on_it(self) -> None:
+        self.amd_host(mode=0o660)
+        amd = {"LLM_DEVICE": "amd", "LLM_AMD_BACKEND": "vulkan", "LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "amd"}
+        for name, group in (("podman", "keep-groups"), ("docker", "989")):
+            with self.subTest(engine=name):
+                files, environment = self.model_compose(name, **amd)
+                self.assertEqual(
+                    files[1:5],
+                    [
+                        "compose.llama-vulkan.yaml",
+                        "compose.judge-vulkan.yaml",
+                        "compose.llama-render-group.yaml",
+                        "compose.judge-render-group.yaml",
+                    ],
+                )
+                self.assertEqual(environment["TOKENCRATE_AMD_RENDER_GROUP"], group)
+        files, _ = self.model_compose("podman", **{**amd, "LLM_JUDGE_DEVICE": "nvidia"})
+        self.assertEqual(
+            files[1:4], ["compose.llama-vulkan.yaml", "compose.judge-cuda.yaml", "compose.llama-render-group.yaml"]
+        )
+
+    def test_auto_chooses_rocm_only_for_a_supported_gpu_with_a_usable_compute_node(self) -> None:
+        amd = {"LLM_DEVICE": "amd"}
+        for kfd, version, backend in (
+            (0o666, 110000, "rocm"),
+            (None, 110000, "vulkan"),
+            (0o666, 100306, "vulkan"),
+        ):
+            with self.subTest(kfd=kfd, gfx_target_version=version):
+                self.amd_host(kfd=kfd, gfx_target_version=version)
+                self.assertEqual(self.model_compose("podman", **amd)[0][1], f"compose.llama-{backend}.yaml")
+        # Set explicitly, ROCm is refused without the compute node, and on
+        # Docker when it and the render node need different groups.
+        self.amd_host(kfd=None)
+        with self.assertRaisesRegex(TokenCrateError, "LLM_DEVICE=amd with the ROCm backend: .*kfd does not exist"):
+            self.model_compose("podman", LLM_AMD_BACKEND="rocm", **amd)
+        self.amd_host(mode=0o660, kfd=0o660)
+        files, environment = self.model_compose("podman", LLM_AMD_BACKEND="rocm", **amd)
+        self.assertEqual(files[1:3], ["compose.llama-rocm.yaml", "compose.llama-render-group.yaml"])
+        self.assertEqual(environment["TOKENCRATE_AMD_RENDER_GROUP"], "keep-groups")
+        with self.assertRaisesRegex(TokenCrateError, r"open to different groups \(989, 990\), and Docker adds one"):
+            self.model_compose("docker", LLM_AMD_BACKEND="rocm", **amd)
+
+    def test_amd_without_an_amd_render_node_is_refused_naming_the_setting(self) -> None:
+        root = self.amd_host()
+        (root / "sys/class/drm/renderD128/device/vendor").write_text("0x10de\n")
+        with self.assertRaisesRegex(TokenCrateError, "^LLM_DEVICE=amd needs the render node of an AMD GPU"):
+            self.model_compose("docker", LLM_DEVICE="amd")
+        # A call that starts no model service looks no device up, so a
+        # session, a status, or `down` works when the GPU is gone.
+        selected = engine.detect(self.settings(CONTAINER_ENGINE="docker", LLM_DEVICE="amd", LLM_JUDGE_SERVER="true"))
+        trace = selected.compose("config", capture=True).stdout
+        self.assertIn("--file compose.yaml --file compose.docker.yaml --env-file pins.env config", trace)
+        result = self.scratch.run("down", LLM_DEVICE="amd", LLM_JUDGE_SERVER="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_a_render_node_adds_its_overlay_and_a_group_only_when_not_everyone_may_open_it(self) -> None:
         # Docker gets the node's own group id, rootless Podman the caller's

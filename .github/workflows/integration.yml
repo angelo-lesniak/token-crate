@@ -51,8 +51,8 @@ concurrency:
 
 jobs:
   integration:
-    # No GPU on the runner: the same images serve the fixture models on the
-    # CPU and the wrapper runs its real commands against them. Each matrix
+    # No GPU on the runner: the CPU image serves the fixture models and the
+    # wrapper runs its real commands against them. Each matrix
     # job starts its own stack and runs the tests that CI_JOBS in
     # tests/integration.py assigns to it; features-a and features-b split the
     # feature selections (SELECTION_JOBS), so each image is built once a run.
@@ -65,7 +65,7 @@ jobs:
     timeout-minutes: 60
     env:
       CONTAINER_ENGINE: docker
-      LLM_GPU: "false"
+      LLM_DEVICE: cpu
       TOKENCRATE_CI_JOB: ${{ matrix.job }}
       # Output reaches the log as it happens, so its timestamps are true.
       PYTHONUNBUFFERED: "1"

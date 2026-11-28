@@ -570,6 +570,7 @@ class RenderNodeTests(unittest.TestCase):
             with (
                 mock.patch("tokencrate.session.render_node", return_value="/dev/dri/renderD128") as found,
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
             ):
                 launch = session.plan(settings, engine, None, "pi", "", self.scratch.project, feature_names="igpu")
             self.assertEqual([entry.name for entry in found.call_args.args[0]], ["display", "igpu"])
@@ -579,6 +580,23 @@ class RenderNodeTests(unittest.TestCase):
             # The build needs no device.
             launch.build(engine)
             self.assertNotIn("render_node", engine.compose.call_args.kwargs)
+            # A model service on the same GPU is a warning, not a refusal.
+            self.assertNotIn("shares the AMD GPU", stderr.getvalue())
+            settings = env.load(
+                self.scratch.root,
+                self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k", LLM_DEVICE="amd"),
+            )
+            with (
+                mock.patch("tokencrate.session.render_node", return_value="/dev/dri/renderD128"),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                session.plan(settings, engine, None, "pi", "", self.scratch.project, feature_names="igpu")
+            self.assertIn(
+                "TokenCrate: igpu shares the AMD GPU with a model service on amd: rendering and the model slow each "
+                "other, and the model's memory (GTT on an integrated GPU) leaves less for rendering.\n",
+                stderr.getvalue(),
+            )
             # oh-my-pi has no features, so it never asks.
             with mock.patch("tokencrate.session.render_node", return_value="") as found:
                 launch = session.plan(settings, engine, None, "omp", "", self.scratch.project)

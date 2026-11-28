@@ -1,5 +1,5 @@
 schema = 1
-description = "The host's AMD integrated GPU in the agent container: Vulkan on RADV, on the virtual display of `display` too, OpenGL on Zink for programs that set GALLIUM_DRIVER=zink, and a Playwright configuration that runs Chromium's WebGL and WebGPU on it"
+description = "The host's AMD integrated GPU in the agent container: Vulkan on RADV, on the virtual display of `display` too, OpenGL on Zink for programs that set GALLIUM_DRIVER=zink, and a Playwright configuration that runs Chromium's WebGPU on it"
 brings = "AMD iGPU: Vulkan on RADV"
 # A start passes the one render node whose PCI vendor is AMD's and refuses
 # without one (session.render_node); no other GPU reaches the container.
@@ -7,8 +7,8 @@ render_node = "amd"
 # What renders on the iGPU is shown in a window, and display brings Mesa's
 # RADV and Zink drivers (mesa-vulkan-drivers, libgl1-mesa-dri) with Xvfb.
 requires = ["display"]
-# Chromium's flags for ANGLE on Vulkan; the set that adds
-# --use-vulkan=native broke WebGL and WebGPU in new headless mode.
+# The browser feature's Chromium renders WebGL on Vulkan's first device;
+# igpu.json adds the two flags beside which Dawn chose the iGPU for WebGPU.
 build = [
   "install -D -m 0644 igpu.json /etc/playwright/igpu.json",
 ]
@@ -28,7 +28,7 @@ check = [
   'tokencrate-display run --wait -- sh -c "GALLIUM_DRIVER=zink glxinfo -B | grep -q \"OpenGL renderer string: zink .*RADV\"" >/dev/null',
   'echo "$(ls /dev/dri) is the only GPU node; Vulkan selects RADV and draws windows on Xvfb, and OpenGL on Zink runs on RADV"',
 ]
-note = "Vulkan runs on the AMD iGPU, in windows too. OpenGL stays on the CPU; `GALLIUM_DRIVER=zink` moves it to the iGPU but blanks captures of its windows: only for programs that save their own frames. Chromium WebGL/WebGPU: `playwright-cli open --browser=chromium --config=/etc/playwright/igpu.json <url>`."
+note = "Vulkan runs on the AMD iGPU, in windows too. OpenGL stays on the CPU; `GALLIUM_DRIVER=zink` moves it to the iGPU but blanks captures of its windows: only for programs that save their own frames. Chromium renders WebGL on it; WebGPU: `--config=/etc/playwright/igpu.json`."
 
 # Xvfb has no DRI3, so RADV presents through its software WSI. OpenGL is
 # not moved: Zink renders on RADV, but its windows' content never reaches

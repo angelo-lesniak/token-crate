@@ -38,10 +38,10 @@ class SettingsTests(unittest.TestCase):
         # Deleting a line from .env changes nothing: the value comes from
         # .env.example, and a checkout without that file is refused.
         settings = env.load(self.tmp, {})
-        self.assertEqual(settings.default_profile, "qwen3.8-27b-q4-mtp-128k")
+        self.assertEqual(settings.default_profile, "qwen3.8-27b-q4-mtp-240k")
         self.assertEqual(settings.get("LLM_SKILL_SETS"), "core")
         self.assertEqual(settings.get("CONTAINER_ENGINE"), "")
-        self.assertTrue(settings.gpu)
+        self.assertEqual((settings.device, settings.judge_device, settings.amd_backend), ("nvidia", "cpu", "auto"))
         self.assertNotIn("HF_TOKEN", settings.defaults)
         (self.tmp / ".env.example").unlink()
         with self.assertRaisesRegex(TokenCrateError, "no settings reference"):
@@ -168,26 +168,69 @@ class SettingsTests(unittest.TestCase):
     def test_pins_cannot_be_overridden_from_the_shell_or_env_file(self) -> None:
         self.write_env("PI_VERSION=from-file\n")
         with contextlib.redirect_stderr(io.StringIO()):
-            settings = env.load(self.tmp, {"LLAMA_CPP_TAG": "from-shell"})
+            settings = env.load(self.tmp, {"LLAMA_CPP_CPU_TAG": "from-shell"})
         subprocess_env = settings.subprocess_env()
         for key in PIN_KEYS:
             self.assertNotIn(key, subprocess_env)
 
-    def test_the_pinned_llama_build_is_the_tag_suffix(self) -> None:
-        self.assertEqual(env.pinned_llama_build({"LLAMA_CPP_TAG": "server-cuda13-b10920"}), 10920)
-        # The shipped tag must carry a build number; the number itself moves
-        # with every upgrade.
-        shipped = env.load_pins(SOURCE_ROOT / "pins.env")["LLAMA_CPP_TAG"]
-        self.assertGreater(env.pinned_llama_build({"LLAMA_CPP_TAG": shipped}), 0)
+    def test_the_pinned_llama_build_is_the_one_tag_suffix_of_every_backend(self) -> None:
+        tags = {
+            "LLAMA_CPP_CUDA_TAG": "server-cuda13-b10920",
+            "LLAMA_CPP_VULKAN_TAG": "server-vulkan-b10920",
+            "LLAMA_CPP_ROCM_TAG": "server-rocm-b10920",
+            "LLAMA_CPP_CPU_TAG": "server-b10920",
+        }
+        self.assertEqual(env.pinned_llama_build(tags), 10920)
+        # The shipped tags must carry one build number; the number itself
+        # moves with every upgrade.
+        shipped = env.load_pins(SOURCE_ROOT / "pins.env")
+        self.assertGreater(env.pinned_llama_build(shipped), 0)
         for tag in ("server-cuda13", "server-cuda13-b0", "b10920-cuda13", ""):
-            with self.assertRaisesRegex(TokenCrateError, "must end in the llama.cpp build number"):
-                env.pinned_llama_build({"LLAMA_CPP_TAG": tag})
+            with self.assertRaisesRegex(TokenCrateError, "LLAMA_CPP_CUDA_TAG must end in the llama.cpp build number"):
+                env.pinned_llama_build({**tags, "LLAMA_CPP_CUDA_TAG": tag})
+        with self.assertRaisesRegex(TokenCrateError, "LLAMA_CPP_ROCM_TAG must end in the llama.cpp build number"):
+            env.pinned_llama_build({key: value for key, value in tags.items() if key != "LLAMA_CPP_ROCM_TAG"})
+        with self.assertRaisesRegex(
+            TokenCrateError,
+            "^the llama.cpp pins must name one build: LLAMA_CPP_CUDA_TAG b10920, LLAMA_CPP_VULKAN_TAG b10921, "
+            "LLAMA_CPP_ROCM_TAG b10920, LLAMA_CPP_CPU_TAG b10920$",
+        ):
+            env.pinned_llama_build({**tags, "LLAMA_CPP_VULKAN_TAG": "server-vulkan-b10921"})
         # load_pins refuses a tag without the suffix, so the renderer's
         # comparison and the Dockerfile's assertion read the same number.
-        pins = (SOURCE_ROOT / "pins.env").read_text().replace(shipped, "server-cuda13-latest")
+        cpu = shipped["LLAMA_CPP_CPU_TAG"]
+        pins = (SOURCE_ROOT / "pins.env").read_text().replace(f"={cpu}\n", "=server-latest\n")
         (self.tmp / "pins.env").write_text(pins)
-        with self.assertRaisesRegex(TokenCrateError, "must end in the llama.cpp build number"):
+        with self.assertRaisesRegex(TokenCrateError, "LLAMA_CPP_CPU_TAG must end in the llama.cpp build number"):
             env.load_pins(self.tmp / "pins.env")
+
+    def test_the_devices_take_their_choices_and_the_judge_stays_on_the_cpu(self) -> None:
+        settings = env.load(self.tmp, {"LLM_DEVICE": "amd", "LLM_AMD_BACKEND": "vulkan"})
+        self.assertEqual((settings.device, settings.judge_device, settings.amd_backend), ("amd", "cpu", "vulkan"))
+        settings = env.load(self.tmp, {"LLM_DEVICE": "nvidia", "LLM_JUDGE_DEVICE": "amd"})
+        self.assertEqual((settings.device, settings.judge_device), ("nvidia", "amd"))
+        # The judge counts only when its service is on.
+        self.assertTrue(settings.uses("nvidia"))
+        self.assertFalse(settings.uses("cpu"))
+        self.assertTrue(env.load(self.tmp, {"LLM_JUDGE_SERVER": "true"}).uses("cpu"))
+        for key, value, choices in (
+            ("LLM_DEVICE", "gpu", "'nvidia', 'amd', 'cpu'"),
+            ("LLM_DEVICE", "", "'nvidia', 'amd', 'cpu'"),
+            ("LLM_JUDGE_DEVICE", "NVIDIA", "'nvidia', 'amd', 'cpu'"),
+            ("LLM_JUDGE_DEVICE", "", "'nvidia', 'amd', 'cpu'"),
+            ("LLM_AMD_BACKEND", "hip", "'auto', 'vulkan', 'rocm'"),
+        ):
+            with self.subTest(key=key, value=value):
+                with self.assertRaisesRegex(TokenCrateError, f"^{key} must be one of {choices}, not '{value}'$"):
+                    env.load(self.tmp, {key: value})
+
+    def test_llm_gpu_is_refused_with_its_replacement(self) -> None:
+        message = r"^LLM_GPU was replaced by LLM_DEVICE \(LLM_GPU=false is LLM_DEVICE=cpu\)$"
+        with self.assertRaisesRegex(TokenCrateError, message):
+            env.load(self.tmp, {"LLM_GPU": "false"})
+        self.write_env("LLM_GPU=true\n")
+        with self.assertRaisesRegex(TokenCrateError, message):
+            env.load(self.tmp, {})
 
     def test_env_file_values_reach_subprocesses_and_quotes_are_stripped(self) -> None:
         self.write_env("GIT_AUTHOR_NAME=\"Ada Lovelace\"\nexport LLM_TMPFS_SIZE='3g'\n# comment\n\n")
@@ -223,7 +266,6 @@ class SettingsTests(unittest.TestCase):
 
     def test_the_wrappers_switches_accept_eight_words_and_refuse_the_rest(self) -> None:
         for word, expected in (("1", True), ("YES", True), (" on ", True), ("0", False), ("No", False), ("off", False)):
-            self.assertEqual(env.load(self.tmp, {"LLM_GPU": word}).gpu, expected, word)
             self.assertEqual(env.load(self.tmp, {"LLM_DASHBOARD": word}).dashboard, expected, word)
             self.assertEqual(env.load(self.tmp, {"LLM_MEMORY_SERVER": word}).memory_server, expected, word)
             self.assertEqual(env.load(self.tmp, {"LLM_JUDGE_SERVER": word}).judge_server, expected, word)

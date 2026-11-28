@@ -4,7 +4,8 @@
 profile's request gauges and token counters, at most every LIVE_INTERVAL
 seconds and only while a page asks, into a bounded ring of samples that
 holds nothing but numbers and the profile's name, with a GPU reading
-beside each scrape when the host has `nvidia-smi` and LLM_GPU is true.
+beside each scrape when the host has `nvidia-smi` and a model service
+runs on nvidia.
 """
 
 from __future__ import annotations
@@ -37,8 +38,9 @@ LIVE_GAUGES = ("llamacpp:requests_processing", "llamacpp:requests_deferred")
 # load; absent on a profile without a draft model.
 SPEC_COUNTERS = ("llamacpp:spec_decode_num_accepted_tokens_total", "llamacpp:spec_decode_num_draft_tokens_total")
 # The GPU query the sampler runs beside each scrape when the host has the
-# tool and LLM_GPU is true: memory in use and installed (MiB) and power
-# draw (W), as numbers only, one line per GPU (the first is kept).
+# tool and a model service runs on nvidia: memory in use and installed
+# (MiB) and power draw (W), as numbers only, one line per GPU (the first
+# is kept).
 NVIDIA_SMI_QUERY = ("--query-gpu=memory.used,memory.total,power.draw", "--format=csv,noheader,nounits")
 
 
@@ -82,10 +84,10 @@ def prometheus_values(body: str, names: tuple[str, ...]) -> dict[str, float]:
     return values
 
 
-def nvidia_smi_command(gpu: bool) -> list[str] | None:
-    """The GPU query when the stack uses the GPU and the host has the tool,
-    resolved once to its absolute path; None otherwise."""
-    found = shutil.which("nvidia-smi") if gpu else None
+def nvidia_smi_command(nvidia: bool) -> list[str] | None:
+    """The GPU query when a model service runs on nvidia and the host has
+    the tool, resolved once to its absolute path; None otherwise."""
+    found = shutil.which("nvidia-smi") if nvidia else None
     return [found, *NVIDIA_SMI_QUERY] if found else None
 
 

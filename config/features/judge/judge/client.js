@@ -11,9 +11,8 @@
 // and is not asked again; one still loading (503) is asked at the next check.
 // The first failure, and giving up after three, are recorded once each as a
 // `judge` entry in the session file, which the model never reads; `onOff`
-// hears why the judge is not asked again.
+// hears why the judge is not asked again. `timeoutMs` bounds each request.
 
-const TIMEOUT_MS = 5000;
 // The judge service's --alias (compose.yaml).
 const MODEL = "kev-4b";
 // Name lookups that fail: the judge service is off.
@@ -22,6 +21,7 @@ const MAX_FAILURES = 3;
 
 export class Judge {
   #origin;
+  #timeoutMs;
   #appendEntry;
   #onOff;
   #unreachable = false;
@@ -31,8 +31,9 @@ export class Judge {
   #pending = 0;
   #queue = Promise.resolve();
 
-  constructor(origin, appendEntry, onOff = () => {}) {
+  constructor(origin, timeoutMs, appendEntry, onOff = () => {}) {
     this.#origin = origin;
+    this.#timeoutMs = timeoutMs;
     this.#appendEntry = appendEntry;
     this.#onOff = onOff;
   }
@@ -75,7 +76,7 @@ export class Judge {
   }
 
   #fetch(path, init, signal) {
-    const signals = [AbortSignal.timeout(TIMEOUT_MS), ...(signal ? [signal] : [])];
+    const signals = [AbortSignal.timeout(this.#timeoutMs), ...(signal ? [signal] : [])];
     return fetch(`${this.#origin}${path}`, { ...init, signal: AbortSignal.any(signals) });
   }
 

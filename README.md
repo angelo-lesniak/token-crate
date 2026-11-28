@@ -7,9 +7,9 @@ and gives agents no route to the internet by default.
 
 ## Start here
 
-The example below downloads 17.7 GB of weights and the llama.cpp server
+The example below downloads 18.6 GB of weights and the llama.cpp server
 image: allow about 25 GB of disk and tens of minutes. The default profile
-needs 28 GiB of GPU memory, a 32 GB card; an option for smaller cards
+needs 32 GiB of GPU memory, a 32 GB card; an option for smaller cards
 follows.
 
 Install these host tools:
@@ -110,11 +110,13 @@ models, sessions, and images. If a command fails, start with
 
 ## Scope and support
 
-TokenCrate does not run in native Windows containers or on macOS, AMD
-GPUs, or ARM64. It uses one inference server, llama.cpp's
-`llama-server`, and runs agents only in containers. If you want a
-desktop application with a model catalogue, or a server for several
-users, other projects are simpler. [Validation](docs/validation.md#status)
+TokenCrate does not run in native Windows containers or on macOS or
+ARM64. Instead of the NVIDIA GPU, the model services can use an AMD GPU,
+through Vulkan or ROCm, or the CPU ([Devices](docs/configuration.md#devices));
+no validation run covers the AMD GPU path. It uses one inference
+server, llama.cpp's `llama-server`, and runs agents only in containers.
+If you want a desktop application with a model catalogue, or a server
+for several users, other projects are simpler. [Validation](docs/validation.md#status)
 records the environments checked.
 
 ## Privacy

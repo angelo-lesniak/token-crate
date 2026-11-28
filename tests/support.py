@@ -21,14 +21,7 @@ COPIED = (
     "tokencrate",
     "config",
     "services",
-    "compose.yaml",
-    "compose.gpu.yaml",
-    "compose.podman.yaml",
-    "compose.docker.yaml",
-    "compose.agent-egress.yaml",
-    "compose.agent-memory.yaml",
-    "compose.agent-render-node.yaml",
-    "compose.agent-render-group.yaml",
+    *sorted(path.name for path in SOURCE_ROOT.glob("compose*.yaml")),
     "pins.env",
     ".env.example",
 )
@@ -114,7 +107,7 @@ class Scratch:
             "LLM_LOCAL_SKILLS_DIR": str(self.storage / "local-skills"),
             "LLM_SKILL_SETS": "",
             "LLM_DEFAULT_PROFILE": "",
-            "LLM_GPU": "true",
+            "LLM_DEVICE": "nvidia",
             "LLM_PORT": self.port,
         }
         env.update(overrides)

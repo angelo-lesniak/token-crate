@@ -117,7 +117,7 @@ fi
 # selection; render the empty selection so Compose can resolve the path.
 TOKENCRATE_FEATURES_TAG=$("$python_bin" -c 'from tokencrate import PROJECT_ROOT, features; print(features.render(PROJECT_ROOT, PROJECT_ROOT / "build", features.select(PROJECT_ROOT, "")))')
 export TOKENCRATE_FEATURES_TAG
-# The Compose files require every setting and the four values the wrapper
+# The Compose files require every setting and the five values the wrapper
 # derives on each call (compose.yaml, the interpolation note); the render
 # exports the documented defaults from the reference, which bin/tokencrate
 # keeps shell-literal.
@@ -126,6 +126,7 @@ set -a
 . ./.env.example
 set +a
 export TOKENCRATE_HOME_OWNER=U
+export TOKENCRATE_JUDGE_TIMEOUT_MS=5000
 export TOKENCRATE_ROOT="$PROJECT_ROOT"
 HOST_UID=$(id -u)
 HOST_GID=$(id -g)
@@ -144,18 +145,32 @@ render_compose() {
 
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   compose_validated=true
-  render_compose docker --file compose.yaml --file compose.gpu.yaml --file compose.docker.yaml
+  # Every pair of backends of the model services (engine.model_files: no
+  # overlay for a service on the CPU), with the judge's Compose profile, and the
+  # render-group overlays of AMD nodes; the node and group are examples.
+  for llama in cuda vulkan rocm cpu; do
+    for judge in cuda vulkan rocm cpu; do
+      files=(--file compose.yaml)
+      [[ "$llama" == cpu ]] || files+=(--file "compose.llama-$llama.yaml")
+      [[ "$judge" == cpu ]] || files+=(--file "compose.judge-$judge.yaml")
+      TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 \
+        render_compose docker "${files[@]}" --file compose.docker.yaml --profile judge
+    done
+  done
+  TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_AMD_RENDER_GROUP=989 render_compose docker \
+    --file compose.yaml --file compose.llama-vulkan.yaml --file compose.judge-rocm.yaml \
+    --file compose.llama-render-group.yaml --file compose.judge-render-group.yaml --file compose.docker.yaml \
+    --profile judge
   render_compose docker --file compose.yaml --file compose.docker.yaml
-  render_compose docker --file compose.yaml --file compose.gpu.yaml --file compose.docker.yaml \
+  render_compose docker --file compose.yaml --file compose.llama-cuda.yaml --file compose.docker.yaml \
     --file compose.agent-egress.yaml --profile agent-pi --profile agent-omp
   render_compose docker --file compose.yaml --file compose.docker.yaml --profile ui
   render_compose docker --file compose.yaml --file compose.docker.yaml --profile dashboard
-  render_compose docker --file compose.yaml --file compose.gpu.yaml --file compose.docker.yaml \
+  render_compose docker --file compose.yaml --file compose.llama-cuda.yaml --file compose.docker.yaml \
     --profile dashboard --profile dashboard-gpu
   render_compose docker --file compose.yaml --file compose.docker.yaml --profile memory
   TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render_compose docker --file compose.yaml --file compose.docker.yaml \
     --file compose.agent-egress.yaml --file compose.agent-memory.yaml --profile agent-pi --profile memory
-  render_compose docker --file compose.yaml --file compose.gpu.yaml --file compose.docker.yaml --profile judge
   TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=989 render_compose docker --file compose.yaml \
     --file compose.docker.yaml --file compose.agent-render-node.yaml --file compose.agent-render-group.yaml \
     --profile agent-pi --profile ui

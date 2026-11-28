@@ -1,0 +1,14 @@
+# The llama service on an AMD GPU through Vulkan (LLM_DEVICE=amd, with
+# LLM_AMD_BACKEND=vulkan or `auto` choosing it): the Vulkan image and the
+# one AMD render node the wrapper found by its PCI vendor in sysfs
+# (devices.vendor_render_node), so no other GPU and no other device is
+# passed. A node not everyone may open also needs
+# compose.llama-render-group.yaml.
+services:
+  llama:
+    image: "tokencrate/llama:${LLAMA_CPP_VULKAN_TAG:?pin it in pins.env}"
+    build:
+      args:
+        LLAMA_CPP_TAG: "${LLAMA_CPP_VULKAN_TAG:?pin it in pins.env}"
+        LLAMA_CPP_DIGEST: "${LLAMA_CPP_VULKAN_DIGEST:?pin it in pins.env}"
+    devices: ["${TOKENCRATE_AMD_RENDER_NODE:?set by bin/tokencrate}"]

@@ -1,5 +1,5 @@
 schema = 1
-description = "gpt-oss-20b MXFP4: fast chat and a tool-calling fallback with two 128K slots"
+description = "gpt-oss-20b MXFP4: fast chat and a tool-calling fallback with two 128K slots, text-only"
 weights = "gpt-oss-20b-mxfp4"
 
 # Each slot at the model's trained context (131,072 tokens). Half of the

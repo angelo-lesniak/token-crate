@@ -8,7 +8,7 @@ import os
 import time
 from pathlib import Path
 
-from . import TokenCrateError, profiles, warn
+from . import TokenCrateError, devices, profiles, warn
 from .agenthome import AGENTS
 from .engine import PROJECT_LABEL, Engine
 from .env import Settings
@@ -82,23 +82,51 @@ def config_digest(settings: Settings) -> str:
 
 # The dashboard services's services, started by name: `compose up llama`
 # starts llama alone, and a profile flag by itself starts nothing. The GPU
-# exporter has its own profile, added when the stack uses the GPU.
+# exporter has its own profile, added when the llama service runs on nvidia
+# (compose.llama-cuda.yaml gives it the device).
 DASHBOARD_SERVICES = ("llama-exporter", "victoriametrics", "grafana")
 DASHBOARD_GPU_SERVICE = "gpu-exporter"
 DASHBOARD_RETENTION = "90 days"
 # The judge service (LLM_JUDGE_SERVER=true) serves these weights,
 # at the path its command in compose.yaml names, and takes about this much
-# GPU memory beside the default profile.
+# memory of its device beside the default profile: VRAM on nvidia, the
+# 4.6 GiB it took of a Radeon 610M's GTT on amd, and the 5.7 GiB it held
+# resident on cpu, each rounded up.
 JUDGE_WEIGHTS = "kev-4b-q4-k-m"
-JUDGE_VRAM_GIB = 4
+JUDGE_MEMORY_GIB = {"nvidia": 4, "amd": 5, "cpu": 6}
 # The judge service's --port (compose.yaml).
 JUDGE_PORT = 8080
 
 
+def shares_card(settings: Settings) -> bool:
+    """Whether the judge service runs on the model server's GPU, where
+    doctor keeps room for it beside the default profile only."""
+    return settings.judge_server and settings.judge_device == settings.device != "cpu"
+
+
+def shares_memory(settings: Settings) -> bool:
+    """Whether doctor counts the judge service in one memory pool with the
+    default profile: on the model server's GPU, in system memory with both
+    on cpu, or with one on cpu and the other on an integrated AMD GPU,
+    whose memory is system memory (devices.AmdMemory)."""
+    if not settings.judge_server:
+        return False
+    placed = {settings.device, settings.judge_device}
+    if len(placed) == 1:
+        return True
+    if placed != {"amd", "cpu"}:
+        return False
+    key = "LLM_DEVICE" if settings.device == "amd" else "LLM_JUDGE_DEVICE"
+    node = devices.vendor_render_node("amd", f"{key}=amd", devices.DRM_CLASS, devices.DRI_DIRECTORY)
+    memory = devices.amd_memory(node, devices.DRM_CLASS, devices.KFD_TOPOLOGY)
+    return memory is not None and memory.integrated
+
+
 def start_stack(settings: Settings, engine: Engine, configuration: profiles.Configuration, timeout: int) -> None:
-    """Render profiles against the downloaded model files, build the runtime
-    image, start the llama service in the background, and wait until it is
-    ready. The hash of the rendered models.ini travels as a container label, so
+    """Render profiles against the downloaded model files, build the image
+    of the llama service (and of the judge service, for its device), start
+    the llama service in the background, and wait until it is ready. The
+    hash of the rendered models.ini travels as a container label, so
     Compose recreates the container when the file changed and keeps it
     otherwise. With LLM_DASHBOARD=true the dashboard services follow, and
     with LLM_MEMORY_SERVER=true the memory server, and with
@@ -116,6 +144,10 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     if settings.memory_server and not settings.default_profile:
         raise TokenCrateError(
             "LLM_MEMORY_SERVER needs LLM_DEFAULT_PROFILE, the profile the memory server extracts with"
+        )
+    if shares_memory(settings) and not settings.default_profile:
+        raise TokenCrateError(
+            "LLM_JUDGE_SERVER needs LLM_DEFAULT_PROFILE, the profile doctor and up keep room for the judge beside"
         )
     if settings.judge_server and profiles.missing_files(
         [
@@ -138,12 +170,18 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
             "or set LLM_DEFAULT_PROFILE to a profile listed as loadable above"
         )
     extra = {"TOKENCRATE_CONFIG_SHA256": config_digest(settings)}
-    engine.compose("build", "llama", **extra)
+    # The judge needs an image of its own only on another device.
+    if settings.judge_server and settings.judge_device != settings.device:
+        engine.compose("build", "llama", "judge", compose_profiles=("judge",), model_overlays=True, **extra)
+    else:
+        engine.compose("build", "llama", model_overlays=True, **extra)
     with engine.lock("up"):
         engine.require_port("llama", settings.port)
-        engine.compose("up", "--no-build", "--detach", "llama", **extra)
+        engine.compose("up", "--no-build", "--detach", "llama", model_overlays=True, **extra)
         engine.record_stack()
-    wait_until_ready(settings, engine, timeout)
+    # Doctor judged the card against the default profile beside the judge,
+    # so another profile the running router kept loaded gives way first.
+    wait_until_ready(settings, engine, timeout, replace_other=shares_card(settings))
     if settings.dashboard:
         with engine.lock("up"):
             engine.require_port("grafana", settings.dashboard_port)
@@ -154,7 +192,7 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         print(f"Memory server started for agent pi --memory (its database is under {settings.agents_dir}/hindsight)")
     if settings.judge_server:
         with engine.lock("up"):
-            engine.compose("up", "--no-build", "--detach", "judge", compose_profiles=("judge",))
+            engine.compose("up", "--no-build", "--detach", "judge", compose_profiles=("judge",), model_overlays=True)
         wait_for_judge(engine, timeout)
         print(f"Judge service ready for the judge feature (Kev-4B, weights {JUDGE_WEIGHTS})")
 
@@ -163,10 +201,12 @@ def start_dashboard(settings: Settings, engine: Engine) -> None:
     """The dashboard services beside the running model: VictoriaMetrics'
     samples live under data/dashboard, Grafana answers on loopback."""
     services, compose_profiles = list(DASHBOARD_SERVICES), ["dashboard"]
-    if settings.gpu:
+    if settings.device == "nvidia":
         services.append(DASHBOARD_GPU_SERVICE)
         compose_profiles.append("dashboard-gpu")
-    engine.compose("up", "--no-build", "--detach", *services, compose_profiles=tuple(compose_profiles))
+    engine.compose(
+        "up", "--no-build", "--detach", *services, compose_profiles=tuple(compose_profiles), model_overlays=True
+    )
     print(
         f"Dashboard at http://127.0.0.1:{settings.dashboard_port}/ "
         f"(Grafana over VictoriaMetrics; the samples of the last {DASHBOARD_RETENTION} stay under data/dashboard)"
@@ -277,7 +317,9 @@ def poll(state, timeout: int, *, stopped: str, timed_out: str, sleep=time.sleep,
         sleep(2)
 
 
-def wait_until_ready(settings: Settings, engine: Engine, timeout: int, **poll_options) -> None:
+def wait_until_ready(
+    settings: Settings, engine: Engine, timeout: int, *, replace_other: bool = False, **poll_options
+) -> None:
     """Wait until the router answers on the published port and, when a default
     profile is set, until it reports that profile as loaded.
 
@@ -285,8 +327,12 @@ def wait_until_ready(settings: Settings, engine: Engine, timeout: int, **poll_op
     `unloaded` after that means its model server exited. Compose keeps a
     running container whose configuration did not change: when another
     profile holds the single model slot, the router loads the default on its
-    first request and `up` says so; when nothing is loaded (an earlier load
-    failed), `up` asks the router to load the profile once. The container
+    first request and `up` says so, unless `replace_other` asks for the
+    default in its place (doctor checked room for the judge service beside
+    the default profile only); when nothing is loaded (an earlier load
+    failed), `up` asks the router to load the profile once. The load
+    request returns once the router has unloaded the other profile and
+    started the default, so it may take as long as the wait. The container
     must stay running throughout; an exit or removal fails immediately."""
     # Looked up in every state: a container that exited between `up` and
     # this first poll is judged by the poll like any later exit.
@@ -323,12 +369,17 @@ def wait_until_ready(settings: Settings, engine: Engine, timeout: int, **poll_op
         if status == "unloaded" and not load_started and not refused:
             if not asked:
                 if occupied := [name for name, value in states.items() if value in ("loading", "loaded", "sleeping")]:
+                    if not replace_other:
+                        print(
+                            f"TokenCrate is running at {settings.service_url}/ with profile {occupied[0]} loaded; "
+                            f"profile {profile} loads on its first request"
+                        )
+                        return
                     print(
-                        f"TokenCrate is running at {settings.service_url}/ with profile {occupied[0]} loaded; "
-                        f"profile {profile} loads on its first request"
+                        f"Unloading profile {occupied[0]} and loading profile {profile}, since doctor "
+                        "checked room for the judge beside the default profile only"
                     )
-                    return
-                refused = http_post(f"{settings.service_url}/models/load", {"model": profile})
+                refused = http_post(f"{settings.service_url}/models/load", {"model": profile}, timeout=timeout)
                 asked = polls
                 continue
             if polls - asked <= LOAD_GRACE_POLLS:

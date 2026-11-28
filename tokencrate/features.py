@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import TokenCrateError
+from .devices import PCI_VENDORS
 from .names import NAME_RE, SHA256_RE, names_list, parse_list, read_toml, relative_path
 from .names import description as read_description
 from .skills import QUALIFIED, QUALIFIED_RE
@@ -120,7 +121,7 @@ MAX_PIDS_LIMIT = 32768
 # the PCI vendor id sysfs reports. A key per vendor, not a device list: the
 # NVIDIA card serves the model, and no manifest can hand it, or any other
 # device, to an agent container.
-RENDER_NODE_VENDORS = {"amd": "0x1002"}
+RENDER_NODE_VENDORS = {"amd": PCI_VENDORS["amd"]}
 
 
 @dataclass(frozen=True)

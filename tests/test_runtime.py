@@ -145,7 +145,7 @@ class WaitTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "^the judge did not become ready within 4s. Check its logs"):
             self.wait_for_judge(["running"], [22] * 10, timeout=4)
 
-    def wait_through(self, settings, bodies: list[str], post=None) -> str:
+    def wait_through(self, settings, bodies: list[str], post=None, *, replace_other=False) -> str:
         """Wait with one GET /models body per poll and a stubbed POST."""
         answers = iter(bodies)
         with (
@@ -153,7 +153,14 @@ class WaitTests(unittest.TestCase):
             mock.patch.object(runtime, "http_post", post or mock.Mock()),
             mock.patch("builtins.print") as printed,
         ):
-            runtime.wait_until_ready(settings, FakeEngine(["running"]), 10, sleep=self.tick, clock=lambda: self.clock)
+            runtime.wait_until_ready(
+                settings,
+                FakeEngine(["running"]),
+                10,
+                replace_other=replace_other,
+                sleep=self.tick,
+                clock=lambda: self.clock,
+            )
         return "\n".join(str(call.args[0]) for call in printed.call_args_list)
 
     def test_a_profile_whose_server_exited_fails_immediately(self) -> None:
@@ -188,6 +195,32 @@ class WaitTests(unittest.TestCase):
         output = self.wait_through(settings, [listing(**{"qwen3.8-27b-q4-mtp-2x112k": "sleeping"})])
         self.assertIn("with profile qwen3.8-27b-q4-mtp-2x112k loaded", output)
 
+    def test_with_the_judge_another_loaded_profile_gives_way_to_the_default(self) -> None:
+        # Doctor judged the card against the default beside the judge, so
+        # a larger profile the kept container holds would leave the judge no
+        # room: the load request swaps it for the default.
+        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-128k")
+        post = mock.Mock(return_value="")
+        states = [
+            listing(**{"qwen3.8-27b-q4-mtp-128k": "unloaded", "qwen3.8-27b-q6-mtp-80k": "loaded"}),
+            listing(**{"qwen3.8-27b-q4-mtp-128k": "loading", "qwen3.8-27b-q6-mtp-80k": "unloaded"}),
+            listing(**{"qwen3.8-27b-q4-mtp-128k": "loaded", "qwen3.8-27b-q6-mtp-80k": "unloaded"}),
+        ]
+        output = self.wait_through(settings, states, post, replace_other=True)
+        post.assert_called_once_with(
+            "http://127.0.0.1:4208/models/load", {"model": "qwen3.8-27b-q4-mtp-128k"}, timeout=10
+        )
+        self.assertIn(
+            "Unloading profile qwen3.8-27b-q6-mtp-80k and loading profile qwen3.8-27b-q4-mtp-128k, "
+            "since doctor checked room for the judge beside the default profile only",
+            output,
+        )
+        self.assertIn("ready at http://127.0.0.1:4208/ with profile qwen3.8-27b-q4-mtp-128k loaded", output)
+        self.assertNotIn("loads on its first request", output)
+        # A swap the router refuses fails before the judge starts.
+        with self.assertRaisesRegex(TokenCrateError, r"refused: HTTP 500"):
+            self.wait_through(settings, states[:1] * 2, mock.Mock(return_value="HTTP 500"), replace_other=True)
+
     def test_a_kept_container_with_nothing_loaded_is_asked_to_load_the_profile(self) -> None:
         # Nothing loaded and nothing loading: an earlier load failed, so `up`
         # asks the router once and then judges the load it started.
@@ -195,7 +228,11 @@ class WaitTests(unittest.TestCase):
         post = mock.Mock(return_value="")
         states = [listing(**{"qwen3.8-27b-q4-mtp-2x112k": value}) for value in ("unloaded", "loading", "loaded")]
         output = self.wait_through(settings, states, post)
-        post.assert_called_once_with("http://127.0.0.1:4208/models/load", {"model": "qwen3.8-27b-q4-mtp-2x112k"})
+        # The request returns once the router has started the load, after
+        # unloading another profile, so it may take as long as the wait.
+        post.assert_called_once_with(
+            "http://127.0.0.1:4208/models/load", {"model": "qwen3.8-27b-q4-mtp-2x112k"}, timeout=10
+        )
         self.assertIn("with profile qwen3.8-27b-q4-mtp-2x112k loaded", output)
         # The router answers the load request before its model server is
         # spawned, so the listing may still read unloaded for a few polls;
@@ -357,6 +394,38 @@ class InitAndListingTests(unittest.TestCase):
         runtime.stop_stack(engine)
         self.assertFalse(engine.stack_record.exists())
 
+    def test_up_builds_the_judges_image_only_for_a_judge_on_another_device(self) -> None:
+        # On the model's device the judge runs the image llama's build made.
+        configuration = mock.Mock(weights_catalog={runtime.JUDGE_WEIGHTS: mock.Mock(files=[])})
+        loadable = mock.Mock(loadable=True)
+        loadable.profile.name = "x"
+        llama = (("build", "llama"), {"model_overlays": True})
+        both = (("build", "llama", "judge"), {"compose_profiles": ("judge",), "model_overlays": True})
+        for judge, built in (
+            ({"LLM_JUDGE_SERVER": "false"}, llama),
+            ({"LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "nvidia"}, llama),
+            ({"LLM_JUDGE_SERVER": "true"}, both),
+        ):
+            with self.subTest(**judge):
+                settings = self.settings(LLM_DEFAULT_PROFILE="x", **judge)
+                engine = Engine("docker", settings)
+                engine.compose = mock.Mock()
+                with (
+                    mock.patch.object(engine, "require_port"),
+                    mock.patch.object(engine, "record_stack"),
+                    mock.patch.object(runtime.profiles, "missing_files", return_value=[]),
+                    mock.patch.object(runtime, "render", return_value=[loadable]),
+                    mock.patch.object(runtime, "config_digest", return_value="digest"),
+                    mock.patch.object(runtime, "wait_until_ready"),
+                    mock.patch.object(runtime, "wait_for_judge"),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    runtime.start_stack(settings, engine, configuration, 1)
+                args, kwargs = engine.compose.call_args_list[0]
+                self.assertEqual(
+                    (args, {key: value for key, value in kwargs.items() if key != "TOKENCRATE_CONFIG_SHA256"}), built
+                )
+
     def test_the_memory_server_follows_the_model_and_needs_the_default_profile(self) -> None:
         settings = self.settings(LLM_DEFAULT_PROFILE="", LLM_MEMORY_SERVER="true")
         engine = Engine("docker", settings)
@@ -387,11 +456,22 @@ class InitAndListingTests(unittest.TestCase):
         )
         self.assertIn(f"{settings.agents_dir}/hindsight", out.getvalue())
 
-    def test_the_judge_service_needs_its_model_files_and_follows_the_model(self) -> None:
-        settings = self.settings(LLM_DEFAULT_PROFILE="", LLM_JUDGE_SERVER="true")
-        settings.weights_dir.mkdir(parents=True, exist_ok=True)
+    def test_the_judge_service_needs_the_default_profile_and_its_model_files_and_follows_the_model(self) -> None:
         weights = models.catalog(SOURCE_ROOT / "config")[runtime.JUDGE_WEIGHTS]
         configuration = mock.Mock(weights_catalog={runtime.JUDGE_WEIGHTS: weights})
+        settings = self.settings(LLM_DEFAULT_PROFILE="", LLM_JUDGE_SERVER="true", LLM_JUDGE_DEVICE="nvidia")
+        engine = Engine("docker", settings)
+        engine.compose = mock.Mock()
+        with (
+            mock.patch.object(engine, "require_port"),
+            self.assertRaisesRegex(TokenCrateError, "^LLM_JUDGE_SERVER needs LLM_DEFAULT_PROFILE"),
+        ):
+            runtime.start_stack(settings, engine, configuration, 1)
+        engine.compose.assert_not_called()
+        settings = self.settings(
+            LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-128k", LLM_JUDGE_SERVER="true", LLM_JUDGE_DEVICE="nvidia"
+        )
+        settings.weights_dir.mkdir(parents=True, exist_ok=True)
         engine = Engine("docker", settings)
         engine.command = mock.Mock(return_value=mock.Mock(stdout=""))
         engine.compose = mock.Mock()
@@ -410,21 +490,84 @@ class InitAndListingTests(unittest.TestCase):
         main_file.touch()
         trace: list[str] = []
         engine.compose = mock.Mock(side_effect=lambda *args, **_: trace.append(args[-1]))
+        loadable = mock.Mock(loadable=True)
+        loadable.profile.name = "qwen3.8-27b-q4-mtp-128k"
         with (
             mock.patch.object(engine, "require_port"),
-            mock.patch.object(runtime, "render", return_value=[]),
+            mock.patch.object(runtime, "render", return_value=[loadable]),
             mock.patch.object(runtime, "config_digest", return_value="digest"),
-            mock.patch.object(runtime, "wait_until_ready", side_effect=lambda *_: trace.append("ready")),
+            mock.patch.object(runtime, "wait_until_ready", side_effect=lambda *_, **__: trace.append("ready")) as ready,
             mock.patch.object(runtime, "wait_for_judge", side_effect=lambda *_: trace.append("judge ready")),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             runtime.start_stack(settings, engine, configuration, 1)
+        # On the model's device the judge runs the image llama's build made.
         self.assertEqual(trace, ["llama", "llama", "ready", "judge", "judge ready"])
+        # Doctor checked room for the judge beside the default only, so the
+        # wait swaps another loaded profile for it before the judge starts.
+        self.assertEqual(ready.call_args.kwargs, {"replace_other": True})
         self.assertEqual(
             engine.compose.call_args_list[-1],
-            mock.call("up", "--no-build", "--detach", "judge", compose_profiles=("judge",)),
+            mock.call("up", "--no-build", "--detach", "judge", compose_profiles=("judge",), model_overlays=True),
         )
         self.assertIn("Judge service ready for the judge feature", out.getvalue())
+        # The judge on the CPU, its default device, takes nothing of the card:
+        # an empty default is allowed, and a profile the router holds stays loaded.
+        settings = self.settings(LLM_DEFAULT_PROFILE="", LLM_JUDGE_SERVER="true")
+        settings.weights_dir.mkdir(parents=True, exist_ok=True)
+        engine = Engine("docker", settings)
+        engine.command = mock.Mock(return_value=mock.Mock(stdout=""))
+        engine.compose = mock.Mock()
+        with (
+            mock.patch.object(engine, "require_port"),
+            mock.patch.object(runtime.profiles, "missing_files", return_value=[]),
+            mock.patch.object(runtime, "render", return_value=[]),
+            mock.patch.object(runtime, "config_digest", return_value="digest"),
+            mock.patch.object(runtime, "wait_until_ready") as ready,
+            mock.patch.object(runtime, "wait_for_judge"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            runtime.start_stack(settings, engine, configuration, 1)
+        self.assertEqual(ready.call_args.kwargs, {"replace_other": False})
+        self.assertEqual(engine.compose.call_args_list[0].args, ("build", "llama", "judge"))
+
+    def test_a_judge_in_the_model_servers_system_memory_needs_the_default_profile(self) -> None:
+        # Both on cpu, or cpu beside an integrated AMD GPU: doctor counts the
+        # judge in system memory beside the default profile only. A discrete
+        # card beside cpu shares no pool.
+        integrated = mock.Mock(integrated=True)
+        for llama, judge, memory, shared in (
+            ("cpu", "cpu", None, True),
+            ("amd", "cpu", integrated, True),
+            ("cpu", "amd", integrated, True),
+            ("cpu", "amd", mock.Mock(integrated=False), False),
+            ("cpu", "amd", None, False),
+            ("nvidia", "cpu", None, False),
+        ):
+            with self.subTest(llama=llama, judge=judge, memory=memory):
+                settings = self.settings(LLM_JUDGE_SERVER="true", LLM_DEVICE=llama, LLM_JUDGE_DEVICE=judge)
+                with (
+                    mock.patch.object(
+                        runtime.devices, "vendor_render_node", return_value="/dev/dri/renderD128"
+                    ) as node,
+                    mock.patch.object(runtime.devices, "amd_memory", return_value=memory),
+                ):
+                    self.assertIs(runtime.shares_memory(settings), shared)
+                    # Only the GPU is swapped to the default before the judge starts.
+                    self.assertIs(runtime.shares_card(settings), False)
+                if "amd" in (llama, judge):
+                    key = "LLM_DEVICE" if llama == "amd" else "LLM_JUDGE_DEVICE"
+                    self.assertEqual(node.call_args.args[:2], ("amd", f"{key}=amd"))
+        settings = self.settings(LLM_DEFAULT_PROFILE="", LLM_JUDGE_SERVER="true", LLM_DEVICE="cpu")
+        engine = Engine("docker", settings)
+        engine.compose = mock.Mock()
+        with (
+            mock.patch.object(engine, "require_port"),
+            self.assertRaisesRegex(TokenCrateError, "^LLM_JUDGE_SERVER needs LLM_DEFAULT_PROFILE"),
+        ):
+            runtime.start_stack(settings, engine, None, 1)
+        engine.compose.assert_not_called()
+        self.assertIs(runtime.shares_memory(self.settings(LLM_DEVICE="cpu")), False)
 
 
 class IsolatedNetworkTests(unittest.TestCase):
@@ -498,16 +641,17 @@ class IsolatedNetworkTests(unittest.TestCase):
 
 class DashboardStartTests(unittest.TestCase):
     """The dashboard services's services are started by name, and the GPU
-    exporter's profile follows the GPU setting (the CLI test covers the
-    CPU path through the fake engine; the doctor refuses a GPU `up` there)."""
+    exporter's profile follows the llama service's device (the CLI test
+    covers the CPU path through the fake engine; the doctor refuses a GPU
+    `up` there)."""
 
     def setUp(self) -> None:
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
 
-    def start(self, gpu: str) -> list[tuple]:
+    def start(self, **devices: str) -> list[tuple]:
         calls: list[tuple] = []
-        settings = env.load(self.scratch.root, self.scratch.environment(LLM_DASHBOARD="true", LLM_GPU=gpu))
+        settings = env.load(self.scratch.root, self.scratch.environment(LLM_DASHBOARD="true", **devices))
         engine = type("Engine", (), {"compose": lambda self, *args, **kwargs: calls.append((args, kwargs))})()
         with contextlib.redirect_stdout(io.StringIO()) as out:
             runtime.start_dashboard(settings, engine)
@@ -516,22 +660,31 @@ class DashboardStartTests(unittest.TestCase):
         self.assertIn("Dashboard at http://127.0.0.1:4211/", out.getvalue())
         return calls
 
-    def test_the_gpu_exporter_follows_the_gpu_setting(self) -> None:
+    def test_the_gpu_exporter_follows_the_llama_services_device(self) -> None:
+        plain = [
+            (
+                ("up", "--no-build", "--detach", "llama-exporter", "victoriametrics", "grafana"),
+                {"compose_profiles": ("dashboard",), "model_overlays": True},
+            )
+        ]
+        # The exporter reads the CDI device of compose.llama-cuda.yaml.
+        self.assertEqual(self.start(LLM_DEVICE="amd"), plain)
+        self.assertEqual(self.start(LLM_DEVICE="cpu", LLM_JUDGE_DEVICE="nvidia", LLM_JUDGE_SERVER="true"), plain)
         self.assertEqual(
-            self.start("false"),
+            self.start(LLM_DEVICE="cpu"),
             [
                 (
                     ("up", "--no-build", "--detach", "llama-exporter", "victoriametrics", "grafana"),
-                    {"compose_profiles": ("dashboard",)},
+                    {"compose_profiles": ("dashboard",), "model_overlays": True},
                 )
             ],
         )
         self.assertEqual(
-            self.start("true"),
+            self.start(LLM_DEVICE="nvidia"),
             [
                 (
                     ("up", "--no-build", "--detach", "llama-exporter", "victoriametrics", "grafana", "gpu-exporter"),
-                    {"compose_profiles": ("dashboard", "dashboard-gpu")},
+                    {"compose_profiles": ("dashboard", "dashboard-gpu"), "model_overlays": True},
                 )
             ],
         )

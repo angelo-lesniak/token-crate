@@ -1,7 +1,7 @@
 {
   "browser": {
     "launchOptions": {
-      "args": ["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=swiftshader", "--use-vulkan=swiftshader"]
+      "args": ["--enable-unsafe-webgpu"]
     }
   }
 }

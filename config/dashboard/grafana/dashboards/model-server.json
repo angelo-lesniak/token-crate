@@ -503,7 +503,7 @@
     {
       "id": 9,
       "type": "timeseries",
-      "title": "GPU utilization and memory (LLM_GPU=true)",
+      "title": "GPU utilization and memory (LLM_DEVICE=nvidia)",
       "description": "From dcgm-exporter, only with the dashboard-gpu Compose profile; a CPU host shows no data.",
       "datasource": {
         "type": "prometheus",

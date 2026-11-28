@@ -1,7 +1,7 @@
 {
   "browser": {
     "launchOptions": {
-      "args": ["--use-angle=vulkan", "--enable-features=Vulkan", "--ignore-gpu-blocklist", "--enable-unsafe-webgpu"]
+      "args": ["--enable-features=Vulkan", "--enable-unsafe-webgpu"]
     }
   }
 }

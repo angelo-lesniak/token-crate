@@ -13,7 +13,7 @@ pi_packages = [
   "node_modules/@narumitw/pi-plan-mode",
   "node_modules/@juicesharp/rpiv-advisor",
 ]
-note = "Run `lens_diagnostics` after editing source files. To find a symbol's definition or callers, or to rename or restructure code across files, call `pi_lens_activate_tools`, then `lsp_navigation` or `ast_grep_replace`."
+note = "Fix the errors pi-lens reports after an edit. To find a symbol's definition or callers, or to rename or restructure code across files, call `pi_lens_activate_tools`, then `lsp_navigation` or `ast_grep_replace`."
 
 [npm]
 omit_peer = true

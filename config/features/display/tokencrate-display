@@ -116,7 +116,7 @@ live_states() {
 # Dies saying that no run is live, and how the last one ended.
 no_display() {
   local display status ended log
-  if read -r display status ended log <"$STATE_DIR/last" 2>/dev/null; then
+  if read -r display status ended log 2>/dev/null <"$STATE_DIR/last"; then
     die "no running display; the last run (display :$display) ended with status $status at $(date -d "@$ended" +%T); its log: $log"
   fi
   die 'no running display; start one with: tokencrate-display run -- <command>'
@@ -476,6 +476,40 @@ cmd_compare() {
   }'
 }
 
+# Serves the newest run's display, or display :$1, to one VNC viewer on
+# standard input and output, for the host's `display view`. x11vnc -inetd
+# reads and writes the viewer through its standard input, which must be a
+# socket, so socat runs it on a socket pair. Options: no input, no
+# selection exchange (the agent could otherwise fill the viewer's
+# clipboard), no ~/.x11vncrc from the agent's home, no remote control
+# through X properties, and no external commands. socat runs in a process
+# group of its own, which gets KILL when socat returns: x11vnc outlives a
+# viewer that leaves before the handshake and ignores TERM then, and a
+# view-only server keeps nothing worth a graceful stop.
+cmd_view() {
+  local number=${1:-} file status=0
+  if [[ -z "$number" ]]; then
+    file=$(live_states | tail -n 1)
+    [[ -n "$file" ]] || no_display
+    number=${file##*/}
+  elif ! live_states | grep -Fx "$STATE_DIR/$number" >/dev/null; then
+    die "display :$number does not run"
+  fi
+  # A state file name is the agent's to choose; only a number is used.
+  [[ "$number" =~ ^[0-9]+$ ]] || die 'the newest display has no valid number'
+  VIEW_PGID=''
+  trap '[[ -z "$VIEW_PGID" ]] || kill -KILL -- "-$VIEW_PGID" 2>/dev/null || true; exit 143' TERM
+  trap '[[ -z "$VIEW_PGID" ]] || kill -KILL -- "-$VIEW_PGID" 2>/dev/null || true; exit 130' INT
+  trap '[[ -z "$VIEW_PGID" ]] || kill -KILL -- "-$VIEW_PGID" 2>/dev/null || true; exit 129' HUP
+  # Without job control, a background command reads /dev/null unless told.
+  DISPLAY=":$number" setsid /usr/bin/socat STDIO \
+    EXEC:'/usr/bin/x11vnc -inetd -viewonly -nosel -norc -safer -nocmds -nopw -q' <&0 &
+  VIEW_PGID=$!
+  wait "$VIEW_PGID" || status=$?
+  kill -KILL -- "-$VIEW_PGID" 2>/dev/null || true
+  exit "$status"
+}
+
 cmd_stop() {
   local file supervisor xvfb pgid i n
   local -a files states
@@ -519,6 +553,7 @@ case $command in
   key) cmd_key "$@" ;;
   compare) cmd_compare "$@" ;;
   stop) cmd_stop "$@" ;;
+  _view) cmd_view "$@" ;;
   -h | --help | help) usage ;;
   *)
     usage >&2

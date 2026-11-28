@@ -93,7 +93,7 @@ def stats_server(
 
 def serve(settings: Settings, port: int, selection: Filter | None = None) -> int:
     """Serve until interrupted; Ctrl-C, SIGHUP, or SIGTERM stop it."""
-    with stats_server(settings, port, selection, gpu_command=nvidia_smi_command(settings.gpu)) as server:
+    with stats_server(settings, port, selection, gpu_command=nvidia_smi_command(settings.uses("nvidia"))) as server:
         print(f"Serving the stats page at http://127.0.0.1:{server.server_address[1]}/ (Ctrl-C stops it)")
         server.serve_forever()
     return 0

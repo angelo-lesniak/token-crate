@@ -27,6 +27,7 @@ from . import (
     agenthome,
     agents,
     checkpins,
+    display,
     doctor,
     env,
     features,
@@ -124,6 +125,8 @@ STACK = Flag("a stack name", NAME_RE.fullmatch)
 DIRECTORY = Flag("a directory", bool)
 SINCE = Flag("a duration (30m, 12h, 7d, 2w) or an ISO date or date-time")
 MEMORY = Flag("project or global", ("project", "global").__contains__)
+CONTAINER = Flag("a container name", bool)
+DISPLAY = Flag("a display number, such as :0", re.compile(r"^:?[0-9]+$").fullmatch)
 
 
 # -- Parsing -------------------------------------------------------------------
@@ -540,6 +543,15 @@ def cmd_ui_action(action: str, context: Context, _options: Options, names: list[
     return uis.stop(engine, name) if action == "stop" else uis.logs(engine, name)
 
 
+def cmd_display_view(context: Context, options: Options, _names: list[str]) -> int:
+    return display.serve(
+        engines.detect(context.settings, launching=False),
+        options.get("--container", ""),
+        options.get("--display", "").lstrip(":"),
+        int(options.get("--port", display.VIEW_PORT)),
+    )
+
+
 def cmd_weights_list(context: Context, _options: Options, _names: list[str]) -> None:
     print_catalog(models.catalog(context.settings.config_dir))
     print("Download with weights fetch <name>; files go below LLM_WEIGHTS_DIR.")
@@ -784,6 +796,13 @@ COMMANDS = (
         {},
         partial(cmd_ui_action, "logs"),
         arguments=(0, 1),
+    ),
+    Command(
+        "display view",
+        "[--container name] [--display :n] [--port port]",
+        "Show an agent container's virtual display to VNC viewers on loopback, view-only (Ctrl-C stops it).",
+        {"--container": CONTAINER, "--display": DISPLAY, "--port": PORT},
+        cmd_display_view,
     ),
     Command("weights list", "", "List the available pinned weights.", {}, cmd_weights_list),
     Command(

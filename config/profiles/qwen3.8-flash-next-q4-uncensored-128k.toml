@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-Flash-Next uncensored (abliterated by orcarouter) Q4: the 96 GB RAM tier"
+description = "Qwen3.8-Flash-Next uncensored (abliterated by orcarouter) Q4: the 96 GB RAM tier, with vision"
 weights = "qwen3.8-flash-next-orcarouter-uncensored-q4-k-s"
 
 # qwen3.8-flash-next-q4-128k on the orcarouter file (111.8 GB, the same 4-bit
@@ -7,11 +7,10 @@ weights = "qwen3.8-flash-next-orcarouter-uncensored-q4-k-s"
 # arithmetic qwen3.8-flash-next-q4-128k.toml states. Two more expert layers on
 # the card (n_cpu_moe = 34) fit but did not improve generation speed,
 # so 36 stays.
-# The projector is not measured on this file: this profile and
-# qwen3.8-flash-next-q4-128k held 25.0 and 25.4 GiB of an RTX 5090 without
-# projectors, and the other one 26.7 GiB with its projector after an image
-# request, so an estimated 26.3 GiB, about 5 GiB free. vram_gib keeps the
-# measured profile's value until this one is measured.
+# With its projector, 26.4 GiB of an RTX 5090 are in use after an image
+# request and a bench beside a desktop, and 5.0 GiB are free. vram_gib is
+# the other Flash-Next profile's, so that `doctor` refuses the judge server
+# beside it, which would leave an estimated 1.4 GiB free.
 [server]
 ctx_size = 131072
 n_predict = 32768

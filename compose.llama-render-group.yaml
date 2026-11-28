@@ -1,0 +1,7 @@
+# After the llama service's AMD overlay: the group that opens an AMD node
+# not everyone may read and write (engine.render_group), as the engine
+# spells it: `keep-groups` on rootless Podman, which maps no host group and
+# keeps all of the caller's own, and the node's group id on Docker, never 0.
+services:
+  llama:
+    group_add: ["${TOKENCRATE_AMD_RENDER_GROUP:?set by bin/tokencrate}"]

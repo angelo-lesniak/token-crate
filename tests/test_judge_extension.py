@@ -234,10 +234,13 @@ class JudgeExtensionTests(unittest.TestCase):
         self.addCleanup(self.judge.server_close)
         self.addCleanup(self.judge.shutdown)
 
-    def drive(self, steps: list[dict], url: str | None = None) -> dict:
+    def drive(self, steps: list[dict], url: str | None = None, timeout_ms: str = "5000") -> dict:
+        """The extension with the judge's URL and the timeout of the judge's
+        device (devices.JUDGE_TIMEOUT_MS) in its environment."""
+        environment = {"PATH": os.environ["PATH"], "TOKENCRATE_JUDGE_URL": self.judge.url if url is None else url}
         run = subprocess.run(
             ["node", "--input-type=module", "-e", DRIVER, "--", str(EXTENSION), json.dumps(steps)],
-            env={"PATH": os.environ["PATH"], "TOKENCRATE_JUDGE_URL": self.judge.url if url is None else url},
+            env={**environment, "TOKENCRATE_JUDGE_TIMEOUT_MS": timeout_ms},
             capture_output=True,
             text=True,
             check=True,
@@ -309,13 +312,41 @@ class JudgeExtensionTests(unittest.TestCase):
         self.drive(steps + failing_test(4) + failing_test(5) + failing_test(6))
         self.assertEqual(len(self.judge.posts()), 2, "the third result after the question")
 
-    def test_one_steer_per_prompt(self) -> None:
+    def test_after_a_steer_ten_turns_pass_before_the_next(self) -> None:
         self.judge.answers = STALL
         prompt = [*user(), *stalled()]
-        out = self.drive(prompt + [step for n in range(4, 10) for step in failing_test(n)])
-        self.assertEqual((len(out["steers"]), len(self.judge.posts())), (1, 1))
+        nine = [step for n in range(4, 13) for step in failing_test(n)]
+        out = self.drive(prompt + nine)
+        self.assertEqual((len(out["steers"]), len(self.judge.posts())), (1, 1), "nine turns after the steer")
         self.judge.requests.clear()
+        out = self.drive(prompt + nine + failing_test(13))
+        self.assertEqual(len(out["steers"]), 2, "the tenth turn after the steer")
+        self.assertEqual(len(self.judge.posts()), 2)
+        calls = self.judge.posts()[1]["state"]["calls"]
+        self.assertEqual(len(calls), 6)
+        self.assertNotIn("--seed 3", json.dumps(calls), "only calls after the first steer")
+        self.assertEqual([check["data"]["advised"] for check in out["checks"]], [True, True])
+        self.assertEqual(out["statuses"][-1], ["judge", "judge: 2 asked, 2 advised"])
+
+    def test_after_a_steer_the_gate_needs_new_failures(self) -> None:
+        # Ten turns that ran no tool: the failures before the steer are gone.
+        self.judge.answers = STALL
+        quiet = [{"on": "turn_end", "event": {"toolResults": []}}] * 10
+        steps = [*user(), *stalled(), *quiet, *failing_test(4)]
+        self.assertEqual(len(self.drive(steps)["steers"]), 1)
+        self.assertEqual(len(self.judge.posts()), 1)
+        self.judge.requests.clear()
+        self.assertEqual(len(self.drive(steps + failing_test(5) + failing_test(6))["steers"]), 2)
+
+    def test_a_typed_prompt_starts_over_and_an_extensions_message_does_not(self) -> None:
+        self.judge.answers = STALL
+        prompt = [*user(), *stalled()]
         self.assertEqual(len(self.drive(prompt + prompt)["steers"]), 2, "the next prompt starts over")
+        extension = [
+            {"on": "input", "event": {"text": "next item", "source": "extension"}},
+            {"on": "before_agent_start", "event": {"messageType": "user", "prompt": "next item"}},
+        ]
+        self.assertEqual(len(self.drive(prompt + extension + stalled())["steers"]), 1, "the same prompt's run")
 
     def test_the_request_is_the_expanded_prompt_and_not_a_steer_or_an_extensions_message(self) -> None:
         self.judge.answers = STALL
@@ -434,6 +465,20 @@ class JudgeExtensionTests(unittest.TestCase):
         self.assertTrue(out["settles"][1]["continue"])
         (entry,) = out["entries"]
         self.assertTrue(entry["data"]["failure"].startswith("TimeoutError"), entry)
+
+    def test_the_device_timeout_bounds_each_answer_and_is_required(self) -> None:
+        # A slow device's judge answers within its own, longer timeout.
+        self.judge.answers = UNVERIFIED_DONE
+        self.judge.delays = [0.6, 0.6]
+        out = self.drive([*user(), settle(), *user(), settle()], timeout_ms="300")
+        self.assertEqual(out["settles"][0], None)
+        (entry,) = out["entries"]
+        self.assertTrue(entry["data"]["failure"].startswith("TimeoutError"), entry)
+        self.judge.delays = [0.6]
+        self.assertTrue(self.drive([*user(), settle()], timeout_ms="2000")["settles"][0]["continue"])
+        for value in ("", "0", "-5", "5s", "1.5"):
+            with self.subTest(timeout_ms=value):
+                self.assertEqual(self.drive([*user(), settle()], timeout_ms=value)["registered"], [])
 
     def test_three_failures_in_a_row_count_as_no_judge(self) -> None:
         # Two timeouts, an answer that resets the count, then three more:

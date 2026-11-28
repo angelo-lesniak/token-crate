@@ -9,7 +9,8 @@ pids_limit = 4096
 # The Debian 13 dependencies playwright-core names for the three engines
 # and for its tools (Xvfb and fonts), which `playwright install-deps`
 # would install, with the virtual libasound2 resolved to libasound2t64;
-# xauth is what xvfb-run needs and no list names.
+# xauth is what xvfb-run needs and no list names; mesa-vulkan-drivers
+# brings lavapipe, the Vulkan device Chromium's WebGL renders on.
 apt = [
   "fonts-freefont-ttf",
   "fonts-ipafont-gothic",
@@ -94,6 +95,7 @@ apt = [
   "libxrender1",
   "libxslt1.1",
   "libxtst6",
+  "mesa-vulkan-drivers",
   "xauth",
   "xfonts-scalable",
   "xvfb",
@@ -106,8 +108,13 @@ apt = [
 # name as `_`), and writes the INSTALLATION_COMPLETE marker Playwright
 # looks for into each. The links put @playwright/test where a project's
 # specs find it by walking up (CommonJS and ES modules alike), and
-# `playwright` in npm's global bin, where `npx` finds it offline.
+# `playwright` in npm's global bin, where `npx` finds it offline. The
+# two Chromium builds unpack below /opt/chromium, and the chromium script
+# stands at each executable's path below /opt/playwright: flags in a
+# launch configuration reach every engine, and WebKit refuses Chromium's;
+# renaming the binaries in this layer would copy 0.5 GB of them.
 build = [
+  'for exe in /opt/chromium/chromium-*/chrome-linux64/chrome /opt/chromium/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell; do install -D -m 0755 chromium "/opt/playwright/${exe#/opt/chromium/}"; done',
   '''node -e 'const fs = require("fs"); for (const { name, revision, installByDefault } of require("./node_modules/playwright-core/browsers.json").browsers) { if (!installByDefault) continue; const dir = `/opt/playwright/${name.replace(/-/g, "_")}-${revision}`; if (!fs.existsSync(dir)) { console.error(`playwright-core wants ${dir}; add its build as an asset`); process.exit(1); } fs.writeFileSync(`${dir}/INSTALLATION_COMPLETE`, ""); }' ''',
   "ln -s /opt/tokencrate/features/browser/node_modules /node_modules",
   "ln -s /opt/tokencrate/features/browser/node_modules/.bin/playwright /usr/local/bin/playwright",
@@ -116,12 +123,15 @@ build = [
 ]
 # Each engine opens a file:// page, runs its script, and saves a
 # screenshot through the playwright-cli command; npx finds the shipped
-# Playwright without the network.
+# Playwright without the network. Chromium's WebGL 2 must render on a
+# Vulkan device other than SwiftShader: lavapipe, or the iGPU of igpu.
 check = [
   'test "$(timeout 30 npx --no-install playwright --version)" = "$(playwright-cli --version)"',
   '''printf '<!doctype html><title>ok</title><canvas width="64" height="64"></canvas><script>const g = document.querySelector("canvas").getContext("2d"); g.fillStyle = "red"; g.fillRect(0, 0, 64, 64); document.title = "drawn";</script>\n' > page.html''',
   '''for engine in chromium firefox webkit; do playwright-cli -s="$engine" open --browser="$engine" "file://$CHECK_DIR/page.html" >/dev/null; test "$(playwright-cli -s="$engine" --raw eval "document.title")" = '"drawn"'; playwright-cli -s="$engine" screenshot --filename="$CHECK_DIR/$engine.png" >/dev/null; playwright-cli -s="$engine" close >/dev/null; test "$(od -An -tx1 -N8 "$engine.png" | tr -d " \n")" = 89504e470d0a1a0a; done''',
-  'echo "playwright-cli ($(playwright-cli --version)) ran a file:// page and saved a screenshot in chromium, firefox, and webkit"',
+  '''printf '<!doctype html><title>none</title><canvas></canvas><script>const gl = document.querySelector("canvas").getContext("webgl2"); if (gl) document.title = gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL);</script>\n' > webgl.html''',
+  '''playwright-cli -s=webgl open --browser=chromium "file://$CHECK_DIR/webgl.html" >/dev/null; renderer=$(playwright-cli -s=webgl --raw eval "document.title" | tr -d '"'); playwright-cli -s=webgl close >/dev/null; echo "$renderer" | grep -v SwiftShader | grep ", Vulkan " >/dev/null''',
+  'echo "playwright-cli ($(playwright-cli --version)) ran a file:// page and saved a screenshot in chromium, firefox, and webkit; Chromium renders WebGL 2 on $renderer"',
 ]
 note = "`playwright-cli open --browser=chromium <url>` (or `firefox`, `webkit`). Firefox WebGL, WebKit pointer lock: `--headed`, open to `close` in one `xvfb-run -a bash -c`, not `tokencrate-display run`. WebGPU: Chromium, `--config=/etc/playwright/webgpu.json`. `read` a screenshot; else `snapshot`/`eval`."
 
@@ -131,12 +141,12 @@ note = "`playwright-cli open --browser=chromium <url>` (or `firefox`, `webkit`).
 [[asset]]
 url = "https://cdn.playwright.dev/builds/cft/158.0.8127.18/linux64/chrome-linux64.zip"
 sha256 = "c6cb06e1574ac2f6c5c38e31551157fbcaa67e6366c89974084553c5a5772592"
-into = "/opt/playwright/chromium-1254"
+into = "/opt/chromium/chromium-1254"
 
 [[asset]]
 url = "https://cdn.playwright.dev/builds/cft/158.0.8127.18/linux64/chrome-headless-shell-linux64.zip"
 sha256 = "18352d22cb0cdf520cbff2ad8c41391f0e02a72886cb53b0fde4bdfc4bd075d6"
-into = "/opt/playwright/chromium_headless_shell-1254"
+into = "/opt/chromium/chromium_headless_shell-1254"
 
 [[asset]]
 url = "https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1572/firefox-debian-13.zip"

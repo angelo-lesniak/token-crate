@@ -8,6 +8,7 @@ own file name. Controls (environment variables):
                                     FAKE_ENGINE_UI_EGRESS=1 the egress label on its UI container)
   FAKE_ENGINE_CONFIG_SHA256=<digest>  `inspect` reports this config label (default: rendered digest, or empty if absent)
   FAKE_ENGINE_STATE=<status>        `inspect` reports this .State.Status
+  FAKE_ENGINE_EXEC_STATUS=<n>       `exec` exits with this status after its trace
   FAKE_ENGINE_NETWORK=<json>        `network inspect` prints this document (FAKE_ENGINE_NETWORK_<NAME> for one network)
   FAKE_ENGINE_FORWARDING=<0|1|missing|fail>  what `unshare --rootless-netns cat .../forwarding` reads (default 0)
   FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN=true   `podman compose version` names the Docker plugin
@@ -182,6 +183,8 @@ elif arguments[:3] == ["unshare", "--rootless-netns", "cat"]:
     print(flag)
 elif first in ("image", "build", "run", "exec", "stop", "rm", "logs"):
     trace(first)
+    if first == "exec":
+        sys.exit(int(os.environ.get("FAKE_ENGINE_EXEC_STATUS", "0")))
 else:
     print(f"fake engine: unsupported invocation: {' '.join(arguments)}", file=sys.stderr)
     sys.exit(1)

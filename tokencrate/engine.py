@@ -2,8 +2,8 @@
 
 Podman is selected before Docker; `CONTAINER_ENGINE` fixes the choice. Podman
 must be rootless and run crun (the keep-id mapping relies on it), and its
-Compose provider must keep CDI device requests when the GPU is wanted (the
-Docker Compose plugin drops them).
+Compose provider must keep CDI device requests when a model service runs on
+`nvidia` (the Docker Compose plugin drops them).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import TokenCrateError, warn
+from . import TokenCrateError, devices, warn
 from .env import Settings
 from .files import write_atomic
 
@@ -146,16 +146,76 @@ def inspect_engine(name: str, env: dict[str, str]) -> EngineFacts:
 
 
 def render_group(engine: str, node: str) -> str:
-    """The group an agent container needs to open the render node, as the
-    engine spells it, or empty for a node everyone may read and write.
-    Rootless Podman maps no host group into the container; crun's
-    keep-groups keeps the caller's own, all of them, for access checks.
-    Docker adds the node's group by number (session.render_node refuses
-    group 0)."""
+    """The group a container needs to open a device node, as the engine
+    spells it, or empty for a node everyone may read and write. Rootless
+    Podman maps no host group into the container; crun's keep-groups keeps
+    the caller's own, all of them, for access checks. Docker adds the
+    node's group by number (devices.vendor_render_node and
+    devices.kfd_problem refuse group 0)."""
     info = os.stat(node)
     if info.st_mode & 0o006 == 0o006:
         return ""
     return "keep-groups" if engine == "podman" else str(info.st_gid)
+
+
+# The backend overlay of each device (compose.<service>-<backend>.yaml);
+# `amd` takes LLM_AMD_BACKEND as devices.amd_backend resolves it, and a
+# model service on `cpu` is compose.yaml itself.
+DEVICE_BACKENDS = {"nvidia": "cuda", "cpu": "cpu"}
+
+
+def model_files(engine: str, settings: Settings, model_overlays: bool) -> tuple[list[str], dict[str, str]]:
+    """The Compose files of the model services after compose.yaml, which is
+    their CPU configuration, and the variables they and the agent services
+    read. With `model_overlays`: the backend overlay of each service on a
+    GPU (the judge's only with LLM_JUDGE_SERVER on), then a render-group
+    overlay for each service on `amd` whose node not everyone may open.
+    The AMD node is the one render node of PCI vendor AMD
+    (`devices.vendor_render_node`, which refuses a host with none or
+    several); ROCm adds the compute node, whose group must be the render
+    node's on Docker, which adds one group by number. Without
+    `model_overlays` no device is looked up, so a call that starts no
+    model service works when a device is gone."""
+    variables = {"TOKENCRATE_JUDGE_TIMEOUT_MS": str(devices.JUDGE_TIMEOUT_MS[settings.judge_device])}
+    if not model_overlays:
+        return [], variables
+    services = {"llama": (settings.device, "LLM_DEVICE")}
+    if settings.judge_server:
+        services["judge"] = (settings.judge_device, "LLM_JUDGE_DEVICE")
+    backends = dict(DEVICE_BACKENDS)
+    group = ""
+    on_amd = [key for device, key in services.values() if device == "amd"]
+    if on_amd:
+        who = " and ".join(f"{key}=amd" for key in on_amd)
+        node = devices.vendor_render_node("amd", who, devices.DRM_CLASS, devices.DRI_DIRECTORY)
+        backends["amd"], _ = devices.amd_backend(
+            settings.amd_backend, node, devices.KFD, devices.KFD_TOPOLOGY, devices.DRM_CLASS
+        )
+        nodes = [node]
+        if backends["amd"] == "rocm":
+            if problem := devices.kfd_problem(devices.KFD):
+                raise TokenCrateError(f"{who} with the ROCm backend: {problem}; set LLM_AMD_BACKEND=vulkan")
+            nodes.append(str(devices.KFD))
+        groups = {render_group(engine, path) for path in nodes} - {""}
+        if len(groups) > 1:
+            raise TokenCrateError(
+                f"{who} with the ROCm backend: {' and '.join(nodes)} open to different groups "
+                f"({', '.join(sorted(groups))}), and Docker adds one; set LLM_AMD_BACKEND=vulkan"
+            )
+        group = groups.pop() if groups else ""
+        variables["TOKENCRATE_AMD_RENDER_NODE"] = node
+        if group:
+            variables["TOKENCRATE_AMD_RENDER_GROUP"] = group
+    files = []
+    for service, (device, _key) in services.items():
+        backend = backends[device]
+        if backend != "cpu":
+            files.append(f"compose.{service}-{backend}.yaml")
+    if group:
+        files += [
+            f"compose.{service}-render-group.yaml" for service, (device, _) in services.items() if device == "amd"
+        ]
+    return files, variables
 
 
 @dataclass
@@ -187,20 +247,24 @@ class Engine:
         egress: bool = False,
         memory_network: bool = False,
         render_node: str = "",
+        model_overlays: bool = False,
         capture: bool = False,
         check: bool = True,
         stdin: int | None = None,
         **extra: str,
     ) -> subprocess.CompletedProcess:
         """Run `engine compose` with the wrapper's file list, from the repository
-        root. `stdin` is passed to the subprocess (`subprocess.DEVNULL` keeps a
-        terminal the wrapper may not read from away from the container).
-        `render_node` is the GPU render node an agent container gets
-        (`session.render_node`), with the group that opens it
-        (`render_group`)."""
+        root: compose.yaml, with `model_overlays` (the builds and starts of
+        `up`) the model services' device overlays (`model_files`), the
+        engine's overlay, and the agent overlays. `stdin` is passed to the
+        subprocess (`subprocess.DEVNULL` keeps a terminal the wrapper may not
+        read from away from the container). `render_node` is the GPU render
+        node an agent container gets (`session.render_node`), with the group
+        that opens it (`render_group`)."""
+        overlays, variables = model_files(self.name, self.settings, model_overlays)
         files = ["--file", "compose.yaml"]
-        if self.settings.gpu:
-            files += ["--file", "compose.gpu.yaml"]
+        for overlay in overlays:
+            files += ["--file", overlay]
         if self.name == "podman":
             files += ["--file", "compose.podman.yaml"]
         elif self.name == "docker":
@@ -217,6 +281,7 @@ class Engine:
         for profile in compose_profiles:
             files += ["--profile", profile]
         env = self.settings.subprocess_env(**extra)
+        env.update(variables)
         # A user's Compose environment must not turn a targeted start into
         # removal of a sibling UI or a terminal `run` container.
         env["COMPOSE_REMOVE_ORPHANS"] = "false"
@@ -513,7 +578,9 @@ def stack_runs_on(recorded: str, requested: str) -> str:
 NO_USABLE_ENGINE = "neither Podman nor Docker has both a reachable engine and Compose provider"
 RUN_DOCTOR = "run: bash bin/tokencrate doctor"
 COMPOSE_PLUGIN_DROPS_CDI = "the Podman compose provider is the Docker Compose plugin, which drops CDI GPU devices"
-INSTALL_PODMAN_COMPOSE = "install podman-compose or set LLM_GPU=false for CPU-only checks"
+INSTALL_PODMAN_COMPOSE = (
+    "install podman-compose, or set LLM_DEVICE (and LLM_JUDGE_DEVICE with the judge server) to amd or cpu"
+)
 
 
 def unsupported_engine(name: str) -> str:
@@ -569,6 +636,6 @@ def detect(settings: Settings, *, launching: bool = True, selection: Selection |
             f"{facts.name} needs a reachable engine and a working Compose provider (Podman: rootless with crun); "
             f"{RUN_DOCTOR}"
         )
-    if launching and facts.name == "podman" and settings.gpu and not facts.keeps_cdi:
+    if launching and facts.name == "podman" and settings.uses("nvidia") and not facts.keeps_cdi:
         raise TokenCrateError(f"{COMPOSE_PLUGIN_DROPS_CDI}; {INSTALL_PODMAN_COMPOSE}")
     return Engine(facts.name, settings)

@@ -91,9 +91,13 @@ In order:
 7. Waits for the router to answer and for `LLM_DEFAULT_PROFILE` to be
    ready. On a model server that was already running, if another profile
    occupies the slot, `up` reports it and leaves the default to load on
-   first request. The wait fails if the container exits or disappears (a
-   `down` meanwhile, since the build and the wait run without the lock),
-   the profile's llama-server process exits while loading, or the timeout
+   first request; with `LLM_JUDGE_SERVER=true` and the judge on the
+   model server's GPU, it loads the default in that profile's place,
+   since `doctor` checked room for the judge beside the default profile
+   only.
+   The wait fails if the container exits or disappears (a `down`
+   meanwhile, since the build and the wait run without the lock), the
+   profile's llama-server process exits while loading, or the timeout
    expires.
 8. With `LLM_DASHBOARD=true`, starts the
    [dashboard](configuration.md#dashboard) services (pulling their pinned
@@ -248,8 +252,8 @@ sessions. With `--serve`, the cutoff is fixed when the server starts.
 another [port](configuration.md#ports)), re-reading the transcripts
 every 60 seconds, and saves nothing. The served page adds a verdict on
 the loaded profile and a live panel of the model server's requests and
-token rates over the last ten minutes, with GPU tiles when `LLM_GPU` is
-true and `nvidia-smi` is on the host's `PATH`. The rates follow counters
+token rates over the last ten minutes, with GPU tiles when a model
+service runs on `nvidia` and `nvidia-smi` is on the host's `PATH`. The rates follow counters
 that llama.cpp advances when a request completes, so a long answer
 shows as one burst at its end. The panel polls only while a page is
 open and, as the [dashboard](configuration.md#dashboard) does, never
@@ -467,6 +471,39 @@ bash bin/tokencrate ui pi-web --cloud --dir ~/src/my-project
 bash bin/tokencrate ui stop pi-web
 ```
 
+## display
+
+```text
+bin/tokencrate display view [--container name] [--display :n] [--port port]
+```
+
+Lets you watch, from the host, what a pi session or browser UI with the
+[`display` feature](features.md#display) draws on its virtual display,
+while it runs. A VNC viewer that connects to `127.0.0.1:4212` (`--port`
+selects another [port](configuration.md#ports)) sees the display;
+its keys, pointer, and clipboard do not reach the display, and the
+display's clipboard does not reach the viewer.
+[Display viewer](privacy.md#display-viewer) says who else can watch.
+The command runs in the foreground until Ctrl-C, which also disconnects
+the viewer. It serves one viewer at a time; the next one connects when
+the first leaves.
+
+Each connection shows the newest display of `tokencrate-display run` at
+the moment it connects, or display `:<n>` with `--display`; `run`
+prints the number. When the display stops, the viewer is disconnected,
+and the next connection shows the newest display then. With no such
+display, the connection closes and the command prints the container's
+reason as one line, with control characters replaced by spaces.
+
+With one session or UI running, the command watches it; with several,
+`--container` names one (`status` lists them as
+`tokencrate-agent-<id>` and `tokencrate-ui-<name>`).
+
+```bash
+bash bin/tokencrate display view
+vncviewer -AcceptClipboard=0 127.0.0.1::4212   # TigerVNC; any VNC viewer works
+```
+
 ## weights
 
 ```text
@@ -590,14 +627,16 @@ bin/tokencrate pins check [component|all]
 
 With no arguments, prints the non-comment lines of `pins.env`.
 
-`pins check` prints, per pin, the current value and the latest eligible
-upstream version, for one component or all of them (the default). A
-component is named by its key without `_TAG` or `_VERSION`, in lower
-case with hyphens (`LLAMA_CPP_TAG` is `llama-cpp`). For llama-cpp, the
-output also links the releases between the two builds and lists the
-weights waiting for a newer build. For pi, it names the pi the newest pi-web
-pins, which `PI_VERSION` must equal. When an update is available, the output
-ends with `KEY=VALUE` lines to paste into `pins.env`, an image's tag and
+`pins check` prints, per component, the current value and the latest
+eligible upstream version, for one component or all of them (the
+default). A component is named by its key without `_TAG` or `_VERSION`,
+in lower case with hyphens (`NODE_TAG` is `node`). The four llama.cpp
+image pins are one component, `llama-cpp`, which resolves to the newest
+build GHCR has an image of for every backend; its output also links the
+releases between the two builds and lists the weights waiting for a
+newer build. For pi, it names the pi the newest pi-web pins, which
+`PI_VERSION` must equal. When an update is available, the output ends
+with `KEY=VALUE` lines to paste into `pins.env`, an image's tag and
 digest together; the command writes nothing. A pin whose source cannot
 be read is marked `lookup failed`, and the command exits with status 1.
 

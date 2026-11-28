@@ -11,9 +11,9 @@ images the run builds. `down`, the removal of the fixture copies, reports,
 and scratch homes follow; the model files and images stay for the next
 run. It needs a container engine and network access (the pinned images,
 0.4 GB of model files on the first run, github.com for the skill sources) and
-takes several minutes. With LLM_GPU=false (the default here) the models
-run on the CPU; LLM_GPU=true uses the GPU path on an NVIDIA host. Requires
-PyYAML.
+takes several minutes. With LLM_DEVICE=cpu (the default here) the models
+run on the CPU image; LLM_DEVICE=nvidia or amd uses that device's path.
+Requires PyYAML.
 
 Usage: python3 tests/integration.py [-k pattern]   (the unittest options;
 CONTAINER_ENGINE selects the engine, PROMPT_TIMEOUT bounds every agent
@@ -118,7 +118,7 @@ class IntegrationTests(unittest.TestCase):
         (cls.scratch / "skills").mkdir()
         (cls.project / "README.md").write_text(README_TEXT, encoding="utf-8")
         # The environment set here wins over .env for every wrapper command.
-        os.environ.setdefault("LLM_GPU", "false")
+        os.environ.setdefault("LLM_DEVICE", "cpu")
         os.environ.update(
             LLM_DEFAULT_PROFILE="ci-small",
             LLM_SKILL_SETS=",".join(SKILL_SETS),
@@ -131,7 +131,7 @@ class IntegrationTests(unittest.TestCase):
             tokencrate("init")
         cls.settings = env.load(ROOT)
         cls.engine = engines.detect(cls.settings)
-        print(f"engine {cls.engine.name}, LLM_GPU={os.environ['LLM_GPU']}", flush=True)
+        print(f"engine {cls.engine.name}, LLM_DEVICE={os.environ['LLM_DEVICE']}", flush=True)
         for kind, names in (("weights", WEIGHTS), ("profiles", PROFILES)):
             for name in names:
                 shutil.copy(FIXTURES / kind / f"{name}.toml", ROOT / "config" / kind / f"{name}.toml")

@@ -2,9 +2,12 @@
 // those failures share a target (a path, or bash's first command word), the
 // model is asked whether the failures repeat one strategy with only
 // superficial variation and whether the later calls show progress; a repeat
-// without progress is steered to the agent once per prompt. It is asked
-// again only after three more tool results. Identical repeats are the loop
-// guard's (guard feature); this check is for near-duplicates.
+// without progress is steered to the agent. It is asked again only after
+// three more tool results, and after a steer only once ten turns have passed
+// and three new failures meet the gate, so a long run from one prompt is
+// steered each time it falls back into a repeat; a prompt the user types
+// starts over. Identical repeats are the loop guard's (guard feature); this
+// check is for near-duplicates.
 //
 // The questions and the output normalisation follow pi-warden 2.12.1 (the
 // npm package's dist/stuck.js, stuckQuestions and normaliseOutput), MIT
@@ -14,11 +17,14 @@
 // Copyright 2025 Google LLC.
 import { target, text, toolCalls, yesNo } from "./calls.js";
 
-// The gate: failures in the window, failures on one target, and the tool
-// results to wait after a question.
+// The gate: failures in the window, failures on one target, the tool
+// results to wait after a question, and the turns to wait after a steer.
 const WINDOW = 6;
 const MIN_FAILURES = 3;
 const COOLDOWN = 3;
+// Ten turns leave room for what the advice asks (reading, a new hypothesis,
+// another method) before a second steer, more than a window's six calls.
+const QUIET_TURNS = 10;
 const ERROR_LINE = /error|fail|not found|denied|refused|exception|traceback/i;
 const ADVICE =
   "The last attempts repeat one failing strategy. Re-read the error, state a new hypothesis, and change the " +
@@ -49,9 +55,9 @@ const normalise = (output) =>
 export class StallCheck {
   #judge;
   #report;
-  #steered = false;
-  // The last tool results since the last prompt, and the count since the
-  // last question.
+  #sinceSteered = Infinity; // turns since the last steer of this prompt
+  // The last tool results since the run started or the last steer, and the
+  // count since the last question.
   #attempts = [];
   #sinceAsked = Infinity;
   #observed = new Set(); // the calls of this turn that tool_result saw
@@ -67,7 +73,7 @@ export class StallCheck {
   }
 
   newPrompt() {
-    this.#steered = false;
+    this.#sinceSteered = Infinity;
   }
 
   observe(event) {
@@ -86,7 +92,8 @@ export class StallCheck {
       if (call && !this.#observed.has(call.id)) this.#attempted(call.name, call.arguments, result);
     }
     this.#observed = new Set();
-    if (this.#steered || this.#sinceAsked < COOLDOWN || event.toolResults.length === 0) return undefined;
+    this.#sinceSteered++;
+    if (this.#sinceSteered < QUIET_TURNS || this.#sinceAsked < COOLDOWN || event.toolResults.length === 0) return undefined;
     if (!this.#stalled()) return undefined;
     this.#sinceAsked = 0;
     const calls = this.#attempts.map(({ target, ...attempt }) => attempt);
@@ -95,7 +102,9 @@ export class StallCheck {
     const advise = answers.sameStrategy?.noul >= 0.9 && answers.progress?.noul < 0.5;
     this.#report.answered("stall", answers, advise);
     if (!advise) return undefined;
-    this.#steered = true;
+    // The next steer rests on failures after this one.
+    this.#sinceSteered = 0;
+    this.#attempts = [];
     return ADVICE;
   }
 

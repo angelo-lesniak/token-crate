@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-27B Q4 with MTP and an unquantized (f16) KV cache in one 128K slot, about 3 GiB more GPU memory than the default"
+description = "Qwen3.8-27B Q4 with MTP and an unquantized (f16) KV cache in one 128K slot, about 3 GiB more GPU memory, with vision"
 weights = "qwen3.8-27b-ud-q4-k-xl"
 
 # qwen3.8-27b-q4-mtp-128k with cache_type_k/v = f16 instead of q8_0: the

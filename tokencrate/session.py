@@ -27,8 +27,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import TokenCrateError, features, profiles, runtime, skills, warn
+from . import TokenCrateError, devices, features, profiles, runtime, skills, warn
 from .agenthome import GLOBAL_MEMORY, MEMORY_DIRECTORY, agent_home_name, persistent_directories
+from .devices import DRI_DIRECTORY, DRM_CLASS
 from .engine import Engine
 from .env import Settings, require_private
 
@@ -53,9 +54,6 @@ UNSAFE_PATH_CHARACTERS = set(" \t\n,:$\"'")
 # (TOKENCRATE_CLOUD).
 KEYS_MOUNT_TARGET = "/etc/tokencrate/cloud-keys"
 MEMORY_MOUNT_TARGET = f"/home/agent/{MEMORY_DIRECTORY}"
-# Where the kernel lists its DRM devices, and where devtmpfs puts their nodes.
-DRM_CLASS = Path("/sys/class/drm")
-DRI_DIRECTORY = Path("/dev/dri")
 
 
 def cloud_keys_file(settings: Settings, project: Path) -> Path:
@@ -360,56 +358,13 @@ def memory_arguments(settings: Settings, home: Path, project: Path, scope: str, 
 
 def render_node(selected: list[features.Feature], drm: Path = DRM_CLASS, dri: Path = DRI_DIRECTORY) -> str:
     """The GPU render node a selected entry asks for (`render_node`), else
-    empty: the one `renderD*` of `drm` whose PCI vendor is that vendor's,
-    whose node below `dri` is the character device sysfs names, which the
-    calling user can open, and which not only group root may open, so the
-    container gets no other GPU, no access the user lacks, and never
-    group root (engine.render_group)."""
+    empty: the one node of that vendor (devices.vendor_render_node)."""
     asking = {entry.name: entry.render_node for entry in selected if entry.render_node}
     if not asking:
         return ""
     # RENDER_NODE_VENDORS has one vendor; a second one needs a node per vendor here.
     (brand,) = set(asking.values())
-    vendor = features.RENDER_NODE_VENDORS[brand]
-    who = ", ".join(sorted(asking))
-    seen, matching = [], []
-    for device in sorted(drm.glob("renderD*")):
-        vendor_file = device / "device" / "vendor"
-        found = vendor_file.read_text(encoding="utf-8").strip() if vendor_file.is_file() else "no PCI vendor"
-        seen.append(f"{device.name} {found}")
-        if found == vendor:
-            matching.append(device)
-    if not matching:
-        raise TokenCrateError(
-            f"{who} needs the render node of an {brand.upper()} GPU (PCI vendor {vendor}), and {drm} lists none "
-            f"({'; '.join(seen) or 'no render node'})"
-        )
-    if len(matching) > 1:
-        raise TokenCrateError(
-            f"{who} passes one render node, and {drm} lists several of PCI vendor {vendor} "
-            f"({', '.join(device.name for device in matching)})"
-        )
-    device = matching[0]
-    node = dri / device.name
-    numbers = device / "dev"
-    try:
-        major, minor = (int(number) for number in numbers.read_text(encoding="utf-8").strip().split(":"))
-    except (OSError, ValueError) as error:
-        raise TokenCrateError(f"{who}: {numbers} names no device number: {error}") from None
-    try:
-        info = os.stat(node)
-    except FileNotFoundError:
-        raise TokenCrateError(f"{who}: {node} does not exist, although {device} does") from None
-    if not stat.S_ISCHR(info.st_mode) or info.st_rdev != os.makedev(major, minor):
-        raise TokenCrateError(f"{who}: {node} is not the device {device} names ({major}:{minor})")
-    if info.st_mode & 0o006 != 0o006 and info.st_gid == 0:
-        raise TokenCrateError(f"{who}: {node} is open to group root only, which no agent container gets")
-    if not os.access(node, os.R_OK | os.W_OK):
-        raise TokenCrateError(
-            f"{who}: you cannot open {node} for reading and writing; the container gets no access you lack "
-            "(when the node is not open to everyone, membership in its group, usually render, grants it)"
-        )
-    return str(node)
+    return devices.vendor_render_node(brand, ", ".join(sorted(asking)), drm, dri)
 
 
 def selected_features(settings: Settings, feature_names: str | None) -> list[features.Feature]:
@@ -595,7 +550,8 @@ def plan(
     agents network; one with a route out gets its address on the memory
     network (`memory_address`). With a route out, a pi start with the
     judge feature gets the judge's address (`judge_url`). A selection that
-    asks for a GPU render node gets it (`render_node`). The keys file is
+    asks for a GPU render node gets it (`render_node`), with a warning when
+    a model service runs on that GPU. The keys file is
     checked first, before the profile and the pre-flight, which all cost
     something, and the render node before the pre-flight."""
     keys = cloud_keys_file(settings, project) if cloud else None
@@ -610,6 +566,12 @@ def plan(
     if memory and not names & set(MEMORY_FEATURES):
         raise TokenCrateError("--memory needs the memory or hindsight feature (--features, --stack, or LLM_FEATURES)")
     node = render_node(selected or [])
+    if node and settings.uses("amd"):
+        asking = ", ".join(entry.name for entry in selected if entry.render_node)
+        warn(
+            f"{asking} shares the AMD GPU with a model service on amd: rendering and the model slow each other, "
+            "and the model's memory (GTT on an integrated GPU) leaves less for rendering."
+        )
     hindsight = bool(memory) and "hindsight" in names
     server = hindsight and settings.memory_server
     if hindsight and not server:

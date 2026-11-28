@@ -175,17 +175,28 @@ class ProfileTests(unittest.TestCase):
             f"Rendered {len(LOADABLE_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into {output}.\n", stdout
         )
         self.assertEqual(profiles.rendered_model_ids(output), set(LOADABLE_PROFILES))
-        # The MTP variants differ from the default in one thing each: the
+        # The MTP variants differ from the 128K profile in one thing each: the
         # KV cache type, the model file and its projector (with the same
         # patched template), and the slot, which on the 256K profile leaves
-        # no room for the projector; the uncensored 240K profile is the 256K
-        # one on that file, with its projector and the slot it leaves.
-        variants = ("mtp-128k", "mtp-f16kv-128k", "uncensored-mtp-128k", "mtp-256k", "uncensored-mtp-240k")
-        mtp, f16kv, uncensored, mtp_256k, uncensored_240k = (config[f"qwen3.8-27b-q4-{name}"] for name in variants)
+        # no room for the projector; the 240K profiles are the 256K one with
+        # the projector and the slot it leaves, on either file.
+        variants = ("mtp-128k", "mtp-f16kv-128k", "uncensored-mtp-128k", "mtp-256k", "uncensored-mtp-240k", "mtp-240k")
+        mtp, f16kv, uncensored, mtp_256k, uncensored_240k, mtp_240k = (
+            config[f"qwen3.8-27b-q4-{name}"] for name in variants
+        )
         self.assertEqual(differing(mtp, f16kv), {"cache-type-k", "cache-type-v"})
         self.assertEqual(differing(mtp, uncensored), {"model", "mmproj"})
         self.assertEqual(differing(mtp, mtp_256k), {"ctx-size", "ctx-checkpoints", "mmproj"})
-        self.assertEqual(differing(mtp_256k, uncensored_240k), {"model", "mmproj", "ctx-size"})
+        self.assertEqual(differing(mtp_256k, mtp_240k), {"mmproj", "ctx-size"})
+        self.assertEqual(differing(mtp_240k, uncensored_240k), {"model", "mmproj"})
+        # The iGPU test profile is gpt-oss-20b-32k with the batches and the
+        # effort measured on a Radeon 610M.
+        igpu = config["gpt-oss-20b-igpu-32k"]
+        self.assertEqual(
+            {key: igpu[key] for key in differing(config["gpt-oss-20b-32k"], igpu)},
+            {"batch-size": "512", "ubatch-size": "512", "chat-template-kwargs": igpu["chat-template-kwargs"]},
+        )
+        self.assertIn('"reasoning_effort":"low"', igpu["chat-template-kwargs"].replace(" ", ""))
         # Every profile on weights with a projector loads it, except the
         # ones that opt out; the Q6 weights share the Q4 projector file.
         text_only = {"qwen3.8-27b-q4-mtp-256k", "qwen3.8-27b-q4-mtp-3x48k"}
@@ -392,6 +403,13 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(lines[-1], VALIDATED)
         self.assertEqual([item.profile.name for item in rendered], SHIPPED_PROFILES)
         self.assertFalse(output.exists())
+
+    def test_a_shipped_description_says_whether_the_profile_takes_images(self):
+        # The agents' model pickers show the description, not the input types.
+        for profile in _PROFILES:
+            with self.subTest(profile=profile.name):
+                ending = ", with vision" if profile.mmproj else ", text-only"
+                self.assertTrue(profile.description.endswith(ending), f"{profile.description!r} must end in {ending!r}")
 
     def test_load_reads_the_shipped_configuration(self):
         weights_catalog, loaded = _WEIGHTS, _PROFILES

@@ -34,7 +34,8 @@ so select a local Docker context or Podman connection first.
 
 | Setting | Takes effect at |
 | --- | --- |
-| `LLM_GPU`, `GPU_DEVICE`, `LLM_TMPFS_SIZE`, `LLM_PIDS_LIMIT`, `RESTART_POLICY` | The next `up`, which recreates the llama container |
+| `LLM_DEVICE`, `LLM_AMD_BACKEND`, `GPU_DEVICE`, `LLM_TMPFS_SIZE`, `LLM_PIDS_LIMIT`, `RESTART_POLICY` | The next `up`, which recreates the llama container |
+| `LLM_JUDGE_DEVICE` | The next `up` for the judge service; the next `agent`, `ui`, or `smoke --agent` start for how long the judge feature waits |
 | `LLM_DASHBOARD`, `LLM_DASHBOARD_PORT`, `LLM_MEMORY_SERVER`, `LLM_JUDGE_SERVER` | The next `up`; `up` with a service off leaves a running one in place, and `down` removes it. `agent pi --memory` reads `LLM_MEMORY_SERVER` at its start |
 | `COMPOSE_PROJECT_NAME` | The next command, which addresses a new project and leaves the old project's containers running on their ports; run `down` before changing it |
 | `LLM_PORT` | The next `up`; `status`, `smoke`, and `bench` use the new value at once, so run `up` first |
@@ -43,6 +44,39 @@ so select a local Docker context or Podman connection first.
 | `LLM_CLOUD_KEYS_FILE` and the file's contents | The next `agent --cloud` or `ui --cloud` start |
 | `LLM_WEIGHTS_DIR`, `LLM_AGENTS_DIR`, `LLM_SKILLS_DIR`, `LLM_LOCAL_SKILLS_DIR`, `CONTAINER_ENGINE` | The next command; a running llama container keeps its mounts until `up` recreates it. Between `up` and `down`, a `CONTAINER_ENGINE` other than the one in `build/stack.json` is refused until `down` |
 | `HF_TOKEN` | The next `weights fetch`, `weights draft`, or `up --weights` |
+
+## Devices
+
+`LLM_DEVICE` sets the device of the model server, and `LLM_JUDGE_DEVICE`
+the device of the [judge service](#memory-server-and-judge-service),
+`cpu` by default. Each device runs the llama.cpp image of its backend,
+all of one pinned build ([Pins](#pins)):
+
+| Device | Backend | The container gets |
+| --- | --- | --- |
+| `nvidia` (default of `LLM_DEVICE`) | CUDA | The CDI device `GPU_DEVICE` |
+| `amd` | Vulkan or ROCm, as `LLM_AMD_BACKEND` selects | The render node `/dev/dri/renderD*` of the host's AMD GPU, and with ROCm also `/dev/kfd` |
+| `cpu` | CPU | No device |
+
+With `LLM_AMD_BACKEND=auto` (the default), the backend is ROCm when your
+user can open `/dev/kfd` and the GPU's gfx target is one the ROCm image
+is built for (`ROCM_GFX_TARGETS` in
+[`tokencrate/devices.py`](../tokencrate/devices.py)), else Vulkan. An
+integrated Radeon 610M (gfx1036) runs Vulkan; `doctor` names the
+backend and why, and fails `LLM_AMD_BACKEND=rocm` for a gfx target the
+image is not built for: on the 610M, the ROCm model load exits with
+status 1 and no error message. Through Vulkan, the 610M runs
+`qwen3.8-27b-q4-mtp-128k` with MTP drafting and the projector, but at
+about 2 tokens/s, too slow for agent work. The ROCm image is a
+7.7 GB download and takes 21.4 GiB of disk; set
+`LLM_AMD_BACKEND=vulkan` to avoid it.
+
+On `amd`, `up` refuses a host with no AMD render node, or with several.
+For a node that not everyone may open, your user must be in its group
+(usually `render`): rootless Podman keeps your groups in the container,
+and Docker adds the node's group. With ROCm on Docker, `/dev/kfd` must
+belong to the same group as the render node when neither is open to
+everyone.
 
 ## Ports
 
@@ -56,6 +90,7 @@ does not.
 | Dashboard | Grafana, with `LLM_DASHBOARD=true` | `LLM_DASHBOARD_PORT`, which must differ from `LLM_PORT` | `4211` |
 | Browser UI | One UI's forwarder | `--port` of [`ui <name>`](cli.md#ui), else the manifest's `host_port` | `4224` for `pi-web` |
 | Stats page | `stats --serve`, a host process | `--port` of [`stats`](cli.md#stats) | `4210` |
+| Display viewer | `display view`, a host process | `--port` of [`display view`](cli.md#display) | `4212` |
 
 ## Built-in chat UI
 
@@ -71,8 +106,8 @@ With `LLM_DASHBOARD=true`, [`up`](cli.md#up) starts the dashboard
 services beside the model server: Grafana on `LLM_DASHBOARD_PORT`,
 VictoriaMetrics, which keeps the samples under `data/dashboard/victoria/`
 for 90 days, an exporter for the model server's counters, and, with
-`LLM_GPU=true`, NVIDIA's dcgm-exporter, without which the GPU panels show
-no data. The exporter reads the counters of the profile the router
+`LLM_DEVICE=nvidia`, NVIDIA's dcgm-exporter, without which the GPU panels
+show no data. The exporter reads the counters of the profile the router
 reports loaded and asks with `autoload=false`, so a profile that unloads
 between those two requests stays unloaded. It is also Grafana's only
 way to the samples: a query gate that forwards the Prometheus read
@@ -96,6 +131,42 @@ make [`up`](cli.md#up) start these services. The memory server takes
 about 2 GB of RAM while idle and on Docker needs UID 1000, which
 `doctor` checks. [Networks](privacy.md#networks) says which sessions
 reach each service.
+
+The judge service runs Kev-4B on `LLM_JUDGE_DEVICE` ([Devices](#devices)).
+Its answer to whether a run may end (a prompt of about 3,500 tokens)
+took about 0.3 s on an RTX 5090, 15 s on the 16 cores of a Ryzen 9
+7950X and 24 s beside 16 busy processes, and 59 s on its Radeon 610M;
+an agent run waits for that answer before it ends. In pi sessions beside
+`qwen3.8-27b-q4-mtp-128k` on the RTX 5090, a judge request took a median
+of 6 s and at most 23 s on the 7950X (0.06 s and 0.37 s on the card),
+none failed, and the model generated ~160 tokens/s with the judge on
+either device; back-to-back judge requests on the card cut that to ~100.
+The judge feature waits up to 5 s for an answer on `nvidia`, 60 s on
+`cpu`, and 180 s on `amd`, skips a check that takes longer, and stops
+asking the judge after three failed requests in a row.
+
+The judge runs on `cpu` unless `LLM_JUDGE_DEVICE` names a GPU: its
+answers stay within the wait there, the judge feature caps what it
+sends, so an answer takes no longer late in a session, and the card's
+memory goes to the model's context. A judge on `nvidia` needs a profile
+of 28 GiB or less on a 32 GB card ([Included
+profiles](models.md#included-profiles)); with the default profile,
+`doctor` and `up` fail and name the remedies.
+
+`doctor` counts the judge's memory on its device: 4 GiB of the card on
+`nvidia`, 5 GiB on `amd`, and 6 GiB of system memory on `cpu`
+([what `vram_gib` is compared with](models.md#write-a-profile-for-another-card)).
+With the judge in the model server's memory (on the same GPU, both on
+`cpu`, or on `cpu` beside an integrated AMD GPU), `doctor` checks that
+room beside the default profile only, so `up` with
+`LLM_JUDGE_SERVER=true` refuses an empty `LLM_DEFAULT_PROFILE`; on the
+same GPU it also loads the default profile in place of any other one the
+running router holds before it starts the judge. A request that names a profile without room
+for the judge ([above 28 GiB](models.md#included-profiles) on a 32 GB
+card) while the judge runs makes the router load that profile beside
+it, where it is expected to fail to load. To use such a profile, run
+`down`, then `up` with `LLM_JUDGE_DEVICE=cpu`, which leaves the card to
+the profile, or `LLM_JUDGE_SERVER=false`.
 
 ## Storage layout
 
@@ -184,7 +255,11 @@ else does.
 version of each agent, the Playwright version of the `browser` feature,
 and `CUDA_MIN_DRIVER_MAJOR`, the minimum NVIDIA driver major `doctor`
 enforces; [Add a
-pin](../CONTRIBUTING.md#add-a-pin) gives the key and value rules.
+pin](../CONTRIBUTING.md#add-a-pin) gives the key and value rules. The
+llama.cpp server has one image per backend of the [devices](#devices)
+(`LLAMA_CPP_CUDA_TAG`, `LLAMA_CPP_VULKAN_TAG`, `LLAMA_CPP_ROCM_TAG`, and
+`LLAMA_CPP_CPU_TAG`), and the wrapper refuses tags of different builds;
+`up` builds only the images of the devices in use.
 
 Pins cannot be overridden: the wrapper drops every pin key from the
 shell environment and `.env`, and Compose reads `pins.env` itself,
@@ -206,7 +281,7 @@ images of equal pins and selections.
 
    | Pin | How to find the value |
    | --- | --- |
-   | `LLAMA_CPP_TAG`, `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG`, `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
+   | `LLAMA_CPP_*_TAG`, `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG`, `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
    | Every pin `pins check` prints as `no resolver`, and a new CUDA family or VictoriaMetrics/Grafana major | By hand: the image's repository is in its `image:` line in `compose.yaml` or its `FROM` line in the Dockerfile, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
    | The versions a feature or UI pins | Its manifest and lockfile ([Upgrade a feature](features.md#upgrade-a-feature)); `PLAYWRIGHT_VERSION` moves with the `browser` feature's |
 
@@ -215,13 +290,15 @@ images of equal pins and selections.
    [release changes](https://github.com/ggml-org/llama.cpp/releases)
    between the two builds, and if the new build loads weights that
    wait behind the [build gate](models.md#build-gate), write the build
-   number into their weights manifest.
+   number into their weights manifest. Copy `ROCM_DOCKER_ARCH` from
+   llama.cpp's `.devops/rocm.Dockerfile` at the new build into
+   `ROCM_GFX_TARGETS` in `tokencrate/devices.py`.
 2. Run the checks for the changed pin:
 
    | Changed pin | Run |
    | --- | --- |
    | Every pin | `bash tests/static.sh` and `python3 tests/integration.py` |
-   | `LLAMA_CPP_TAG` | The [NVIDIA host baseline](validation.md#nvidia-host-baseline); the [router observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on); for weights whose gate the new build opens, their profiles' fallback ladder with `smoke` and `bench` |
+   | `LLAMA_CPP_*_TAG` | The [NVIDIA host baseline](validation.md#nvidia-host-baseline); the [router observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on); for weights whose gate the new build opens, their profiles' fallback ladder with `smoke` and `bench` |
    | `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` (with each `--features` selection you use) and `bash bin/tokencrate smoke --agent omp`; for `NODE_TAG`, which also runs the UI forwarder and the dashboard's exporter, also one `ui pi-web` launch and, if you use it, the dashboard |
    | `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `DCGM_EXPORTER_TAG` | `up` with `LLM_DASHBOARD=true`, then open Grafana |
    | `HINDSIGHT_TAG` | `up` with `LLM_MEMORY_SERVER=true`, then an `agent pi --features hindsight --memory project` session |

@@ -8,7 +8,9 @@
 // wrapper reads it), and empty without the service; the extension
 // registers nothing when it is empty or names any host other than `judge`
 // or an IPv4 address, so a session never asks a name its resolver could
-// send off the machine.
+// send off the machine. TOKENCRATE_JUDGE_TIMEOUT_MS, how long one answer
+// may take on the judge's device, is set for every session as well; the
+// extension registers nothing without a positive number of milliseconds.
 import { Judge } from "./client.js";
 import { DoneCheck } from "./done.js";
 import { OnTaskCheck } from "./on-task.js";
@@ -16,6 +18,7 @@ import { Report } from "./report.js";
 import { StallCheck } from "./stall.js";
 
 const BASE_URL = process.env.TOKENCRATE_JUDGE_URL ?? "";
+const TIMEOUT_MS = Number(process.env.TOKENCRATE_JUDGE_TIMEOUT_MS ?? "");
 
 function judgeOrigin(base) {
   try {
@@ -29,9 +32,14 @@ function judgeOrigin(base) {
 
 export default function (pi) {
   const origin = judgeOrigin(BASE_URL);
-  if (!origin) return;
+  if (!origin || !Number.isInteger(TIMEOUT_MS) || TIMEOUT_MS <= 0) return;
   const report = new Report(pi);
-  const judge = new Judge(origin, (type, data) => pi.appendEntry(type, data), (reason) => report.off(reason));
+  const judge = new Judge(
+    origin,
+    TIMEOUT_MS,
+    (type, data) => pi.appendEntry(type, data),
+    (reason) => report.off(reason),
+  );
   const done = new DoneCheck(judge, report);
   const stall = new StallCheck(judge, report);
   const onTask = new OnTaskCheck(judge, report);

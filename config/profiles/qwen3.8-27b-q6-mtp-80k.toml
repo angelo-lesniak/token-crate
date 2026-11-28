@@ -1,11 +1,11 @@
 schema = 1
-description = "Qwen3.8-27B Q6 quality tier: one 80K slot with MTP"
+description = "Qwen3.8-27B Q6 quality tier: one 80K slot and MTP, with vision"
 weights = "qwen3.8-27b-ud-q6-k-xl"
 
 # The weights are about 7 GiB larger than Q4's, so the slot is 80K where
-# Q4 fits two 112K ones. On an RTX 5090 beside a desktop, one 88K slot left
-# 1.5 GiB free after an image request and a bench, the projector included;
-# 80K leaves about 0.35 GiB more (estimated from the 96K and 88K runs).
+# Q4 fits two 112K ones. On an RTX 5090 beside a desktop, 29.3 GiB of the
+# card are in use after an image request and a bench, the projector
+# included, and 2.1 GiB are free; one 88K slot left 1.5 GiB.
 [server]
 ctx_size = 81920
 n_predict = 32768
@@ -28,4 +28,4 @@ min_p = 0.0
 presence_penalty = 0.0
 
 [requires]
-vram_gib = 32
+vram_gib = 31

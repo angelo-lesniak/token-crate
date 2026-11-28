@@ -1,5 +1,5 @@
 schema = 1
-description = "GLM-5.3-Flash uncensored (abliterated by orcarouter), plain 2-bit: the 96 GB RAM tier, tight, unverified"
+description = "GLM-5.3-Flash uncensored (abliterated by orcarouter), plain 2-bit: the 96 GB RAM tier, tight, unverified, text-only"
 weights = "glm-5.3-flash-orcarouter-uncensored-q2-k"
 
 # glm-5.3-flash-q2-128k on the orcarouter file, with its flash attention and

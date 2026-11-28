@@ -30,7 +30,7 @@ hold the pinned versions. What decides a selection:
 
 | Feature | Select it for |
 | --- | --- |
-| `coding` | Code intelligence, `/plan`, and `/advisor` |
+| `coding` | Code intelligence ([coding](#coding)), `/plan`, and `/advisor` |
 | `roles` | Subagents (a scout, a worker, a reviewer, and an area orchestrator) and the state of a long project in `work/` ([Long projects](agents.md#long-projects)); two children run in parallel on a profile with several slots; a child loads only these selected features: `guard`, `metrics`, and the tools its role uses from `coding` (pi-lens), `search`, and `debug` |
 | `guard` | Holds on destructive commands, masked credentials, and a loop guard the model sees; also in `roles` children |
 | `judge` | Advice from the judge service (`LLM_JUDGE_SERVER=true`) on unverified work, repeated failures, and edits off the task |
@@ -64,6 +64,9 @@ stopped run of the guard, and each question the judge answered with its
 verdicts, is also a `loop-guard` or `judge` entry in the session file,
 which the model never reads.
 
+For one prompt, however long its run, the judge sends a run back once,
+and steers each time failed attempts repeat, at most once in ten turns.
+
 The judge is a 4B model, and its advice has gaps. It sends a run back
 when the run's last check failed. It lets a run end unchecked when the
 run ran no check, only listed or copied files, or checked before its
@@ -81,10 +84,14 @@ without its own sandbox, Firefox keeps its seccomp filter but not its
 namespace sandbox, and Playwright's WebKit build has none. WebGL renders
 in Chromium and WebKit, and in Firefox only in a headed run; WebGPU
 works only in Chromium, with the configuration file the feature's note
-names. Pointer lock in WebKit needs a headed run. WebKit approximates
-Safari; it is not Safari. `playwright-cli` writes its snapshots, logs,
-and screenshots below `/tmp/playwright-cli`, outside the project, and
-prints their paths.
+names. Every Chromium launch renders WebGL through ANGLE on Vulkan,
+which is Mesa's lavapipe on the CPU without [`igpu`](#igpu): on a Ryzen
+9 7950X, eight shaded 1280x720 quads per frame run at about 140 fps,
+against about 30 on Chromium's own SwiftShader. A launch's own
+`--use-angle` overrides the backend. Pointer lock in WebKit needs a
+headed run. WebKit approximates Safari; it is not Safari. `playwright-cli`
+writes its snapshots, logs, and screenshots below `/tmp/playwright-cli`,
+outside the project, and prints their paths.
 
 `playwright test` and `npx playwright test` run a project's specs
 against the feature's `@playwright/test` without an install. A project
@@ -95,6 +102,17 @@ run `playwright test --workers=2`, because one worker per CPU in several
 engines can still pass it and crash pages. Close idle `playwright-cli`
 sessions with `playwright-cli close`: each open browser holds over a
 hundred threads.
+
+### coding
+
+pi-lens checks every file that pi edits or writes, without a tool call:
+the edit's result lists the errors in that file, and the next request
+to the model lists the errors the edit causes in at most five files that
+import it. On a 46-file TypeScript project, a signature change that
+broke 14 calls in 10 files reported 5 of them, in 4 files; a task should
+still name the project's own check, such as `tsc --noEmit`. pi-lens adds the
+errors in other files to the request, not to the session, so the
+session file and [`transcripts`](cli.md#transcripts) lack them.
 
 ### display
 
@@ -124,6 +142,10 @@ under 1 ms a frame, and 5,000 alpha-blended circles about 25 ms.
 Compare a fixed frame, such as one the program saves at a set frame
 number: two captures of an animation differ. ffmpeg records clips from the display that `run` prints
 (`ffmpeg -f x11grab -i :<n>`) and splits recorded video into frames.
+
+[`display view`](cli.md#display) shows a `run` display, such as a Godot
+game's, to a VNC viewer on the host, view-only; a display of `xvfb-run`
+is not shown.
 
 ### godot
 
@@ -205,13 +227,15 @@ approve a Mobile frame again on the iGPU. With `GALLIUM_DRIVER=zink`,
 Compatibility frames equal llvmpipe's. The image has no hardware video
 encoder.
 
-Chromium renders WebGL and WebGPU on the GPU only with
-`playwright-cli open --browser=chromium
---config=/etc/playwright/igpu.json`, which runs ANGLE on Vulkan; the
-file's flags are Chromium's, so do not pass it to Firefox or WebKit. A
-project's `@playwright/test` configuration takes the same `args` in a
-Chromium project's `launchOptions`. Firefox's WebGL stays on llvmpipe
-unless Firefox starts with `GALLIUM_DRIVER=zink`, in a headed run.
+With [`browser`](#browser), Chromium renders WebGL on the iGPU (about
+190 fps in the test above), and WebGPU only with `playwright-cli open --browser=chromium
+--config=/etc/playwright/igpu.json`; the file's flags are Chromium's, so
+do not pass it to Firefox or WebKit. Such a WebGPU launch keeps
+Chromium's GPU process, in which the first screenshot after a launch
+failed in 2 of 30 runs. A project's `@playwright/test`
+configuration takes the same `args` in a Chromium project's
+`launchOptions`. Firefox's WebGL stays on llvmpipe unless Firefox
+starts with `GALLIUM_DRIVER=zink`, in a headed run.
 
 ## Common selections
 
@@ -311,17 +335,23 @@ shipped feature needs beyond that. Manifest keys:
 | `render_node` | `"amd"`, the only value: the agent container gets the host's AMD render node ([igpu](#igpu)); no manifest can pass another vendor's GPU or any other device |
 
 Write a note as triggers, "when X, run Y", with the exact command or
-tool name: "Run `lens_diagnostics` after editing source files." The
-model acts on a trigger and rarely on a description of a tool. Also
-state a limit that would cost the model turns to find, such as no
-display. Leave out versions, paths, and descriptions. Keep a shipped
-note within 300 characters; the gate checks the length.
+tool name: "After editing .vue files, run `vue-tsc --noEmit`." The model
+acts on a trigger more often than on a tool description, but not
+reliably: on a 46-file TypeScript rename, nineteen Qwen3.8-27B sessions
+with the `coding` note called no pi-lens navigation or rename tool and
+used `read`, `rg`, and `edit`; five of them had a note naming a shell
+command for references and renames, and none ran it. Also state a limit that would cost the
+model turns to find, such as no display. Leave out versions, paths,
+and descriptions. Keep a shipped note within 300 characters; the gate
+checks the length.
 
 Write `brings` for what the model would otherwise probe for or install,
-with the major version where the API differs between versions:
-`brings = "Godot 4.7 with web export templates"` keeps the model from
-writing Godot 3 code. Leave out patch versions, paths, and the
-feature's pi tools, which the model sees in its tool list. Keep a
+with the major version where the API differs between versions, as in
+`brings = "Godot 4.7 with web export templates"`. On a web task with
+`browser`, Qwen3.8-27B tried to install packages in one of three
+sessions with the list and in all three without it; with the list a
+session took less than half as long. Leave out patch versions, paths,
+and the feature's pi tools, which the model sees in its tool list. Keep a
 shipped `brings` within 50 characters; the gate checks the length.
 
 `env`, `apt`, and `asset` run before the feature directory is copied, so

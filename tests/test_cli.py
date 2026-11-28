@@ -7,6 +7,7 @@ import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tomllib
@@ -124,10 +125,10 @@ class CliTests(unittest.TestCase):
 
     def test_doctor_reads_the_profile_requirements_from_the_profile_file(self) -> None:
         output = self.succeed(
-            "doctor", "--profile", "qwen3.8-27b-q4-mtp-2x112k", CONTAINER_ENGINE="podman", LLM_GPU="false"
+            "doctor", "--profile", "qwen3.8-27b-q4-mtp-2x112k", CONTAINER_ENGINE="podman", LLM_DEVICE="cpu"
         )
         self.assertIn("checking host requirements of profile qwen3.8-27b-q4-mtp-2x112k", output)
-        self.assertIn("LLM_GPU=false", output)
+        self.assertIn("[ok] devices: llama on cpu; the NVIDIA checks are skipped", output)
         self.assertIn("podman version 6.1.0-fake", output)
         self.assertIn("Doctor completed with 0 failure(s)", output)
 
@@ -149,13 +150,13 @@ class CliTests(unittest.TestCase):
         validated = self.succeed("profiles", "check", PATH="/usr/bin:/bin")
         self.assertIn(f"gpt-oss-20b-2x128k: {wait}\n", validated)
         self.assertIn(VALIDATED, validated)
-        checked = self.succeed("doctor", "--profile", "gpt-oss-20b-2x128k", CONTAINER_ENGINE="podman", LLM_GPU="false")
+        checked = self.succeed("doctor", "--profile", "gpt-oss-20b-2x128k", CONTAINER_ENGINE="podman", LLM_DEVICE="cpu")
         self.assertIn(f"[warn] profile gpt-oss-20b-2x128k {wait}; up leaves it out of the router", checked)
-        self.assertIn("Doctor completed with 0 failure(s) and 2 warning(s).", checked)
+        self.assertIn("Doctor completed with 0 failure(s) and 1 warning(s).", checked)
         # up refuses the gated default before the stack starts, and before
         # the download a weights argument asks for.
         for arguments in (("up",), ("up", "--weights", "gpt-oss-20b-mxfp4")):
-            refused = self.scratch.run(*arguments, LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k", LLM_GPU="false")
+            refused = self.scratch.run(*arguments, LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k", LLM_DEVICE="cpu")
             self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
             self.assertIn(f"profile gpt-oss-20b-2x128k {wait}; bash bin/tokencrate profiles list", refused.stderr)
             self.assertNotIn("Downloading", refused.stdout + refused.stderr)
@@ -185,7 +186,7 @@ class CliTests(unittest.TestCase):
             "up",
             LLM_DASHBOARD="true",
             LLM_DASHBOARD_PORT="99999",
-            LLM_GPU="false",
+            LLM_DEVICE="cpu",
         )
         handler = type("Models", (http.server.BaseHTTPRequestHandler,), {})
         handler.log_message = lambda *_args: None
@@ -205,7 +206,7 @@ class CliTests(unittest.TestCase):
             "--timeout",
             "5",
             FAKE_ENGINE_LLAMA_RUNNING="true",
-            LLM_GPU="false",
+            LLM_DEVICE="cpu",
             LLM_DASHBOARD="true",
             LLM_DASHBOARD_PORT=dashboard_port,
         )
@@ -218,7 +219,7 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"Dashboard at http://127.0.0.1:{dashboard_port}/", started)
         self.assertTrue((self.scratch.root / "data" / "dashboard" / "victoria").is_dir())
         # Off by default: no profile, no directory, no address.
-        plain = self.succeed("up", "--timeout", "5", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_GPU="false")
+        plain = self.succeed("up", "--timeout", "5", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_DEVICE="cpu")
         self.assertNotIn("dashboard", plain)
 
     def test_up_runs_the_host_checks_first_and_stops_on_a_failure(self) -> None:
@@ -234,15 +235,15 @@ class CliTests(unittest.TestCase):
         # A .env that names a profile that does not exist fails before the
         # download, naming the profile.
         self.expect_failure(
-            "unknown profile: no-such-profile", "up", LLM_DEFAULT_PROFILE="no-such-profile", LLM_GPU="false"
+            "unknown profile: no-such-profile", "up", LLM_DEFAULT_PROFILE="no-such-profile", LLM_DEVICE="cpu"
         )
 
     def test_up_refuses_a_default_profile_without_files_and_traces_the_stack_start(self) -> None:
-        self.expect_failure("is not loadable", "up", LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k", LLM_GPU="false")
+        self.expect_failure("is not loadable", "up", LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k", LLM_DEVICE="cpu")
         # Nothing listens on the scratch port, so the readiness wait times out
         # after the stack start was traced through the fake engine.
         result = self.scratch.run(
-            "up", "--timeout", "1", HF_TOKEN="secret-fixture", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_GPU="false"
+            "up", "--timeout", "1", HF_TOKEN="secret-fixture", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_DEVICE="cpu"
         )
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
@@ -257,7 +258,7 @@ class CliTests(unittest.TestCase):
                 "Labels": {"com.docker.compose.project": "tokencrate"},
             }
         )
-        refused = self.scratch.run("up", FAKE_ENGINE_LLAMA_RUNNING="true", FAKE_ENGINE_NETWORK=plain, LLM_GPU="false")
+        refused = self.scratch.run("up", FAKE_ENGINE_LLAMA_RUNNING="true", FAKE_ENGINE_NETWORK=plain, LLM_DEVICE="cpu")
         self.assertIn("the agents network keeps a host gateway address (172.18.0.1)", refused.stderr)
         # A network that is not internal, or not this project's, is refused
         # on both engines; the start above recorded its engine in
@@ -278,7 +279,7 @@ class CliTests(unittest.TestCase):
                         CONTAINER_ENGINE=engine_name,
                         FAKE_ENGINE_LLAMA_RUNNING="true",
                         FAKE_ENGINE_NETWORK=document,
-                        LLM_GPU="false",
+                        LLM_DEVICE="cpu",
                     )
         # Refused before the container starts.
         self.assertNotIn("up --no-build --detach llama", refused.stdout)
@@ -287,7 +288,7 @@ class CliTests(unittest.TestCase):
             "up",
             FAKE_ENGINE_LLAMA_RUNNING="true",
             FAKE_ENGINE_NETWORK_UI=plain,
-            LLM_GPU="false",
+            LLM_DEVICE="cpu",
         )
         self.assertIn("up --no-build --detach llama", output)
         self.assertNotIn("secret-fixture", output)
@@ -298,7 +299,7 @@ class CliTests(unittest.TestCase):
             "up",
             FAKE_ENGINE_LLAMA_RUNNING="true",
             FAKE_ENGINE_STATE="exited",
-            LLM_GPU="false",
+            LLM_DEVICE="cpu",
         )
 
     def test_agent_refuses_dangerous_or_unprepared_sessions(self) -> None:
@@ -883,6 +884,61 @@ class CliTests(unittest.TestCase):
         self.expect_failure("logs needs exactly one llama container", "logs")
         self.assertIn("logs --follow fake-llama-container", self.succeed("logs", FAKE_ENGINE_LLAMA_RUNNING="true"))
 
+    def test_display_view_refuses_without_an_agent_container_or_a_vnc_server(self) -> None:
+        self.expect_failure("no agent session or UI runs in this Compose project", "display", "view")
+        self.expect_failure(
+            "no running agent session or UI is named nope; running: tokencrate-ui-pi-web",
+            "display",
+            "view",
+            "--container",
+            "nope",
+            FAKE_ENGINE_UI="pi-web",
+        )
+        self.expect_failure(
+            "tokencrate-ui-pi-web has no VNC server; start the session or UI with the display feature",
+            "display",
+            "view",
+            FAKE_ENGINE_UI="pi-web",
+            FAKE_ENGINE_EXEC_STATUS="1",
+        )
+        self.expect_failure("--display requires a display number, such as :0", "display", "view", "--display", "x")
+        self.expect_failure("usage: bin/tokencrate display view", "display")
+
+    def test_display_view_hands_each_quiet_connection_to_an_exec_and_refuses_one_that_speaks_first(self) -> None:
+        port = free_port()
+        viewer = subprocess.Popen(
+            [sys.executable, "-m", "tokencrate", "display", "view", "--display", ":3", "--port", str(port)],
+            cwd=self.scratch.root,
+            env=self.scratch.environment(FAKE_ENGINE_UI="pi-web"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.addCleanup(viewer.kill)
+        ready = viewer.stdout.readline()
+        self.assertIn(f"Showing display :3 of tokencrate-ui-pi-web to VNC viewers at 127.0.0.1:{port}", ready)
+        # The fake engine's trace of the exec arrives on the connection, as
+        # x11vnc's greeting does; the forwarder never is a candidate.
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as connection:
+            received = connection.makefile().readline()
+        self.assertIn("exec stdin=other ", received)
+        self.assertTrue(
+            received.rstrip().endswith("args=exec -i tokencrate-ui-pi-web /usr/local/bin/tokencrate-display _view 3"),
+            received,
+        )
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as connection:
+            connection.sendall(b"GET / HTTP/1.1\r\n\r\n")
+            # Closed unread, so the close may arrive as a reset.
+            try:
+                answer = connection.recv(100)
+            except ConnectionResetError:
+                answer = b""
+        self.assertEqual(answer, b"")
+        viewer.send_signal(signal.SIGTERM)
+        _, errors = viewer.communicate(timeout=10)
+        self.assertEqual(viewer.returncode, 128 + signal.SIGTERM)
+        self.assertIn("refused a connection that spoke before the server did, as a web page does", errors)
+
     def test_recovery_does_not_validate_launch_pins_or_gpu_provider(self) -> None:
         (self.scratch.root / "pins.env").write_text("invalid pin edit\n")
         for command in (("down",), ("status",), ("logs",), ("ui", "stop"), ("ui", "logs", "pi-web")):
@@ -932,7 +988,7 @@ class CliTests(unittest.TestCase):
         # doctor keeps the host checks and warns about a profile it cannot find.
         self.assertIn(
             "unknown profile nope, so its host requirements were not checked",
-            self.succeed("doctor", "--profile", "nope", LLM_GPU="false"),
+            self.succeed("doctor", "--profile", "nope", LLM_DEVICE="cpu"),
         )
 
     def test_models_status_reports_missing_files_without_the_engine(self) -> None:
@@ -963,6 +1019,8 @@ class CommandTableTests(unittest.TestCase):
         "--since": "7d",
         "--agent": "pi",
         "--memory": "project",
+        "--container": "x",
+        "--display": ":0",
     }
     FLAGS = sorted({flag for command in cli.COMMANDS for flag in command.flags} - {"--"})
 

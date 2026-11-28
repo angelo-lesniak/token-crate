@@ -109,11 +109,12 @@ other key name, and a tag or digest without its partner.
    [Upgrade a pin](docs/configuration.md#upgrade-a-pin) says where to
    look up a pin without a resolver.
 2. For a pin an image build uses, add it to the service's `args:` block in
-   `compose.yaml` without a fallback and as a Dockerfile `ARG` without a
-   default, so that `pins.env` stays the only place the value lives; a
-   contract test checks this.
+   `compose.yaml`, or in the device overlay that builds with it, without a
+   fallback, and as a Dockerfile `ARG` without a default, so that
+   `pins.env` stays the only place the value lives; a contract test checks
+   this.
 3. For a pin `pins check` should resolve, add one `RESOLVERS` entry keyed
-   by the pin in `tokencrate/checkpins.py` and a case in
+   by its component name in `tokencrate/checkpins.py` and a case in
    `tests/test_checkpins.py`.
 
 ## Add a feature
@@ -165,7 +166,7 @@ Do not commit models, tokens, `.env`, `build/`, `data/`, `local/`, or
 of llama-server's router mode (`--models-preset`, `--models-max 1`),
 made on b12182 except the ones [Known
 gaps](docs/validation.md#known-gaps) names; repeat them after a
-`LLAMA_CPP_TAG` change.
+change of the llama.cpp pins.
 
 - Readiness: `GET /health` answers `{"status":"ok"}` while the default
   profile is still `loading` in `GET /models`, so `up` polls `/models` for
@@ -174,7 +175,8 @@ gaps](docs/validation.md#known-gaps) names; repeat them after a
   running request, then the router unloads the loaded model and loads
   the other. `POST /models/load` answers 400 for the model that is
   loading or loaded and swaps the same way for another model, so `up`
-  asks for a load only when nothing is loaded.
+  asks for a load when nothing is loaded, and with the judge service in
+  place of another loaded profile.
 - Failure: a profile whose model server exits leaves the router running,
   `/models` reports it `unloaded`, and a request for it answers 500; `up`
   fails when the default profile turns `unloaded` after `loading`.
@@ -232,8 +234,44 @@ against its reason.
   node with that PCI vendor in sysfs, so no manifest can pass the NVIDIA
   card that serves the model or any other host device, which a `devices`
   list would allow. Only AMD is offered, the GPU the host validation
-  used ([igpu](docs/features.md#igpu)). Reconsider if another vendor's
-  integrated GPU is needed or a feature needs a device that is not a GPU.
+  used ([igpu](docs/features.md#igpu)). A model service on `amd` gets the
+  same one node, and with ROCm also `/dev/kfd`, which every ROCm process
+  opens. Reconsider if another vendor's integrated GPU is needed or a
+  feature needs a device that is not a GPU.
+- **The device is a setting per model service, not a profile key.**
+  `LLM_DEVICE` and `LLM_JUDGE_DEVICE` place the model server and the
+  judge on the host's hardware, while a profile describes the model and
+  its context; a device key would split each profile into one per device
+  ([Devices](docs/configuration.md#devices)). Reconsider if a profile
+  needs settings that only one device can run.
+- **One Dockerfile for the four llama.cpp images, of one build.** The
+  upstream CUDA, Vulkan, ROCm, and CPU server images all have
+  `llama-server`, `curl`, and `ldconfig`, and the CUDA compat removal is
+  a no-op on the others; one build number keeps a profile and the router
+  observations true on every device. Reconsider if a backend's image
+  needs a step the others cannot run.
+- **AMD runs Vulkan and ROCm, and `auto` prefers ROCm where it runs.**
+  ROCm is built for a list of discrete and recent integrated GPUs only,
+  Vulkan runs on all of them; `auto` picks ROCm for a listed gfx target
+  with a usable `/dev/kfd`. ROCm is not measured on any GPU. Reconsider
+  if a ROCm record shows no gain over Vulkan, or Vulkan fails on a listed
+  card.
+- **No `HSA_OVERRIDE_GFX_VERSION` and no seccomp relaxation.** The
+  override makes ROCm run kernels built for another gfx target, which is
+  a debugging aid with no guarantee of correct results; a GPU outside the
+  list runs Vulkan. A ROCm failure under the engine's default seccomp
+  profile is recorded, not worked around. Reconsider if upstream ships
+  the target, or a validated ROCm run needs a named system call.
+- **The judge feature's timeout follows the judge's device.** A done
+  check took 0.3 s on an RTX 5090, 15 s on the 16 cores of a Ryzen 9
+  7950X and 24 s beside 16 busy processes, and 59 s on its Radeon 610M,
+  so one timeout for all would either give up on every check off the GPU
+  or let a hung judge stall each run; it waits 5 s on `nvidia`, 60 s on
+  `cpu`, and 180 s on `amd`. A judge on the CPU runs at llama.cpp's
+  default priority: with `--prio -1` or without, a competing CPU load
+  kept 61 % of its throughput beside a 16-thread judge, and the check
+  took as long. Reconsider if a non-blocking done check costs less than
+  the wait.
 - **A browser UI is built into the pi image like a feature.** It runs in
   a pi container with the selected features, and a separate forwarder
   publishes its port because Docker cannot publish a container attached

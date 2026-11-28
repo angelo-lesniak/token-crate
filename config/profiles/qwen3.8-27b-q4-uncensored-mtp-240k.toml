@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-27B Q4 uncensored (abliterated by huihui-ai), refusals removed at the weight level, with MTP and one 240K slot"
+description = "Qwen3.8-27B Q4 uncensored (abliterated by huihui-ai), refusals removed in the weights, MTP, one 240K slot, with vision"
 weights = "qwen3.8-27b-huihui-abliterated-ud-q4-k-xl"
 
 # The settings of qwen3.8-27b-q4-mtp-256k on the abliterated file, with

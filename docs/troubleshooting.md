@@ -51,6 +51,26 @@ bash bin/tokencrate up
 
 `doctor` reports no failure and `up` starts the model server.
 
+## `doctor` or `up` cannot open the AMD render node or `/dev/kfd`
+
+The refusal names the node: `you cannot open /dev/dri/renderD128 for
+reading and writing`, or for ROCm `the ROCm backend needs /dev/kfd`. The
+container gets no access your user lacks. Add your user to the node's
+group, usually `render`, and log in again; this does not help with `is
+open to group root only`, a node no container is given:
+
+```bash
+ls -l /dev/dri/renderD* /dev/kfd
+sudo usermod -aG render "$USER"
+```
+
+After the new login, `doctor` reports the AMD GPU without a failure. On
+Docker Engine, `up` with ROCm also fails with `open to different groups`
+when the render node and `/dev/kfd` belong to different groups and
+neither is open to everyone, since Docker adds one group to the
+container. Use Vulkan (`LLM_AMD_BACKEND=vulkan`) or rootless Podman,
+which keeps all of your groups.
+
 ## The agent starts but every request fails
 
 The model is still loading, the model server exited after the agent
@@ -109,7 +129,10 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
   restarts. The reasons are a name that does not resolve (`up` did not
   run with `LLM_JUDGE_SERVER=true`), a server that does not serve
   `kev-4b`, and three failed requests in a row (refused, dropped, timed
-  out, or an HTTP error). A judge that is restarting fails for a moment;
+  out, or an HTTP error). On `cpu` and `amd` a check takes seconds to a
+  minute, and one that outlasts the wait of the judge's device (60 s on
+  `cpu`, 180 s on `amd`) counts as failed; a busy CPU slows the judge on
+  `cpu`. A judge that is restarting fails for a moment;
   one still loading is asked at the next check. A session or UI with a
   route out keeps the judge address it got at its start, and a recreated
   judge gets a new one: after the judge is recreated, restart such a

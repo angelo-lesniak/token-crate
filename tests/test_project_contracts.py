@@ -71,7 +71,7 @@ SERVICE_KEYS = {
     "gpu-exporter": HARDENED_KEYS | {"image", "profiles", "environment"},
     "hindsight": HARDENED_KEYS | {"image", "profiles", "shm_size", "stop_grace_period", "environment", "volumes"},
     "judge": HARDENED_KEYS
-    | {"image", "profiles", "restart", "stop_grace_period", "entrypoint", "command", "volumes", "environment"},
+    | {"image", "build", "profiles", "restart", "stop_grace_period", "entrypoint", "command", "volumes", "environment"},
 }
 AGENT_MOUNTS = {
     "${LLM_AGENT_PROJECT_DIR:-/workspace}",
@@ -117,9 +117,17 @@ CONFIGURATION_FILES = {
     "pi": {},
     "omp": {".omp/agent/AGENTS.md": "./config/agents/omp/AGENTS.md"},
 }
+# The overlays of the model services: a GPU backend's per service
+# (compose.yaml is the CPU configuration of both), and the group that opens
+# an AMD node.
+MODEL_OVERLAYS = tuple(
+    f"compose.{service}-{kind}.yaml"
+    for service in ("llama", JUDGE_SERVICE)
+    for kind in ("cuda", "vulkan", "rocm", "render-group")
+)
 COMPOSE_FILES = (
     "compose.yaml",
-    "compose.gpu.yaml",
+    *MODEL_OVERLAYS,
     "compose.podman.yaml",
     "compose.docker.yaml",
     "compose.agent-egress.yaml",
@@ -294,20 +302,72 @@ class ProjectContractTests(unittest.TestCase):
             for line in text.splitlines():
                 if line.startswith("FROM "):
                     self.assertRegex(line, PINNED_FROM_RE, f"{dockerfile} must pin the base image by tag and digest")
-        compose_strings = list(walk_strings(load_yaml("compose.yaml")))
+        compose_strings = [value for relative in COMPOSE_FILES for value in walk_strings(load_yaml(relative))]
         for key in sorted(BUILD_PIN_KEYS):
             pattern = re.compile(rf"\$\{{{re.escape(key)}:-([^}}]*)\}}")
             for value in compose_strings:
                 for match in pattern.finditer(value):
                     self.assertFalse(match.group(1), f"pinned value {key} has a duplicate Compose default ({value})")
 
+    def test_each_backend_builds_the_one_llama_image_from_its_own_pins(self) -> None:
+        # compose.yaml builds both model services from the CPU pins, and each
+        # GPU overlay replaces the image and the two build arguments with its
+        # backend's, for one service; the Dockerfile is the same for all four.
+        compose = load_yaml("compose.yaml")["services"]
+        for relative, service, backend in [
+            ("compose.yaml", "llama", "CPU"),
+            ("compose.yaml", JUDGE_SERVICE, "CPU"),
+            *(
+                (f"compose.{service}-{backend.lower()}.yaml", service, backend)
+                for service in ("llama", JUDGE_SERVICE)
+                for backend in ("CUDA", "VULKAN", "ROCM")
+            ),
+        ]:
+            with self.subTest(file=relative, service=service):
+                entry = compose[service] if relative == "compose.yaml" else load_yaml(relative)["services"][service]
+                tag, digest = (f"${{LLAMA_CPP_{backend}_{kind}:?pin it in pins.env}}" for kind in ("TAG", "DIGEST"))
+                self.assertEqual(entry["image"], f"tokencrate/llama:{tag}")
+                self.assertEqual(entry["build"]["args"], {"LLAMA_CPP_TAG": tag, "LLAMA_CPP_DIGEST": digest})
+                if relative == "compose.yaml":
+                    self.assertEqual(entry["build"]["dockerfile"], "services/llama/Dockerfile")
+                else:
+                    self.assertEqual(set(entry["build"]), {"args"}, "an overlay keeps compose.yaml's Dockerfile")
+        self.assertEqual(set(env.LLAMA_TAG_KEYS), {"cuda", "vulkan", "rocm", "cpu"})
+        # Every overlay the wrapper can name exists and is listed, and no other.
+        shipped = {path.name for path in PROJECT_ROOT.glob("compose.*-*.yaml")} - {
+            name for name in COMPOSE_FILES if name.startswith("compose.agent-")
+        }
+        self.assertEqual(shipped, set(MODEL_OVERLAYS))
+        self.assertIn('f"compose.{service}-{backend}.yaml"', read_text("tokencrate/engine.py"))
+        self.assertIn('f"compose.{service}-render-group.yaml"', read_text("tokencrate/engine.py"))
+
+    def test_a_gpu_reaches_a_model_service_only_through_its_overlay(self) -> None:
+        # NVIDIA's CDI device on the CUDA overlays (and the dashboard's GPU
+        # exporter beside llama's); the one AMD render node the wrapper
+        # found on Vulkan and ROCm, plus ROCm's compute node; nothing else.
+        expected = {
+            "cuda": ["${GPU_DEVICE:?exported by bin/tokencrate from .env}"],
+            "vulkan": ["${TOKENCRATE_AMD_RENDER_NODE:?set by bin/tokencrate}"],
+            "rocm": ["/dev/kfd", "${TOKENCRATE_AMD_RENDER_NODE:?set by bin/tokencrate}"],
+        }
+        for service in ("llama", JUDGE_SERVICE):
+            for backend, devices in expected.items():
+                overlay = load_yaml(f"compose.{service}-{backend}.yaml")["services"]
+                self.assertEqual(overlay[service]["devices"], devices, f"{service} on {backend}")
+            group = load_yaml(f"compose.{service}-render-group.yaml")["services"]
+            self.assertEqual(group, {service: {"group_add": ["${TOKENCRATE_AMD_RENDER_GROUP:?set by bin/tokencrate}"]}})
+        self.assertEqual(
+            load_yaml("compose.llama-cuda.yaml")["services"]["gpu-exporter"], {"devices": expected["cuda"]}
+        )
+        for service in ("llama", JUDGE_SERVICE):
+            cuda = load_yaml(f"compose.{service}-cuda.yaml")["services"][service]["environment"]
+            self.assertEqual(cuda.get("NVIDIA_TF32_OVERRIDE"), "0", f"{service} on CUDA keeps fp32 GEMMs exact")
+
     def test_the_llama_service_publishes_on_loopback_with_read_only_mounts(self) -> None:
         compose = load_yaml("compose.yaml")
         llama = self.service(compose, "llama")
         self.assert_hardened("llama", llama)
-        self.assertNotIn(
-            "devices", llama, "the GPU device request belongs in compose.gpu.yaml so CPU-only checks can run"
-        )
+        self.assertNotIn("devices", llama, "compose.yaml is the CPU configuration; a GPU comes from an overlay")
         ports = [str(port) for port in llama.get("ports") or []]
         self.assertTrue(
             ports and ports[0].startswith("127.0.0.1:"), f"the llama port must publish on 127.0.0.1: {ports}"
@@ -335,16 +395,8 @@ class ProjectContractTests(unittest.TestCase):
             "1",
             "the llama service must set LLAMA_ARG_OFFLINE=1 so no model server downloads files at start",
         )
-        gpu_services = load_yaml("compose.gpu.yaml").get("services", {})
-        self.assertEqual(
-            set(gpu_services), {"llama", JUDGE_SERVICE, "gpu-exporter"}, "compose.gpu.yaml covers the GPU users"
-        )
-        for name, service in gpu_services.items():
-            devices = [str(device) for device in service.get("devices") or []]
-            self.assertEqual(len(devices), 1, f"compose.gpu.yaml must request one device for {name}")
-            self.assertTrue(devices[0].startswith("${GPU_DEVICE"), f"the device of {name} is the GPU_DEVICE setting")
         exporter = self.service(compose, "gpu-exporter")
-        self.assertNotIn("devices", exporter, "the GPU exporter's device request belongs in compose.gpu.yaml")
+        self.assertNotIn("devices", exporter, "the GPU exporter's device request belongs in compose.llama-cuda.yaml")
         self.assertEqual(exporter["environment"].get("NVIDIA_VISIBLE_DEVICES"), "void")
 
     def test_the_network_layout_contains_agents_and_publishes_on_loopback_alone(self) -> None:
@@ -459,7 +511,21 @@ class ProjectContractTests(unittest.TestCase):
                 outside_home = {target for target in targets if not target.startswith(HOME_IN_CONTAINER)}
                 self.assertEqual(outside_home, MOUNT_TARGETS[name], f"{name} binds a target the contracts do not name")
         overlays = {
-            "compose.gpu.yaml": {"llama": {"devices"}, JUDGE_SERVICE: {"devices"}, "gpu-exporter": {"devices"}},
+            # A backend's image, build arguments, and device, for one model
+            # service; NVIDIA's environment; the group of an AMD node.
+            "compose.llama-cuda.yaml": {
+                "llama": {"image", "build", "devices", "environment"},
+                "gpu-exporter": {"devices"},
+            },
+            "compose.judge-cuda.yaml": {JUDGE_SERVICE: {"image", "build", "devices", "environment"}},
+            **{
+                f"compose.{service}-{backend}.yaml": {service: {"image", "build", "devices"}}
+                for service in ("llama", JUDGE_SERVICE)
+                for backend in ("vulkan", "rocm")
+            },
+            **{
+                f"compose.{service}-render-group.yaml": {service: {"group_add"}} for service in ("llama", JUDGE_SERVICE)
+            },
             "compose.podman.yaml": {name: {"userns_mode"} for name in compose["services"]},
             # The route out, and no judge name with it.
             "compose.agent-egress.yaml": {
@@ -685,7 +751,7 @@ class ProjectContractTests(unittest.TestCase):
         llama, judge = self.service(compose, "llama"), self.service(compose, JUDGE_SERVICE)
         self.assert_hardened(JUDGE_SERVICE, judge)
         self.assertEqual(judge.get("profiles"), ["judge"])
-        for key in ("image", "environment", "tmpfs", "restart", "stop_grace_period", "pids_limit"):
+        for key in ("image", "build", "environment", "tmpfs", "restart", "stop_grace_period", "pids_limit"):
             self.assertEqual(judge.get(key), llama.get(key), f"the judge server must share llama's {key}")
         self.assertEqual(judge.get("volumes"), [find_mount(llama, "/models")], "the judge mounts the library alone")
         self.assertEqual(
@@ -694,7 +760,7 @@ class ProjectContractTests(unittest.TestCase):
             "the judge server sits with the offline sessions, the browser UIs, and on the default network",
         )
         self.assertNotIn("ports", judge)
-        self.assertNotIn("devices", judge, "the GPU device request belongs in compose.gpu.yaml")
+        self.assertNotIn("devices", judge, "compose.yaml is the CPU configuration; a GPU comes from an overlay")
         # The router's entrypoint is replaced by one server on the judge's
         # weights, at the path the renderer would give its weights.
         self.assertEqual(judge.get("entrypoint"), ["/app/llama-server"])
@@ -709,10 +775,18 @@ class ProjectContractTests(unittest.TestCase):
         # it for the offline services and the browser UIs; a start with a
         # route out gets an address from the wrapper (session.judge_url).
         self.assertIn("process.env.TOKENCRATE_JUDGE_URL", read_text("config/features/judge/judge/index.js"))
+        # And how long an answer may take on the judge's device, which every
+        # Compose call sets (engine.model_files).
+        self.assertIn("process.env.TOKENCRATE_JUDGE_TIMEOUT_MS", read_text("config/features/judge/judge/index.js"))
         for name in (*AGENT_SERVICES, "agent-ui"):
             self.assertEqual(
                 self.service(compose, name).get("environment", {}).get("TOKENCRATE_JUDGE_URL"),
                 "http://judge:8080",
+                name,
+            )
+            self.assertEqual(
+                self.service(compose, name)["environment"].get("TOKENCRATE_JUDGE_TIMEOUT_MS"),
+                "${TOKENCRATE_JUDGE_TIMEOUT_MS:?set by bin/tokencrate}",
                 name,
             )
 
@@ -1017,7 +1091,7 @@ class ProjectContractTests(unittest.TestCase):
         # its path in the image: a change to the extension that breaks the
         # check fails before an image is built.
         features_dir = PROJECT_ROOT / "config" / "features"
-        environment = {**os.environ, "TOKENCRATE_JUDGE_URL": "http://judge:8080"}
+        environment = {**os.environ, "TOKENCRATE_JUDGE_URL": "http://judge:8080", "TOKENCRATE_JUDGE_TIMEOUT_MS": "5000"}
         ran = []
         for manifest in sorted(features_dir.glob("*/feature.toml")):
             for command in tomllib.loads(manifest.read_text(encoding="utf-8")).get("check", []):

@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from . import TokenCrateError
+from .env import LLAMA_TAG_KEYS
 
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 # Docker Hub answers an anonymous client's tag listing for ten pages of 100
@@ -25,13 +26,16 @@ STABLE_TAG_RE = r"(\d+(?:\.\d+)+)"
 LLAMA_CPP_REPOSITORY = "ggml-org/llama.cpp"
 # llama.cpp releases are tagged b<build>; the releases API lists them newest
 # first, and the server image of a release is `server-<family>-b<build>` on
-# GHCR. The family (cuda13) is a manual choice and stays, the build number
-# is what the check resolves.
+# GHCR, `server-b<build>` for the CPU. The families (cuda13, vulkan, rocm)
+# are a manual choice and stay; the one build number of all four pins is
+# what the check resolves.
 LLAMA_CPP_RELEASES_URL = f"https://api.github.com/repos/{LLAMA_CPP_REPOSITORY}/releases?per_page=30"
 LLAMA_CPP_RELEASE_RE = re.compile(r"^b(?P<build>\d+)$")
 # Images arrive every twenty to thirty builds; the walk gives up after this many.
 LLAMA_CPP_PROBE_LIMIT = 60
-LLAMA_CPP_TAG_RE = re.compile(r"^(?P<family>server-[a-z0-9]+)-b(?P<build>\d+)$")
+LLAMA_CPP_TAG_RE = re.compile(r"^(?P<family>server(?:-[a-z0-9]+)?)-b(?P<build>\d+)$")
+# The component `pins check` resolves the llama.cpp pins as, together.
+LLAMA_CPP_COMPONENT = "llama-cpp"
 # What pins.env holds beside a tag: the 64 hex characters of the manifest the
 # tag points at, which is what the build pulls.
 DIGEST_RE = re.compile(r"^sha256:(?P<digest>[0-9a-f]{64})$")
@@ -71,7 +75,10 @@ class Resolution:
 
 def component_name(key: str) -> str:
     """The name `pins check` takes for a pin: its key without the `_TAG` or
-    `_VERSION` suffix, in lower case with hyphens (LLAMA_CPP_TAG: llama-cpp)."""
+    `_VERSION` suffix, in lower case with hyphens (NODE_TAG: node), and
+    llama-cpp for the four llama.cpp image pins, which move together."""
+    if key in LLAMA_TAG_KEYS.values():
+        return LLAMA_CPP_COMPONENT
     return key.removesuffix("_TAG").removesuffix("_VERSION").lower().replace("_", "-")
 
 
@@ -139,8 +146,8 @@ def current_is_latest(current: tuple[int, ...], latest: tuple[int, ...], source:
 
 
 def digest_key(key: str) -> str:
-    """Every tag pin has a digest pin beside it (LLAMA_CPP_TAG,
-    LLAMA_CPP_DIGEST), because a tag can be moved."""
+    """Every tag pin has a digest pin beside it (NODE_TAG, NODE_DIGEST),
+    because a tag can be moved."""
     return key.removesuffix("_TAG") + "_DIGEST"
 
 
@@ -199,34 +206,50 @@ def llama_cpp_release_builds() -> list[int]:
     return sorted(builds, reverse=True)
 
 
-def resolve_llama_cpp(values: dict[str, str]) -> Resolution:
-    key = "LLAMA_CPP_TAG"
-    current = required_value(values, key)
-    match = LLAMA_CPP_TAG_RE.fullmatch(current)
-    if match is None:
-        raise TokenCrateError(f"unsupported current {key}: {current}")
-    family, current_build = match.group("family"), int(match.group("build"))
+def resolve_llama_cpp(values: dict[str, str]) -> tuple[Resolution, ...]:
+    """The four llama.cpp image pins at the newest build GHCR serves an
+    image of in every pinned family, one Resolution each."""
+    pinned = {}
+    for key in LLAMA_TAG_KEYS.values():
+        current = required_value(values, key)
+        match = LLAMA_CPP_TAG_RE.fullmatch(current)
+        if match is None:
+            raise TokenCrateError(f"unsupported current {key}: {current}")
+        pinned[key] = (match.group("family"), int(match.group("build")))
+    builds = {build for _family, build in pinned.values()}
+    if len(builds) > 1:
+        raise TokenCrateError("the llama.cpp pins name different builds; give them one build first")
+    (current_build,) = builds
     newest = llama_cpp_release_builds()[0]
     if newest < current_build:
         raise TokenCrateError(f"GitHub {LLAMA_CPP_REPOSITORY} latest release is older than the current pin")
-    # The newest build whose image of the pinned family GHCR serves. The
+    # The newest build whose image of every pinned family GHCR serves. The
     # images are published for builds of their own, not for every release
     # (b11783 had an image and no release; the thirty releases around it
     # had none), so the walk goes build by build below the newest release.
-    # The manifest fetched to confirm it is the digest pin beside the tag.
+    # The manifests fetched to confirm it are the digest pins beside the tags.
     token = ghcr_token(LLAMA_CPP_REPOSITORY) if newest > current_build else None
     for build in range(newest, max(current_build, newest - LLAMA_CPP_PROBE_LIMIT), -1):
-        tag = f"{family}-b{build}"
-        manifest = ghcr_manifest(LLAMA_CPP_REPOSITORY, tag, token)
-        if manifest is not None:
+        digests = {}
+        for key, (family, _build) in pinned.items():
+            manifest = ghcr_manifest(LLAMA_CPP_REPOSITORY, f"{family}-b{build}", token)
+            if manifest is None:
+                break
+            digests[key] = hashlib.sha256(manifest).hexdigest()
+        else:
             notes = (
                 f"  llama.cpp build b{current_build} -> b{build}: https://github.com/{LLAMA_CPP_REPOSITORY}/releases",
             )
-            return Resolution(key, current, tag, notes, hashlib.sha256(manifest).hexdigest())
+            return tuple(
+                Resolution(key, values[key], f"{family}-b{build}", notes if index == 0 else (), digests[key])
+                for index, (key, (family, _build)) in enumerate(pinned.items())
+            )
     if newest - current_build <= LLAMA_CPP_PROBE_LIMIT:
-        return Resolution(key, current, current)
+        return tuple(Resolution(key, values[key], values[key]) for key in pinned)
+    families = ", ".join(family for family, _build in pinned.values())
     raise TokenCrateError(
-        f"none of the {LLAMA_CPP_PROBE_LIMIT} builds below b{newest} has a {family} image on GHCR; look it up by hand"
+        f"none of the {LLAMA_CPP_PROBE_LIMIT} builds below b{newest} has an image of each family ({families}) on "
+        "GHCR; look it up by hand"
     )
 
 
@@ -376,14 +399,16 @@ def resolve_tag(
     return Resolution(key, current, latest, (f"  Image tags: {image_history}",), digest)
 
 
-# One resolver per pin key the check can look up; the digest beside a tag is
-# resolved with the tag. A pin of pins.env missing here is reported as such.
-RESOLVERS: dict[str, Callable[[dict[str, str]], Resolution]] = {
-    "LLAMA_CPP_TAG": resolve_llama_cpp,
-    "PI_VERSION": resolve_pi,
-    "OMP_VERSION": functools.partial(resolve_npm, "OMP_VERSION", "@oh-my-pi/pi-coding-agent"),
-    "PLAYWRIGHT_VERSION": functools.partial(resolve_npm, "PLAYWRIGHT_VERSION", "@playwright/test"),
-    "NODE_TAG": functools.partial(
+# One resolver per component the check can look up (`component_name`),
+# which resolves its pins: one, or the llama.cpp four together; the digest
+# beside a tag is resolved with the tag. A pin of pins.env missing here is
+# reported as such.
+RESOLVERS: dict[str, Callable[[dict[str, str]], Resolution | tuple[Resolution, ...]]] = {
+    LLAMA_CPP_COMPONENT: resolve_llama_cpp,
+    "pi": resolve_pi,
+    "omp": functools.partial(resolve_npm, "OMP_VERSION", "@oh-my-pi/pi-coding-agent"),
+    "playwright": functools.partial(resolve_npm, "PLAYWRIGHT_VERSION", "@playwright/test"),
+    "node": functools.partial(
         resolve_tag,
         "NODE_TAG",
         "library",
@@ -392,68 +417,74 @@ RESOLVERS: dict[str, Callable[[dict[str, str]], Resolution]] = {
         search="trixie-slim",
         even_major_only=True,
     ),
-    "BUN_TAG": functools.partial(
+    "bun": functools.partial(
         resolve_tag, "BUN_TAG", "oven", "bun", re.compile(rf"^{STABLE_TAG_RE}-slim$"), search="slim"
     ),
-    "VICTORIAMETRICS_TAG": functools.partial(
+    "victoriametrics": functools.partial(
         resolve_tag, "VICTORIAMETRICS_TAG", "victoriametrics", "victoria-metrics", re.compile(rf"^v{STABLE_TAG_RE}$")
     ),
-    "GRAFANA_TAG": functools.partial(
-        resolve_tag, "GRAFANA_TAG", "grafana", "grafana", re.compile(rf"^{STABLE_TAG_RE}$")
-    ),
+    "grafana": functools.partial(resolve_tag, "GRAFANA_TAG", "grafana", "grafana", re.compile(rf"^{STABLE_TAG_RE}$")),
 }
 
 
 def check(selection: str, values: dict[str, str], *, waits: tuple[str, ...] = ()) -> str:
-    """Resolve the selected pin (or every pin of pins.env) and return the report text.
+    """Resolve the selected component (or every pin of pins.env) and return the report text.
 
-    Every pin is a row, named by `component_name`; a pin without a resolver
-    says so, so what the check covers is in its output. A source that
-    cannot be read makes its pin's row say so and the whole report is
-    raised as `LookupsFailed`, so the other pins are still reported and
-    the exit status says a lookup failed. The `waits` lines (weights that need a
-    newer llama.cpp build than the pin, from the renderer) are printed under
-    the llama-cpp line, so the wait is visible on every check."""
-    components = {component_name(key): key for key in values if not key.endswith("_DIGEST")}
+    Every component is a row, named by `component_name`, with its pins'
+    values; a component without a resolver says so, so what the check
+    covers is in its output. A source that cannot be read makes its row
+    say so and the whole report is raised as `LookupsFailed`, so the other
+    pins are still reported and the exit status says a lookup failed. The
+    `waits` lines (weights that need a newer llama.cpp build than the pin,
+    from the renderer) are printed under the llama-cpp line, so the wait is
+    visible on every check."""
+    components: dict[str, list[str]] = {}
+    for key in values:
+        if not key.endswith("_DIGEST"):
+            components.setdefault(component_name(key), []).append(key)
     if selection != "all" and selection not in components:
         raise TokenCrateError(f"unknown pin component {selection!r}; choose from: {', '.join(components)}, all")
     selected = components if selection == "all" else {selection: components[selection]}
-    rows: dict[str, Resolution | TokenCrateError | None] = {}
-    for name, key in selected.items():
-        if key not in RESOLVERS:
+    rows: dict[str, tuple[Resolution, ...] | TokenCrateError | None] = {}
+    for name in selected:
+        if name not in RESOLVERS:
             rows[name] = None
             continue
         try:
-            rows[name] = RESOLVERS[key](values)
+            resolved = RESOLVERS[name](values)
         except TokenCrateError as error:
             rows[name] = error
+            continue
+        rows[name] = resolved if isinstance(resolved, tuple) else (resolved,)
 
     lines: list[str] = []
-    for name, resolution in rows.items():
-        if resolution is None:
-            lines.append(f"{name}: {values[selected[name]]} (no resolver; look it up by hand)")
-        elif isinstance(resolution, TokenCrateError):
-            lines.append(f"{name}: {values[selected[name]]} (lookup failed: {resolution})")
-        elif resolution.latest == resolution.current:
-            lines.append(f"{name}: {resolution.current} (latest eligible)")
+    for name, resolutions in rows.items():
+        current = ", ".join(values[key] for key in selected[name])
+        if resolutions is None:
+            lines.append(f"{name}: {current} (no resolver; look it up by hand)")
+        elif isinstance(resolutions, TokenCrateError):
+            lines.append(f"{name}: {current} (lookup failed: {resolutions})")
+        elif all(resolution.latest == resolution.current for resolution in resolutions):
+            lines.append(f"{name}: {current} (latest eligible)")
         else:
-            lines.append(f"{name}: {resolution.current} -> {resolution.latest}")
-            lines.extend(resolution.notes)
-    if "llama-cpp" in selected:
-        index = next(i for i, line in enumerate(lines) if line.startswith("llama-cpp: ")) + 1
+            lines.append(f"{name}: {current} -> {', '.join(resolution.latest for resolution in resolutions)}")
+            lines.extend(note for resolution in resolutions for note in resolution.notes)
+    if LLAMA_CPP_COMPONENT in selected:
+        index = next(i for i, line in enumerate(lines) if line.startswith(f"{LLAMA_CPP_COMPONENT}: ")) + 1
         while index < len(lines) and lines[index].startswith("  "):
             index += 1
         lines[index:index] = [f"  {wait}" for wait in waits]
-    resolved = [resolution for resolution in rows.values() if isinstance(resolution, Resolution)]
-    failed = [name for name, resolution in rows.items() if isinstance(resolution, TokenCrateError)]
+    resolved = [resolution for row in rows.values() if isinstance(row, tuple) for resolution in row]
+    failed = [name for name, row in rows.items() if isinstance(row, TokenCrateError)]
     newer = [resolution for resolution in resolved if resolution.latest != resolution.current]
+    complete = all(isinstance(row, tuple) for row in rows.values())
     if newer:
         lines += ["", "Paste into pins.env:"]
         for resolution in newer:
             lines.append(f"{resolution.key}={resolution.latest}")
             if resolution.digest:
                 lines.append(f"{digest_key(resolution.key)}={resolution.digest}")
-    elif len(resolved) == len(rows):
+    elif complete:
         lines.append("pins.env has the latest eligible pins.")
     elif resolved:
         lines.append("The resolved pins are the latest eligible.")

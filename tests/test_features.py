@@ -345,8 +345,11 @@ class FeatureTests(unittest.TestCase):
         cft = {url.split("/builds/cft/")[1].split("/")[0] for url in assets.values() if "/builds/cft/" in url}
         self.assertEqual(len(cft), 1, "both Chromium builds come from one Chrome for Testing version")
         for into, url in assets.items():
-            name, _, revision = into.removeprefix("/opt/playwright/").rpartition("-")
+            parent, _, directory = into.rpartition("/")
+            name, _, revision = directory.rpartition("-")
             with self.subTest(into=into):
+                # The chromium script stands at the Chromium paths below /opt/playwright.
+                self.assertEqual(parent, "/opt/chromium" if name.startswith("chromium") else "/opt/playwright")
                 if name.startswith("chromium"):
                     self.assertIn("/builds/cft/", url)
                     self.assertEqual(into.rpartition("-")[2], next(iter(assets)).rpartition("-")[2])

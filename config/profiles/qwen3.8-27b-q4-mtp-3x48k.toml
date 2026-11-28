@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-27B Q4 with MTP and three 48K slots, text-only, sized to leave room for the judge service"
+description = "Qwen3.8-27B Q4 with MTP and three 48K slots, sized to leave room for the judge service on the card, text-only"
 weights = "qwen3.8-27b-ud-q4-k-xl"
 
 # Each slot keeps its own KV cache and drafts on its own.
