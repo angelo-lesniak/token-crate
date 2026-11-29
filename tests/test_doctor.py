@@ -478,7 +478,8 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(
             failures(lines),
             [
-                f"[fail] nvidia-smi found no NVIDIA GPU: {cause}; the supported GPU path is unavailable",
+                f"[fail] nvidia-smi found no NVIDIA GPU: {cause}; the supported GPU path is unavailable; "
+                "to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud",
                 "[fail] nvidia-ctk was not found; install the NVIDIA Container Toolkit and generate CDI devices",
             ],
         )

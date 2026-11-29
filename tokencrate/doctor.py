@@ -33,7 +33,7 @@ from .engine import (
     tool_output,
     unsupported_engine,
 )
-from .env import HostPath, Settings
+from .env import CLOUD_ONLY_HINT, HostPath, Settings
 from .names import NAME_RE, parse_list
 from .runtime import JUDGE_MEMORY_GIB
 
@@ -539,7 +539,12 @@ def _gpu_findings(
     gpu = facts.nvidia
     if gpu is None:
         cause = f": {facts.nvidia_error}" if facts.nvidia_error else ""
-        return [Finding("fail", f"nvidia-smi found no NVIDIA GPU{cause}; the supported GPU path is unavailable")]
+        return [
+            Finding(
+                "fail",
+                f"nvidia-smi found no NVIDIA GPU{cause}; the supported GPU path is unavailable; {CLOUD_ONLY_HINT}",
+            )
+        ]
     memory = f"{gpu.total_mib} MiB" if gpu.total_mib is not None else "memory unknown"
     major = _major(gpu.driver_version)
     findings = [

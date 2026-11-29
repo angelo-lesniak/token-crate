@@ -46,6 +46,8 @@ PATH_KEYS = ("LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_S
 BOOLEAN_KEYS = ("LLM_MODEL_SERVER", "LLM_DASHBOARD", "LLM_MEMORY_SERVER", "LLM_JUDGE_SERVER")
 # The services that read the local model, so LLM_MODEL_SERVER=false refuses them.
 MODEL_CLIENT_KEYS = ("LLM_JUDGE_SERVER", "LLM_MEMORY_SERVER", "LLM_DASHBOARD")
+# Appended where a host without a usable model server first fails.
+CLOUD_ONLY_HINT = "to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud"
 BOOLEAN_WORDS = {"1": True, "true": True, "yes": True, "on": True} | dict.fromkeys(("0", "false", "no", "off"), False)
 # The devices a model service runs on, and the AMD backends.
 DEVICES = ("nvidia", "amd", "cpu")

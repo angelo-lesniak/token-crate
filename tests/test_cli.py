@@ -318,10 +318,27 @@ class CliTests(unittest.TestCase):
         )
         self.expect_failure("no profile selected", "agent", "pi", "--dir", project)
         self.expect_failure("unsupported agent", "agent", "claude")
+        # A host with no model server yet learns of the cloud-only setting.
+        cloud_only = "or, to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud"
         self.expect_failure(
-            "is not rendered as loadable", "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-160k", "--dir", project
+            f"is not rendered as loadable; fetch its weights (bash bin/tokencrate weights fetch "
+            f"qwen3.8-27b-ud-q4-k-xl) and run: bash bin/tokencrate up; {cloud_only}",
+            "agent",
+            "pi",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-160k",
+            "--dir",
+            project,
         )
-        self.expect_failure("is not running", "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project)
+        self.expect_failure(
+            f"the llama container is not running (run: bash bin/tokencrate up); {cloud_only}",
+            "agent",
+            "pi",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-2x128k",
+            "--dir",
+            project,
+        )
         for command in (
             ("agent", "pi", "--dir", project),
             ("ui", "pi-web", "--dir", project),

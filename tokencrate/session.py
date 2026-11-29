@@ -31,7 +31,7 @@ from . import TokenCrateError, devices, features, profiles, runtime, skills, war
 from .agenthome import GLOBAL_MEMORY, MEMORY_DIRECTORY, agent_home_name, persistent_directories
 from .devices import DRI_DIRECTORY, DRM_CLASS
 from .engine import Engine
-from .env import Settings, require_private
+from .env import CLOUD_ONLY_HINT, Settings, require_private
 
 # Refused by the `agent` and `smoke --agent` handlers before the pre-flight.
 FEATURES_ARE_PI_ONLY = "--features applies to pi only; oh-my-pi has no features"
@@ -315,10 +315,14 @@ def require_session_ready(
             raise TokenCrateError(
                 f"profile {profile} is not rendered as loadable; fetch its weights "
                 f"(bash bin/tokencrate weights fetch {configuration.find(profile).weights}) "
-                "and run: bash bin/tokencrate up"
+                f"and run: bash bin/tokencrate up; or, {CLOUD_ONLY_HINT}"
             )
     selection = resolve_skills(settings, request or SkillRequest(), selected)
     if settings.model_server:
+        if not engine.llama_container_ids():
+            raise TokenCrateError(
+                f"the llama container is not running (run: bash bin/tokencrate up); or, {CLOUD_ONLY_HINT}"
+            )
         container_id = engine.running_llama_id()
         digest = engine.command(
             "inspect", "--format", '{{index .Config.Labels "io.tokencrate.config-sha256"}}', container_id, capture=True

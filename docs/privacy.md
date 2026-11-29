@@ -16,6 +16,10 @@ machine: every `agent` session and browser UI is a `--cloud` one, and
 every request, those of its `roles` subagents included, goes to a cloud
 provider.
 
+<p align="center">
+  <img src="assets/boundary.svg" width="640" alt="The agent container on your Linux host: it mounts one project directory read-write, reaches the local model over an internal network, and leaves for the internet only through --egress or --cloud, opened per session; pinned base images, weights, and skills arrive separately through the tokencrate command.">
+</p>
+
 ## What leaves the machine
 
 | Activity | Destination | When |
