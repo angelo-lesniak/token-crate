@@ -1,4 +1,6 @@
-# TokenCrate
+<h1 align="center">
+  <img src="docs/assets/brand/tokencrate-banner.svg" width="640" alt="TokenCrate">
+</h1>
 
 Coding agents in containers, assembled from small pinned manifests.
 
