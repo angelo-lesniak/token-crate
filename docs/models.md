@@ -56,9 +56,8 @@ status such as `unverified`, and after `~` the `[requires]` memory:
 | Profile | Context | Slots | `[requires]` | Generation, short / long prompt (tokens/s) | Generation in a full slot (tokens/s) | Use it for |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `qwen3.8-27b-q4-mtp-256k` (default) | 256K | 1 | 32 GiB | ~170 / ~150 | ~50 | a single agent, for the longest sessions, at the model's trained context |
-| `qwen3.8-27b-q4-mtp-128k` | 128K | 1 | 26 GiB | ~170 / ~150 | ~80 | a single agent beside the judge service on the card |
+| `qwen3.8-27b-q4-mtp-160k` | 160K | 1 | 27 GiB | ~170 / ~150 | ~70 | a single agent beside the judge service on the card |
 | `qwen3.8-27b-q4-mtp-2x128k` | 256K total, 128K per slot | 2 | 31 GiB | ~170 / ~150 | not measured | two clients, such as the built-in chat UI and an agent, on one loaded model |
-| `qwen3.8-27b-q4-mtp-2x96k` | 192K total, 96K per slot | 2 | 29 GiB | ~170 / ~150 | ~90 | two clients, with more GPU memory left free |
 | `qwen3.8-27b-q4-mtp-3x80k` | 240K total, 80K per slot | 3 | 31 GiB | ~170 / ~150 | not measured | three clients |
 | `qwen3.8-27b-q4-mtp-4x64k` | 256K total, 64K per slot | 4 | 32 GiB | ~170 / ~150 | not measured | four clients |
 | `qwen3.8-27b-q4-mtp-2x80k` | 160K total, 80K per slot | 2 | 27 GiB | ~170 / ~150 | not measured | two clients beside the judge service on the card |
@@ -69,7 +68,7 @@ status such as `unverified`, and after `~` the `[requires]` memory:
 | `gpt-oss-20b-2x128k` | 256K total, 128K per slot | 2 | 23 GiB | ~360 / ~330 | ~170 | fast chat and a tool-calling fallback |
 | `gpt-oss-20b-32k` | 32K | 1 | 15 GiB | ~360 / ~330 | ~230 | [smaller cards](#write-a-profile-for-another-card) |
 | `gpt-oss-20b-igpu-32k` | 32K | 1 | 15 GiB | ~8 / ~7 | not measured | testing `LLM_DEVICE=amd` on an integrated GPU; chat and `bench`, not agent work |
-| `qwen3.8-27b-q4-uncensored-mtp-128k` | 128K | 1 | 26 GiB | ~150 / ~160 | ~80 | the 128K profile, [uncensored](#uncensored-profiles) |
+| `qwen3.8-27b-q4-uncensored-mtp-160k` | 160K | 1 | 27 GiB | ~150 / ~150 | ~70 | the 160K profile, [uncensored](#uncensored-profiles) |
 | `qwen3.8-27b-q4-uncensored-mtp-256k` | 256K | 1 | 31 GiB | ~150 / ~160 | not measured | a single agent, uncensored |
 | `glm-5.3-flash-q2-128k` | 128K | 1 | 30 GiB and 96 GiB RAM | ~10 / ~20 | ~20 | the [96 GB RAM tier](#the-96-gb-ram-tier) |
 | `glm-5.3-flash-q2-uncensored-64k` | 64K | 1 | 30 GiB and 96 GiB RAM | not measured | not measured | uncensored, no memory margin; waits behind the [build gate](#build-gate) |
@@ -99,7 +98,9 @@ slot holds no more than an empty one. The Qwen profiles for a 32 GB
 card leave at least 1.5 GiB of it free after an image request, beside a
 desktop that holds about 0.6 GiB, and declare as `vram_gib` the memory
 then in use plus 1.5 GiB, rounded up to a whole GiB; each profile's
-comments give its measurement.
+comments give its measurement. A desktop that holds more takes from that
+margin: beside one of 0.8 GiB, `qwen3.8-27b-q4-mtp-160k` leaves 1.5 GiB
+free with the judge service on the card.
 
 The default profile gives a single agent one 256K slot; a second client
 waits for it. A profile with several slots splits `ctx_size` evenly. On
@@ -190,10 +191,10 @@ that its drafts get no rows for image embeddings.
 The uncensored profiles appear wherever the other profiles do; their
 descriptions carry the word "uncensored" and the method.
 
-- `qwen3.8-27b-q4-uncensored-mtp-128k` and
+- `qwen3.8-27b-q4-uncensored-mtp-160k` and
   `qwen3.8-27b-q4-uncensored-mtp-256k` run
   [huihui-ai's abliteration](https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF)
-  of the default's file with the settings of `qwen3.8-27b-q4-mtp-128k` and
+  of the default's file with the settings of `qwen3.8-27b-q4-mtp-160k` and
   `qwen3.8-27b-q4-mtp-256k`; both load the repository's own projector.
   Abliterated builds can loop in their reasoning; the `reply
   terminates` check of `smoke` shows such a loop (the reply ends with

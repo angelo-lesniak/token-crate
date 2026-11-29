@@ -66,8 +66,8 @@ is built for (`ROCM_GFX_TARGETS` in
 `doctor` names the backend and why, and fails `LLM_AMD_BACKEND=rocm`
 for a gfx target the image is not built for, such as the integrated
 Radeon 610M (gfx1036), where the ROCm model load exits without an error
-message. Through Vulkan, the 610M runs `qwen3.8-27b-q4-mtp-128k` at
-about 2 tokens/s, too slow for agent work. The ROCm image is a 7.7 GB
+message. Through Vulkan, the 610M runs the Qwen3.8-27B Q4 weights in
+one 128K slot at about 2 tokens/s, too slow for agent work. The ROCm image is a 7.7 GB
 download and takes about 21 GiB of disk; `LLM_AMD_BACKEND=vulkan`
 avoids it.
 
@@ -138,7 +138,7 @@ on the 16 cores of a Ryzen 9 7950X, and 60 s on a Radeon 610M. The judge feature
 longer, and stops asking the judge after three failed requests in a
 row. The model generates as fast with the judge on either device,
 except during back-to-back judge requests on the card: ~100 instead of
-~160 tokens/s on `qwen3.8-27b-q4-mtp-128k`.
+~160 tokens/s on the Qwen3.8-27B Q4 weights in one 128K slot.
 
 `doctor` counts the judge's memory on its device: 4 GiB of the card on
 `nvidia`, 5 GiB on `amd`, and 6 GiB of system memory on `cpu`

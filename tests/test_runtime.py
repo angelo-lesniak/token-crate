@@ -199,23 +199,23 @@ class WaitTests(unittest.TestCase):
         # Doctor judged the card against the default beside the judge, so
         # a larger profile the kept container holds would leave the judge no
         # room: the load request swaps it for the default.
-        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-128k")
+        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-160k")
         post = mock.Mock(return_value="")
         states = [
-            listing(**{"qwen3.8-27b-q4-mtp-128k": "unloaded", "qwen3.8-27b-q6-mtp-96k": "loaded"}),
-            listing(**{"qwen3.8-27b-q4-mtp-128k": "loading", "qwen3.8-27b-q6-mtp-96k": "unloaded"}),
-            listing(**{"qwen3.8-27b-q4-mtp-128k": "loaded", "qwen3.8-27b-q6-mtp-96k": "unloaded"}),
+            listing(**{"qwen3.8-27b-q4-mtp-160k": "unloaded", "qwen3.8-27b-q6-mtp-96k": "loaded"}),
+            listing(**{"qwen3.8-27b-q4-mtp-160k": "loading", "qwen3.8-27b-q6-mtp-96k": "unloaded"}),
+            listing(**{"qwen3.8-27b-q4-mtp-160k": "loaded", "qwen3.8-27b-q6-mtp-96k": "unloaded"}),
         ]
         output = self.wait_through(settings, states, post, replace_other=True)
         post.assert_called_once_with(
-            "http://127.0.0.1:4208/models/load", {"model": "qwen3.8-27b-q4-mtp-128k"}, timeout=10
+            "http://127.0.0.1:4208/models/load", {"model": "qwen3.8-27b-q4-mtp-160k"}, timeout=10
         )
         self.assertIn(
-            "Unloading profile qwen3.8-27b-q6-mtp-96k and loading profile qwen3.8-27b-q4-mtp-128k, "
+            "Unloading profile qwen3.8-27b-q6-mtp-96k and loading profile qwen3.8-27b-q4-mtp-160k, "
             "since doctor checked room for the judge beside the default profile only",
             output,
         )
-        self.assertIn("ready at http://127.0.0.1:4208/ with profile qwen3.8-27b-q4-mtp-128k loaded", output)
+        self.assertIn("ready at http://127.0.0.1:4208/ with profile qwen3.8-27b-q4-mtp-160k loaded", output)
         self.assertNotIn("loads on its first request", output)
         # A swap the router refuses fails before the judge starts.
         with self.assertRaisesRegex(TokenCrateError, r"refused: HTTP 500"):
@@ -469,7 +469,7 @@ class InitAndListingTests(unittest.TestCase):
             runtime.start_stack(settings, engine, configuration, 1)
         engine.compose.assert_not_called()
         settings = self.settings(
-            LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-128k", LLM_JUDGE_SERVER="true", LLM_JUDGE_DEVICE="nvidia"
+            LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-160k", LLM_JUDGE_SERVER="true", LLM_JUDGE_DEVICE="nvidia"
         )
         settings.weights_dir.mkdir(parents=True, exist_ok=True)
         engine = Engine("docker", settings)
@@ -491,7 +491,7 @@ class InitAndListingTests(unittest.TestCase):
         trace: list[str] = []
         engine.compose = mock.Mock(side_effect=lambda *args, **_: trace.append(args[-1]))
         loadable = mock.Mock(loadable=True)
-        loadable.profile.name = "qwen3.8-27b-q4-mtp-128k"
+        loadable.profile.name = "qwen3.8-27b-q4-mtp-160k"
         with (
             mock.patch.object(engine, "require_port"),
             mock.patch.object(runtime, "render", return_value=[loadable]),

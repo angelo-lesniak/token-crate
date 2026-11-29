@@ -176,14 +176,14 @@ class ProfileTests(unittest.TestCase):
             f"Rendered {len(LOADABLE_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into {output}.\n", stdout
         )
         self.assertEqual(profiles.rendered_model_ids(output), set(LOADABLE_PROFILES))
-        # The MTP variants differ from the 128K profile in a few keys: the f16
-        # one in the KV cache type and the slot, the uncensored one in the
+        # The MTP variants differ from the 160K profile in a few keys: the f16
+        # one in the KV cache type, the uncensored one in the
         # model file and its projector (with the same patched template), and
         # the 256K one in the slot; the uncensored 256K profile is the 256K
         # one on the abliterated file.
-        variants = ("mtp-128k", "mtp-f16kv-160k", "uncensored-mtp-128k", "mtp-256k", "uncensored-mtp-256k")
+        variants = ("mtp-160k", "mtp-f16kv-160k", "uncensored-mtp-160k", "mtp-256k", "uncensored-mtp-256k")
         mtp, f16kv, uncensored, mtp_256k, uncensored_256k = (config[f"qwen3.8-27b-q4-{name}"] for name in variants)
-        self.assertEqual(differing(mtp, f16kv), {"cache-type-k", "cache-type-v", "ctx-size"})
+        self.assertEqual(differing(mtp, f16kv), {"cache-type-k", "cache-type-v"})
         self.assertEqual(differing(mtp, uncensored), {"model", "mmproj"})
         self.assertEqual(differing(mtp, mtp_256k), {"ctx-size", "ctx-checkpoints"})
         self.assertEqual(differing(mtp_256k, uncensored_256k), {"model", "mmproj"})

@@ -69,7 +69,7 @@ compared with `ram_gib` with 5 percent of slack for what the firmware
 and kernel reserve (a 96 GB machine reports about 93 GiB).
 
 ```bash
-bash bin/tokencrate doctor --profile qwen3.8-27b-q4-mtp-128k
+bash bin/tokencrate doctor --profile qwen3.8-27b-q4-mtp-160k
 ```
 
 ## up
@@ -222,7 +222,7 @@ written to `reports/bench-<timestamp>.md`, with the per-iteration
 measurements in `reports/bench-<timestamp>.json`.
 
 ```bash
-bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-128k
+bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-160k
 ```
 
 ## stats
@@ -398,7 +398,7 @@ and cannot touch.
 
 ```bash
 bash bin/tokencrate agent pi --dir ~/src/my-project
-bash bin/tokencrate agent omp --profile qwen3.8-27b-q4-mtp-128k --egress --dir ~/src/my-project
+bash bin/tokencrate agent omp --profile qwen3.8-27b-q4-mtp-160k --egress --dir ~/src/my-project
 bash bin/tokencrate agent pi --dir ~/src/my-project -- -p "Summarize this repository"
 bash bin/tokencrate agent pi --stack web-game --dir ~/src/my-game
 ```

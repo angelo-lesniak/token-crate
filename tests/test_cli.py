@@ -319,7 +319,7 @@ class CliTests(unittest.TestCase):
         self.expect_failure("no profile selected", "agent", "pi", "--dir", project)
         self.expect_failure("unsupported agent", "agent", "claude")
         self.expect_failure(
-            "is not rendered as loadable", "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-128k", "--dir", project
+            "is not rendered as loadable", "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-160k", "--dir", project
         )
         self.expect_failure("is not running", "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project)
         for command in (
@@ -791,12 +791,12 @@ class CliTests(unittest.TestCase):
             "--agent",
             "pi",
             "--profile",
-            "qwen3.8-27b-q4-mtp-128k",
+            "qwen3.8-27b-q4-mtp-160k",
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
-        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-128k")
+        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-160k")
         check = self.succeed(
-            "smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-128k", FAKE_ENGINE_LLAMA_RUNNING="true"
+            "smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-160k", FAKE_ENGINE_LLAMA_RUNNING="true"
         )
         self.assertIn("tokencrate-agent-check", check)
         # The gateway of the agents network, as the engine reports it, goes
@@ -806,7 +806,7 @@ class CliTests(unittest.TestCase):
             r"-e TOKENCRATE_ENGINE=docker -e TOKENCRATE_AGENTS_GATEWAY= -e TOKENCRATE_UI_TARGETS= "
             r"--name tokencrate-agent-check-[0-9a-f]{12} agent-pi ",
         )
-        self.assertIn("profile=qwen3.8-27b-q4-mtp-128k", check)
+        self.assertIn("profile=qwen3.8-27b-q4-mtp-160k", check)
         # --ui builds that UI into the checked image, so its check lines run;
         # the container stays the terminal agent's.
         with_ui = self.succeed(
@@ -818,7 +818,7 @@ class CliTests(unittest.TestCase):
             "--features",
             "coding",
             "--profile",
-            "qwen3.8-27b-q4-mtp-128k",
+            "qwen3.8-27b-q4-mtp-160k",
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
         self.assertIn("Features: coding; UI: pi-web (image tag suffix ", with_ui)
@@ -834,7 +834,7 @@ class CliTests(unittest.TestCase):
             "--ui",
             "coding",
             "--profile",
-            "qwen3.8-27b-q4-mtp-128k",
+            "qwen3.8-27b-q4-mtp-160k",
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
         self.assertNotIn("compose.agent-egress.yaml", check)

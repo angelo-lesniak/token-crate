@@ -2,9 +2,9 @@ schema = 1
 description = "Qwen3.8-27B Q4 · 1x160K · MTP vision f16KV ~ [32G]"
 weights = "qwen3.8-27b-ud-q4-k-xl"
 
-# qwen3.8-27b-q4-mtp-128k with cache_type_k/v = f16 instead of q8_0 and a
-# 160K slot: the cache of the 16 full-attention layers is 4.0 GiB per 64K
-# in f16 against 2.1 GiB in q8_0, plus about 6 percent for the MTP layer,
+# qwen3.8-27b-q4-mtp-160k with cache_type_k/v = f16 instead of q8_0: the
+# cache of the 16 full-attention layers is 4.0 GiB per 64K in f16 against
+# 2.1 GiB in q8_0, plus about 6 percent for the MTP layer,
 # so the f16 cache fits 160K where q8_0 fits 256K. A KL-divergence
 # benchmark on Qwen3.6-27B (the same hybrid architecture) put the q8_0
 # cache at a mean KL of 0.024
