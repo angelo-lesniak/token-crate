@@ -7,7 +7,8 @@ name: "${COMPOSE_PROJECT_NAME:?exported by bin/tokencrate from .env}"
 # tests/static.sh export the documented defaults for a render. The
 # variables one agent or UI start sets
 # (LLM_AGENT_PROJECT_DIR, TOKENCRATE_AGENT_HOME, TOKENCRATE_PROFILE,
-# TOKENCRATE_FEATURES_TAG, TOKENCRATE_AGENT_PIDS_LIMIT, TOKENCRATE_UI_*)
+# TOKENCRATE_FEATURES_TAG, TOKENCRATE_AGENT_PIDS_LIMIT, TOKENCRATE_PI_MODEL_LIST,
+# TOKENCRATE_UI_*)
 # and the label `up` sets (TOKENCRATE_CONFIG_SHA256) keep an inert
 # fallback, because both parsers
 # interpolate every service on every call, selected Compose profile or not, so a
@@ -122,7 +123,8 @@ x-agent-pi-volumes: &agent-pi-volumes
     read_only: true
   - &pi-etc-tokencrate-agent-generated
     type: bind
-    source: "${TOKENCRATE_ROOT:?set by bin/tokencrate}/build/agents/pi/models.json"
+    # Set per start: models-cloud-only.json with LLM_MODEL_SERVER=false.
+    source: "${TOKENCRATE_ROOT:?set by bin/tokencrate}/build/agents/pi/${TOKENCRATE_PI_MODEL_LIST:-models.json}"
     target: /etc/tokencrate/agent-generated/models.json
     read_only: true
   - *agent-skills-mount

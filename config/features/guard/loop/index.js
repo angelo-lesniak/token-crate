@@ -16,12 +16,21 @@
 // message, and the end of the run as an abort. Once the guard ends a run,
 // it refuses every call until the user's next prompt, also in a follow-up
 // run an extension starts. report.js shows the user each intervention.
+//
+// The guard also gives each bash call without a timeout one of
+// BASH_TIMEOUT_SECONDS, codemode's included: pi's bash tool has none by
+// default, and a command that opens its own terminal (`script`, `ssh -t`)
+// waits there despite the closed stdin: one `script` call held a host test
+// session for 29 minutes.
 import { Budget } from "./budget.js";
 import { Cycles } from "./cycles.js";
 import { Failures } from "./failures.js";
 import { Report } from "./report.js";
 import { toolCalls } from "./targets.js";
 import { Turn } from "./turn.js";
+
+// Room for a long build or test run; a call that needs more sets its own.
+const BASH_TIMEOUT_SECONDS = 600;
 
 export default function (pi) {
   const cycles = new Cycles();
@@ -43,6 +52,11 @@ export default function (pi) {
     }
     return undefined;
   };
+  // The call as the model sent it, so its key and the block reason match
+  // message_end's and turn_end's, which never see the timeout tool_call adds.
+  const sent = (event) =>
+    turn.calls.find((call) => call.id === event.toolCallId) ??
+    { id: event.toolCallId, name: event.toolName, arguments: { ...event.input } };
   const observe = (call, result) => [...failures.observe(turn, call, result), ...budget.observe(turn, call, result)];
 
   pi.on("session_start", (_event, ctx) => report.use(ctx, { count: true }));
@@ -70,9 +84,11 @@ export default function (pi) {
   });
 
   pi.on("tool_call", (event) => {
+    const call = sent(event);
+    if (event.toolName === "bash" && event.input.timeout === undefined) event.input.timeout = BASH_TIMEOUT_SECONDS;
     // A call a tool issued (codemode) is not a model turn.
     if (event.parentToolCallId) return undefined;
-    const reason = halted ?? cycles.block(turn, { name: event.toolName, arguments: event.input });
+    const reason = halted ?? cycles.block(turn, call);
     if (!reason) return undefined;
     turn.blocked.add(event.toolCallId);
     // The calls refused after the end of a run count with that end.
@@ -82,7 +98,7 @@ export default function (pi) {
 
   pi.on("tool_result", (event) => {
     if (event.parentToolCallId) return undefined;
-    const call = { id: event.toolCallId, name: event.toolName, arguments: event.input };
+    const call = sent(event);
     turn.observed.add(call.id);
     const notes = [...cycles.observe(turn, call, event), ...observe(call, event)];
     // One note per result, the first: a repeat or cycle, a failure, the budget.

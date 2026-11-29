@@ -173,10 +173,10 @@ class EvaluateTests(unittest.TestCase):
             self.assertIn(expected, lines)
 
     def test_findings_follow_the_report_order(self) -> None:
-        lines = evaluate(healthy_facts(), profile="qwen3.8-27b-q4-mtp-2x112k", required_vram_gib=24, required_ram_gib=1)
+        lines = evaluate(healthy_facts(), profile="qwen3.8-27b-q4-mtp-2x128k", required_vram_gib=24, required_ram_gib=1)
         order = [
             "[ok] devices: llama on nvidia",
-            "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x112k",
+            "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k",
             "[ok] git is available",
             "[ok] podman version 6.1.0-fake",
             "[ok] NVIDIA GPU: Fake RTX 5090, driver 610.57.04, 32607 MiB",
@@ -490,6 +490,18 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(lines[0], "[ok] devices: llama on cpu; the NVIDIA checks are skipped")
         self.assertFalse(any("nvidia" in line.lower() or "CDI configuration" in line for line in lines[1:]))
 
+    def test_without_the_model_server_the_llama_device_and_port_are_not_checked(self) -> None:
+        facts = healthy_facts(
+            model_server=False, nvidia=None, nvidia_ctk_present=False, cdi_devices=[], port_in_use=True
+        )
+        lines = evaluate(facts)
+        self.assertEqual((failures(lines), warnings(lines)), ([], []))
+        self.assertEqual(
+            lines[0], "[ok] no model service (LLM_MODEL_SERVER=false); the GPU and port checks are skipped"
+        )
+        self.assertFalse(any("nvidia" in line.lower() or "memory" in line for line in lines[1:]))
+        self.assertIn("[ok] the agents directory exists: /srv/agents", lines)
+
     def test_missing_cdi_device_names_the_requested_device(self) -> None:
         lines = evaluate(healthy_facts(cdi_devices=["nvidia.com/gpu=0"]), device="nvidia.com/gpu=1")
         self.assertEqual(
@@ -793,7 +805,7 @@ class RunTests(unittest.TestCase):
             status = doctor.run(
                 settings,
                 min_driver_major=MIN_DRIVER_MAJOR,
-                profile="qwen3.8-27b-q4-mtp-2x112k",
+                profile="qwen3.8-27b-q4-mtp-2x128k",
                 required_vram_gib=24,
                 required_ram_gib=1,
             )
@@ -858,7 +870,7 @@ class RunTests(unittest.TestCase):
         lines = output.splitlines()
         self.assertEqual(lines[0], "== TokenCrate host doctor ==")
         self.assertEqual(lines[1], "[ok] devices: llama on nvidia")
-        self.assertEqual(lines[2], "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x112k")
+        self.assertEqual(lines[2], "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k")
         self.assertIn(NOTE, lines)
         self.assertEqual(lines[-2], "")
         self.assertEqual(lines[-1], "Doctor completed with 0 failure(s) and 0 warning(s).")

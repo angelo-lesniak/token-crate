@@ -263,8 +263,24 @@ def save_report(settings: env.Settings, kind: str, text: str) -> Path:
     return path
 
 
+def require_model_server(settings: env.Settings, command: str, remedy: str = "set LLM_MODEL_SERVER=true") -> None:
+    """A command that needs the local model server refuses without one."""
+    if not settings.model_server:
+        raise TokenCrateError(f"{command} needs the local model server, and {session.NO_MODEL_SERVER}; {remedy}")
+
+
+def require_cloud(settings: env.Settings, command: str, options: Options) -> None:
+    """Without the local model server a pi start has only the cloud models."""
+    if not settings.model_server and "--cloud" not in options:
+        raise TokenCrateError(
+            f"{session.NO_MODEL_SERVER}, so {command} has no local model; "
+            "add --cloud for the cloud providers keyed in LLM_CLOUD_KEYS_FILE"
+        )
+
+
 def run_probe(context: Context, kind: str, selected: list[str], options: Options) -> int:
     settings = context.settings
+    require_model_server(settings, kind)
     engine = engines.detect(settings)
     configuration = context.configuration
     # The profile is judged before the stack is asked for, so a name that does
@@ -303,7 +319,9 @@ def run_doctor(context: Context, profile: str, facts: doctor.HostFacts | None = 
     named; the configuration is read only then, so a broken profile or weights
     manifest does not stop the host checks."""
     settings = context.settings
-    profile = profile or settings.default_profile or None
+    if not settings.model_server and profile:
+        raise TokenCrateError(session.PROFILE_NEEDS_MODEL_SERVER)
+    profile = (profile or settings.default_profile or None) if settings.model_server else None
     vram = ram = wait = None
     if profile:
         configuration = context.configuration
@@ -363,6 +381,7 @@ def cmd_doctor(context: Context, options: Options, _names: list[str]) -> int:
 
 def cmd_up(context: Context, options: Options, _names: list[str]) -> None:
     settings = context.settings
+    require_model_server(settings, "up", "agents start without it: bash bin/tokencrate agent pi --cloud")
     weights_catalog = parse_list(options.get("--weights", ""), "weights")
     if "all" in weights_catalog:
         raise TokenCrateError("name the weights of up individually; all is available through weights fetch")
@@ -387,6 +406,7 @@ def cmd_up(context: Context, options: Options, _names: list[str]) -> None:
     if weights_catalog:
         run_weights(settings, "fetch", weights_catalog)
     runtime.start_stack(settings, engine, loaded, int(options.get("--timeout", 600)))
+    runtime.warn_about_stale_llama_entries(engine)
 
 
 def cmd_down(context: Context, _options: Options, _names: list[str]) -> None:
@@ -401,6 +421,7 @@ def cmd_status(context: Context, _options: Options, _names: list[str]) -> None:
 
 
 def cmd_logs(context: Context, _options: Options, _names: list[str]) -> int:
+    require_model_server(context.settings, "logs", "browser UIs have ui logs")
     engine = engines.detect(context.settings, launching=False)
     ids = engine.container_ids("llama", all_states=True)
     if len(ids) != 1:
@@ -419,6 +440,8 @@ def cmd_agent_check(context: Context, options: Options, _names: list[str]) -> in
         raise TokenCrateError(session.FEATURES_ARE_PI_ONLY)
     if "--ui" in options and agent != "pi":
         raise TokenCrateError(session.UI_IS_PI_ONLY)
+    if agent != "pi":
+        require_model_server(context.settings, f"smoke --agent {agent}", "check pi with: smoke --agent pi")
     engine = engines.detect(context.settings)
     return agents.agent_check(
         context.settings,
@@ -483,6 +506,9 @@ def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
     if "--memory" in options and agent != "pi":
         raise TokenCrateError(session.MEMORY_IS_PI_ONLY)
     settings = context.settings
+    if agent != "pi":
+        require_model_server(settings, f"agent {agent}", "oh-my-pi takes no cloud keys; use agent pi --cloud")
+    require_cloud(settings, "agent pi", options)
     return agents.run_agent(
         settings,
         engines.detect(settings),
@@ -521,6 +547,7 @@ def cmd_ui_list(context: Context, _options: Options, _names: list[str]) -> None:
 
 def cmd_ui(context: Context, options: Options, names: list[str]) -> int:
     settings = context.settings
+    require_cloud(settings, f"ui {names[0]}", options)
     options = apply_stack(context, options, "pi")
     return uis.start(
         settings,

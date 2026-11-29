@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -105,6 +106,12 @@ class FeatureTests(unittest.TestCase):
         self.assertEqual(json.loads(rendered.pi_lens)["lsp"]["servers"]["ols"]["command"], "ols")
         for tool in ("effective_config", "project_report", "module_report"):
             self.assertIs(json.loads(rendered.pi_lens)["tools"][tool]["enabled"], False, tool)
+        # tsserver's typings installer would ask registry.npmjs.org for the
+        # project's dependency names.
+        self.assertEqual(
+            json.loads(rendered.pi_lens)["lsp"]["serverOverrides"]["typescript"],
+            {"initializationOptions": {"disableAutomaticTypingAcquisition": True}},
+        )
         self.assertTrue(rendered.note.startswith(features.NOTE_HEADER))
         for entry in [*catalog.values(), *uis.values()]:
             self.assertLessEqual(len(entry.note), NOTE_LIMIT, entry.name)
@@ -285,6 +292,21 @@ class FeatureTests(unittest.TestCase):
         for manifest in sorted((PROJECT_ROOT / "config" / "features").glob(f"*/{features.MANIFEST}")):
             self.assertIn("check", tomllib.loads(manifest.read_text(encoding="utf-8")), manifest)
 
+    def test_the_project_template_names_a_skill_the_default_skill_sets_load(self) -> None:
+        # /project tells the model to use a skill by name, so a rename of the
+        # skill or a change of the default sets would leave it pointing at
+        # nothing.
+        package = PROJECT_ROOT / "config/features/roles/extension"
+        prompts = json.loads((package / "package.json").read_text(encoding="utf-8"))["pi"]["prompts"]
+        templates = sorted(path.name for entry in prompts for path in (package / entry).glob("*.md"))
+        self.assertEqual(templates, ["project.md"])
+        text = (package / "prompts" / "project.md").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"\bthe ([a-z0-9-]+) skill\b", text)), {"orchestrating"})
+        defaults = re.search(r"^LLM_SKILL_SETS=(.*)$", (PROJECT_ROOT / ".env.example").read_text(), re.M).group(1)
+        sets = skills.skill_sets(PROJECT_ROOT)
+        loaded = {member.split("/", 1)[1] for name in defaults.split(",") for member in sets[name].skills}
+        self.assertIn("orchestrating", loaded)
+
     def test_the_pi_web_lockfile_pins_the_image_pi(self) -> None:
         # pi-web pins pi exactly and the UI links the image's pi in place of
         # the copy npm installs, so every pi package it depends on must be
@@ -299,7 +321,11 @@ class FeatureTests(unittest.TestCase):
         }
         self.assertIn("@earendil-works/pi-coding-agent", pins)
         self.assertEqual(pins, dict.fromkeys(pins, pi), "pi-web's pins must equal PI_VERSION in pins.env")
-        installed = {path: entry["version"] for path, entry in packages.items() if "/@earendil-works/pi-" in path}
+        # A package nested below a pi package goes with the copy the build
+        # replaces; only a pi package itself counts.
+        installed = {
+            path: entry["version"] for path, entry in packages.items() if re.search(r"/@earendil-works/pi-[^/]+$", path)
+        }
         self.assertEqual(installed, {f"node_modules/{name}": pi for name in pins}, "one copy of each, at PI_VERSION")
 
     def test_the_process_limit_is_the_default_or_the_highest_a_selected_entry_asks_for(self) -> None:

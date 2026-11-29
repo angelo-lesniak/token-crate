@@ -1,6 +1,7 @@
 // The project state in work/, in the format the orchestrating skill's
-// references/work-tree.md defines: task files with frontmatter, STATE.md,
-// PROJECT.md's frontmatter, and the open entries of BLOCKERS.md. The rules
+// references/work-tree.md defines: task files with frontmatter (a task's
+// optional `model` among it), STATE.md, PROJECT.md's frontmatter, and the
+// open entries of BLOCKERS.md. The rules
 // are those of the skill's scripts/work.mjs, so the status counts the tasks
 // its `status` and `ready` count and a task it rejects is never offered.
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -52,7 +53,7 @@ function parseTask(file, name) {
   if (!deps || !deps.every((dep) => TASK_ID.test(dep))) return undefined;
   const valid =
     fields.id === TASK_FILE.exec(name)[1] && Boolean(fields.title) && SLUG.test(fields.area) && STATUSES.includes(fields.status);
-  return { id: fields.id, title: fields.title, status: fields.status, deps, valid, name };
+  return { id: fields.id, title: fields.title, status: fields.status, deps, model: fields.model, valid, name };
 }
 
 // The `## B-###` entries whose first `- Status:` line says exactly open.

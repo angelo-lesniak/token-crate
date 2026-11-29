@@ -1,0 +1,13 @@
+# Opt-in overlay, after compose.agent-egress.yaml: a session with a route
+# out and the local model server. Off the internal networks the bare name
+# `llama` could resolve outside through the host's resolver, and whoever
+# answered would receive the conversation, so the name is a hosts entry
+# with the address the wrapper read at start, also when the server stops
+# during the session.
+services:
+  agent-pi:
+    extra_hosts: &llama ["llama:${TOKENCRATE_LLAMA_ADDRESS:?set by bin/tokencrate}"]
+  agent-omp:
+    extra_hosts: *llama
+  agent-ui:
+    extra_hosts: *llama

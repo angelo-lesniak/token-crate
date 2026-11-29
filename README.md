@@ -112,12 +112,14 @@ models, sessions, and images. If a command fails, start with
 
 TokenCrate does not run in native Windows containers or on macOS or
 ARM64. Instead of the NVIDIA GPU, the model services can use an AMD GPU,
-through Vulkan or ROCm, or the CPU ([Devices](docs/configuration.md#devices));
-no validation run covers the AMD GPU path. It uses one inference
-server, llama.cpp's `llama-server`, and runs agents only in containers.
-If you want a desktop application with a model catalogue, or a server
-for several users, other projects are simpler. [Validation](docs/validation.md#status)
-records the environments checked.
+through Vulkan or ROCm, or the CPU ([Devices](docs/configuration.md#devices)).
+A host that runs no model can run pi on cloud models alone, with every
+session online ([Without a local model](docs/agents.md#without-a-local-model)).
+It uses one inference server, llama.cpp's `llama-server`, and runs
+agents only in containers. If you want a desktop application with a
+model catalogue, or a server for several users, other projects are
+simpler. [Validation](docs/validation.md#status) records the
+environments and devices checked.
 
 ## Privacy
 

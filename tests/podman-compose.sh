@@ -82,13 +82,17 @@ render --file compose.yaml --file compose.llama-vulkan.yaml --file compose.judge
 render --file compose.yaml --file compose.llama-cuda.yaml --file compose.podman.yaml
 render --file compose.yaml --file compose.llama-cuda.yaml --file compose.podman.yaml \
   --file compose.agent-egress.yaml --profile agent-pi --profile agent-omp
+TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render --file compose.yaml --file compose.llama-cuda.yaml \
+  --file compose.podman.yaml --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
+  --profile agent-pi --profile agent-omp --profile ui
 render --file compose.yaml --file compose.podman.yaml --profile ui
 render --file compose.yaml --file compose.podman.yaml --profile dashboard
 render --file compose.yaml --file compose.llama-cuda.yaml --file compose.podman.yaml --profile dashboard \
   --profile dashboard-gpu
 render --file compose.yaml --file compose.podman.yaml --profile memory
-TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render --file compose.yaml --file compose.podman.yaml \
-  --file compose.agent-egress.yaml --file compose.agent-memory.yaml --profile agent-pi
+TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render --file compose.yaml \
+  --file compose.podman.yaml --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
+  --file compose.agent-memory.yaml --profile agent-pi
 TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 render --file compose.yaml \
   --file compose.podman.yaml --file compose.agent-render-node.yaml --profile agent-pi --profile ui
 TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=keep-groups render --file compose.yaml \
@@ -182,6 +186,17 @@ if grep -Eq -- 'TOKENCRATE_JUDGE_URL=(http://judge|( |$))' "$network_log"; then
   exit 1
 fi
 
+# With the model server, the llama overlay makes its name a hosts entry
+# for each agent service.
+export TOKENCRATE_LLAMA_ADDRESS=10.89.0.3
+for service in agent-pi agent-omp agent-ui; do
+  run_logged "$service" "${podman_files[@]}" --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
+    --profile agent-pi --profile agent-omp --profile ui
+  grep -Eq -- '--add-host[= ]llama:10\.89\.0\.3' "$network_log" \
+    || { printf 'podman-compose compatibility: an egress %s has no hosts entry for llama\n' "$service" >&2; exit 1; }
+done
+unset TOKENCRATE_LLAMA_ADDRESS
+
 # `agent --cloud`: the `run -v` binds the key file read-only, on top of the
 # service's own volumes. Only its path reaches the command line, never a key.
 key_file="$TEST_ROOT/cloud-keys"
@@ -213,9 +228,10 @@ grep -Fq -- '/home/agent/.pi/agent/sessions' "$network_log" \
 # `agent pi --memory` with a route out and the hindsight feature: the default
 # network and the server's internal one, never the agents network, and the
 # server's name as a hosts entry.
-export TOKENCRATE_MEMORY_ADDRESS=10.89.9.2
-run_logged agent-pi "${podman_files[@]}" --file compose.agent-egress.yaml --file compose.agent-memory.yaml --profile agent-pi
-unset TOKENCRATE_MEMORY_ADDRESS
+export TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2
+run_logged agent-pi "${podman_files[@]}" --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
+  --file compose.agent-memory.yaml --profile agent-pi
+unset TOKENCRATE_LLAMA_ADDRESS TOKENCRATE_MEMORY_ADDRESS
 for network in default memory; do
   grep -Eq -- "--network=tokencrate_$network(:|\$| )" "$network_log" \
     || { printf 'podman-compose compatibility: an online memory session does not join %s\n' "$network" >&2; exit 1; }
@@ -226,6 +242,8 @@ if grep -Eq -- '--network=tokencrate_(agents|ui|ui-publish|dashboard|dashboard-p
 fi
 grep -Eq -- '--add-host[= ]hindsight:10\.89\.9\.2' "$network_log" \
   || { printf 'podman-compose compatibility: an online memory session has no hosts entry for the server\n' >&2; exit 1; }
+grep -Eq -- '--add-host[= ]llama:10\.89\.0\.3' "$network_log" \
+  || { printf 'podman-compose compatibility: an online memory session lost the hosts entry for llama\n' >&2; exit 1; }
 
 # The memory server: the internal agents and memory networks, read-only, keep-id.
 run_logged hindsight "${podman_files[@]}" --profile memory

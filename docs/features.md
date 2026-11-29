@@ -31,8 +31,9 @@ hold the pinned versions. What decides a selection:
 | Feature | Select it for |
 | --- | --- |
 | `coding` | Code intelligence ([coding](#coding)), `/plan`, and `/advisor` |
-| `roles` | Subagents (a scout, a worker, a reviewer, and an area orchestrator) and the state of a long project in `work/` ([Long projects](agents.md#long-projects)); two children run in parallel on a profile with several slots; a child loads only these selected features: `guard`, `metrics`, and the tools its role uses from `coding` (pi-lens), `search`, and `debug` |
-| `guard` | Holds on destructive commands, masked credentials, and a loop guard the model sees; also in `roles` children |
+| `refs` | The references an `rg` or `grep` for a name misses, such as calls through renamed imports, added to its result ([refs](#refs)) |
+| `roles` | Subagents (a scout, a worker, a reviewer, and an area orchestrator) and the state of a long project in `work/`, started with `/project` ([Long projects](agents.md#long-projects)); two children run in parallel on a profile with several slots; a child loads only these selected features: `guard`, `metrics`, `refs`, and the tools its role uses from `coding` (pi-lens), `search`, and `debug` |
+| `guard` | Holds on destructive commands, masked credentials, a loop guard the model sees, and a ten-minute limit on a `bash` call that sets no timeout; also in `roles` children |
 | `judge` | Advice from the judge service (`LLM_JUDGE_SERVER=true`) on unverified work, repeated failures, and edits off the task |
 | `todo` | A todo list for multi-step work, shown above the editor |
 | `memory` | Notes the model keeps in its system prompt, with no server ([Memory](agents.md#memory-between-sessions)) |
@@ -47,7 +48,7 @@ hold the pinned versions. What decides a selection:
 | `odin` | Odin with SDL2, raylib, and Vulkan; without `display`, SDL uses its dummy drivers and windowed programs cannot run |
 | `display` | Running windowed programs on a virtual display with software OpenGL and Vulkan, and capturing, driving, and comparing their windows with `tokencrate-display` ([display](#display)) |
 | `godot` | Godot 4 games: running scenes on the virtual display of `display`, which it selects, capturing exact frames with Movie Maker, and exporting for the web ([godot](#godot)) |
-| `igpu` | Rendering on the host's AMD integrated GPU instead of the CPU: Vulkan, on the virtual display of `display`, which it selects, and Chromium's WebGL and WebGPU; OpenGL only for programs that save their own frames; a start refuses on a host without an AMD GPU ([igpu](#igpu)) |
+| `igpu` | Rendering on the host's AMD integrated GPU instead of the CPU: Vulkan on the virtual display of `display`, which it selects, and Chromium's WebGL and WebGPU; a start refuses on a host without an AMD GPU ([igpu](#igpu)) |
 
 `browser` adds about 2.1 GB to the image, `display` 550 MB (320 MB
 beside `odin`), and `godot` 170 MB beside `display`.
@@ -64,34 +65,33 @@ stopped run of the guard, and each question the judge answered with its
 verdicts, is also a `loop-guard` or `judge` entry in the session file,
 which the model never reads.
 
-For one prompt, however long its run, the judge sends a run back once,
-and steers each time failed attempts repeat, at most once in ten turns.
-
-The judge is a 4B model, and its advice has gaps. It sends a run back
-when the run's last check failed. It lets a run end unchecked when the
-run ran no check, only listed or copied files, or checked before its
-last edit. It also does not call three refused edits of one file a
-stall.
+For one prompt, the judge sends a run back at most once, and steers it
+each time its failed attempts repeat one strategy, at most once in ten
+turns. The judge is a 4B model, and its advice has gaps: it sends a run
+back when the run's last check failed, but lets a run end unchecked
+when the run ran no check, only listed or copied files, or checked
+before its last edit, and it does not call three refused edits of one
+file a stall.
 
 ### browser
 
-The `browser` feature runs Playwright's own builds of the three
-engines, headless, or headed under `xvfb-run`. A headed session runs
-all its `playwright-cli` commands, from `open` to `close`, in one
-`xvfb-run -a bash -c` call, also beside `display`, not in a background
+The `browser` feature runs Playwright's own builds of the three engines,
+headless, or headed under `xvfb-run`. A headed session runs all its
+`playwright-cli` commands, from `open` to `close`, in one `xvfb-run -a
+bash -c` call, also beside `display`, not in a background
 `tokencrate-display run`. The container is their sandbox: Chromium runs
 without its own sandbox, Firefox keeps its seccomp filter but not its
 namespace sandbox, and Playwright's WebKit build has none. WebGL renders
 in Chromium and WebKit, and in Firefox only in a headed run; WebGPU
 works only in Chromium, with the configuration file the feature's note
-names. Every Chromium launch renders WebGL through ANGLE on Vulkan,
-which is Mesa's lavapipe on the CPU without [`igpu`](#igpu): on a Ryzen
-9 7950X, eight shaded 1280x720 quads per frame run at about 140 fps,
-against about 30 on Chromium's own SwiftShader. A launch's own
-`--use-angle` overrides the backend. Pointer lock in WebKit needs a
-headed run. WebKit approximates Safari; it is not Safari. `playwright-cli`
-writes its snapshots, logs, and screenshots below `/tmp/playwright-cli`,
-outside the project, and prints their paths.
+names. Chromium renders WebGL through ANGLE on Vulkan, which is lavapipe
+on the CPU without [`igpu`](#igpu): on a Ryzen 9 7950X, about 140 fps
+for eight shaded 1280x720 quads per frame, against about 30 on
+Chromium's SwiftShader. A launch's own `--use-angle` overrides the
+backend. Pointer lock in WebKit needs a headed run. WebKit approximates
+Safari; it is not Safari. `playwright-cli` writes its snapshots, logs,
+and screenshots below `/tmp/playwright-cli`, outside the project, and
+prints their paths.
 
 `playwright test` and `npx playwright test` run a project's specs
 against the feature's `@playwright/test` without an install. A project
@@ -107,12 +107,12 @@ hundred threads.
 
 pi-lens checks every file that pi edits or writes, without a tool call:
 the edit's result lists the errors in that file, and the next request
-to the model lists the errors the edit causes in at most five files that
-import it. On a 46-file TypeScript project, a signature change that
-broke 14 calls in 10 files reported 5 of them, in 4 files; a task should
-still name the project's own check, such as `tsc --noEmit`. pi-lens adds the
-errors in other files to the request, not to the session, so the
-session file and [`transcripts`](cli.md#transcripts) lack them.
+lists the errors the edit causes in at most five files that import it.
+These importer errors reach the request, not the session file, so
+[`transcripts`](cli.md#transcripts) does not show them. The list is
+incomplete: on a 46-file TypeScript project, a signature change that
+broke 14 calls in 10 files reported 5 of them, so a task should still
+name the project's own check, such as `tsc --noEmit`.
 
 ### display
 
@@ -207,13 +207,10 @@ OpenGL on RADV through Zink, but its windows reach Xvfb blank, so
 program that saves its own frames, such as Godot's Movie Maker, raylib's
 `TakeScreenshot`, or a page that reads back its WebGL canvas.
 
-A start refuses when the host has no AMD render node, has several, or
-the calling user cannot read and write it. When the node is not open to
-everyone, membership in its group, usually `render`, grants that, and
-the container gets the group too: rootless Podman passes your groups
-with `keep-groups` (which needs crun), all of them, so they also apply
-to the mounted files, and Docker adds the node's group. A start refuses
-a node that only group `root` may open. [What the container can and
+A start refuses when the host has no AMD render node, has several, your
+user cannot read and write it, or only group `root` may open it; the
+group rules are those of a model service on `amd`
+([Devices](configuration.md#devices)). [What the container can and
 cannot do](agents.md#what-the-container-can-and-cannot-do) says what
 the node exposes.
 
@@ -228,14 +225,49 @@ Compatibility frames equal llvmpipe's. The image has no hardware video
 encoder.
 
 With [`browser`](#browser), Chromium renders WebGL on the iGPU (about
-190 fps in the test above), and WebGPU only with `playwright-cli open --browser=chromium
+190 fps in the test of that section), and WebGPU only with
+`playwright-cli open --browser=chromium
 --config=/etc/playwright/igpu.json`; the file's flags are Chromium's, so
 do not pass it to Firefox or WebKit. Such a WebGPU launch keeps
 Chromium's GPU process, in which the first screenshot after a launch
-failed in 2 of 30 runs. A project's `@playwright/test`
-configuration takes the same `args` in a Chromium project's
-`launchOptions`. Firefox's WebGL stays on llvmpipe unless Firefox
-starts with `GALLIUM_DRIVER=zink`, in a headed run.
+failed in 2 of 30 runs. A project's `@playwright/test` configuration
+takes the same `args` in a Chromium project's `launchOptions`. Firefox's
+WebGL stays on llvmpipe unless Firefox starts with
+`GALLIUM_DRIVER=zink`, in a headed run.
+
+### refs
+
+When the model runs `rg` or `grep` for one identifier, the `refs`
+feature appends to the result, after a line that starts with `LSP:`, up
+to 20 references that the language server finds on lines the search
+cannot match, such as calls through a renamed import or a re-export, and
+the count of the rest; a search that finds nothing gets them too. In
+three runs of five Qwen3.8-27B sessions each on a 46-file TypeScript
+rename with `coding` and `web`, 14 of the 15 sessions with `refs` listed
+all 15 callers, against 10 of 15 without it, which ranged from one to
+five of five between runs.
+
+The feature handles only a search it can read exactly: one plain or
+whole-word name, printing the matching lines, as the first search of a
+command line, also after a `cd` and commands that only print or list,
+and piped at most into `grep -v <word>`, `head`, or `cat`. A regex,
+several patterns, an option that selects files or lines (`-i`, `-l`,
+`-t`, `--include`, a `-g` glob without `!`), any other pipe, or a
+command substitution keeps the plain result; the header of
+[`search.js`](../config/features/refs/refs/search.js) gives the rules.
+A listed reference lies in a file below the searched paths that `rg`
+reads (not hidden, ignored, excluded by the search, or in
+`node_modules`), also for a `grep` search, and the search's `grep -v`
+and `head` filters apply to the references too.
+
+The servers come from `web` (TypeScript and JavaScript), `dotnet` (C#),
+and any feature that declares a server for pi-lens, such as `odin`. A
+search waits at most 3 s for the server (8 s for C#; under 1 s on a
+46-file TypeScript project) and then keeps its plain result, as does a
+search in files that no selected server reads; a server that missed the
+deadline is not started again in the session. The feature adds no tool
+and no note and changes no file; each search it handled is a `refs`
+entry in the session file, with the outcome.
 
 ## Common selections
 
@@ -253,8 +285,9 @@ project, so one flag selects both. `--stack <name>` stands for the
 `--features`, `--skill-sets`, and `--skills` values it lists: the start
 builds the same image and loads the same skills those flags would
 ([`agent`](cli.md#agent) says which flags it excludes). A stack replaces
-`LLM_FEATURES`, so a shipped stack lists `coding` and `metrics` too.
-`bash bin/tokencrate stacks list` prints each stack's members.
+`LLM_FEATURES`, so a shipped stack lists `coding`, `refs`, and
+`metrics` too; `bash bin/tokencrate stacks list` prints each stack's
+members.
 
 | Stack | Adds | Select it for |
 | --- | --- | --- |
@@ -262,7 +295,7 @@ builds the same image and loads the same skills those flags would
 | `odin-game` | `odin`, `display`, `debug` | A native Odin game, run, captured, and debugged on a virtual display |
 | `godot-game` | `godot`, `display`, `browser` | A Godot game, captured frame by frame on a virtual display, exported for the web, and checked in Playwright's Chromium, Firefox, and WebKit |
 
-Each also selects `coding`, `metrics`, `roles`, `guard` and the
+Each also selects `coding`, `refs`, `metrics`, `roles`, `guard` and the
 `game-dev` skill set.
 
 ```bash
@@ -275,7 +308,7 @@ for a private one; a name used in both is refused:
 ```toml
 schema = 1
 description = "A browser game in TypeScript, tested in real browsers"
-features = ["coding", "metrics", "guard", "roles", "web", "browser"]
+features = ["coding", "refs", "metrics", "guard", "roles", "web", "browser"]
 skill_sets = ["game-dev"]
 ```
 
@@ -337,22 +370,22 @@ shipped feature needs beyond that. Manifest keys:
 Write a note as triggers, "when X, run Y", with the exact command or
 tool name: "After editing .vue files, run `vue-tsc --noEmit`." The model
 acts on a trigger more often than on a tool description, but not
-reliably: on a 46-file TypeScript rename, nineteen Qwen3.8-27B sessions
-with the `coding` note called no pi-lens navigation or rename tool and
-used `read`, `rg`, and `edit`; five of them had a note naming a shell
-command for references and renames, and none ran it. Also state a limit that would cost the
-model turns to find, such as no display. Leave out versions, paths,
-and descriptions. Keep a shipped note within 300 characters; the gate
-checks the length.
+reliably: in nineteen Qwen3.8-27B sessions of a TypeScript rename, none
+called a pi-lens navigation tool or a shell command a note named for
+references, so what a local model must see belongs in a result it
+already reads, as [`refs`](#refs) does. Also state a limit that would
+cost the model turns to find, such as no display. Leave out versions,
+paths, and descriptions. Keep a shipped note within 300 characters; the
+gate checks the length.
 
 Write `brings` for what the model would otherwise probe for or install,
 with the major version where the API differs between versions, as in
-`brings = "Godot 4.7 with web export templates"`. On a web task with
+`brings = "Godot 4.7 with web export templates"`: on a web task with
 `browser`, Qwen3.8-27B tried to install packages in one of three
-sessions with the list and in all three without it; with the list a
-session took less than half as long. Leave out patch versions, paths,
-and the feature's pi tools, which the model sees in its tool list. Keep a
-shipped `brings` within 50 characters; the gate checks the length.
+sessions with the list and in all three without it. Leave out patch
+versions, paths, and the feature's pi tools, which the model sees in
+its tool list. Keep a shipped `brings` within 50 characters; the gate
+checks the length.
 
 `env`, `apt`, and `asset` run before the feature directory is copied, so
 editing a note or lockfile does not repeat those downloads. The whole

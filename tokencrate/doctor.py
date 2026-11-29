@@ -160,6 +160,9 @@ class HostFacts:
     uid: int = MEMORY_SERVER_UID
     # LLM_JUDGE_SERVER: the judge service's memory counts on its device.
     judge_server: bool = False
+    # LLM_MODEL_SERVER: false runs no llama service, so its device and
+    # port are not checked.
+    model_server: bool = True
 
     @property
     def selection(self) -> Selection:
@@ -345,6 +348,7 @@ def gather(settings: Settings) -> HostFacts:
         memory_server=settings.memory_server,
         uid=os.getuid(),
         judge_server=settings.judge_server,
+        model_server=settings.model_server,
     )
     if settings.uses("nvidia"):
         gpu_output, facts.nvidia_error = run_tool(NVIDIA_SMI_QUERY, env)
@@ -614,7 +618,7 @@ def _ram_findings(
     shared = {"cpu"}
     if facts.amd is not None and facts.amd.memory is not None and facts.amd.memory.integrated:
         shared.add("amd")
-    llama = running["llama"]
+    llama = running.get("llama")
     vram_in_ram = required_vram_gib if llama in shared and required_vram_gib is not None else 0
     judge_gib = JUDGE_MEMORY_GIB[running["judge"]] if running.get("judge") in shared else 0
     if required_ram_gib is None and not vram_in_ram and not judge_gib:
@@ -716,7 +720,7 @@ def _memory_server_findings(facts: HostFacts) -> list[Finding]:
 
 
 def _network_findings(facts: HostFacts) -> list[Finding]:
-    if facts.port_in_use and not facts.own_container_holds_port:
+    if facts.model_server and facts.port_in_use and not facts.own_container_holds_port:
         return [Finding("fail", f"host port {facts.port} is already in use")]
     return []
 
@@ -733,17 +737,23 @@ def evaluate(
     device: str,
 ) -> list[Finding]:
     """Every check in report order. `devices` names the device of the llama
-    and the judge service (LLM_DEVICE, LLM_JUDGE_DEVICE); the NVIDIA GPU and
+    and the judge service (LLM_DEVICE, LLM_JUDGE_DEVICE), the llama service
+    counting with LLM_MODEL_SERVER on; the NVIDIA GPU and
     CDI checks run only when a model service runs on nvidia, the AMD checks
     only when one runs on amd, the judge counting with LLM_JUDGE_SERVER on;
     each memory pool is compared with what the services on it need. A
     profile whose weights wait for a newer llama.cpp build (build_wait,
     from profiles.build_wait) is a warning: the host may be fine, the pin
     is not."""
-    running = {"llama": devices["llama"]} | ({"judge": devices["judge"]} if facts.judge_server else {})
+    running = ({"llama": devices["llama"]} if facts.model_server else {}) | (
+        {"judge": devices["judge"]} if facts.judge_server else {}
+    )
     nvidia = "nvidia" in running.values()
     placed = ", ".join(f"{service} on {device}" for service, device in running.items())
-    findings = [Finding("ok", f"devices: {placed}" + ("" if nvidia else "; the NVIDIA checks are skipped"))]
+    if running:
+        findings = [Finding("ok", f"devices: {placed}" + ("" if nvidia else "; the NVIDIA checks are skipped"))]
+    else:
+        findings = [Finding("ok", "no model service (LLM_MODEL_SERVER=false); the GPU and port checks are skipped")]
     if profile:
         findings.append(Finding("ok", f"checking host requirements of profile {profile}"))
         if build_wait:
@@ -754,7 +764,7 @@ def evaluate(
     # The profile's and the judge's memory on each GPU brand.
     needs = {
         brand: (
-            required_vram_gib if running["llama"] == brand else None,
+            required_vram_gib if running.get("llama") == brand else None,
             JUDGE_MEMORY_GIB[brand] if running.get("judge") == brand else 0,
         )
         for brand in ("nvidia", "amd")

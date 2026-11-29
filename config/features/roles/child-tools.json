@@ -3,6 +3,7 @@
     "guard": ["*"],
     "metrics": ["*"],
     "coding": ["node_modules/pi-lens"],
+    "refs": ["*"],
     "search": ["*"],
     "debug": ["*"]
   },

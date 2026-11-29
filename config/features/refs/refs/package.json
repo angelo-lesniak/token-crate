@@ -1,0 +1,9 @@
+{
+  "name": "tokencrate-refs",
+  "private": true,
+  "type": "module",
+  "description": "Appends the language server's references that an rg or grep for one identifier cannot match to the search's result.",
+  "pi": {
+    "extensions": ["./index.js"]
+  }
+}

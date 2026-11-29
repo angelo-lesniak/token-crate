@@ -1,7 +1,7 @@
 schema = 1
 description = "SkillCrate: documentation, orchestration, game design, and UX design skills (MIT)"
 repository = "https://github.com/angelo-lesniak/skill-crate"
-commit = "0ae6ccf3231323d82e10cbb65e3d65fee739ae68"
+commit = "341b26f18598ebc9ed4526e7d34e4a74bf90cafd"
 license = "MIT"
 
 # Refresh with: bash bin/tokencrate skills status skill-crate, and recompute
@@ -15,7 +15,7 @@ sha256 = "a7b72db2d63ad421cadee2faba4e4e11f256b8fb0cb090f4771984bc09bf9e48"
 [[skill]]
 name = "orchestrating"
 path = "skills/orchestrating"
-sha256 = "90ffda44b65b9a6ea2b87fd13b9c016ae585f567638b283d14dc6480d21fc32c"
+sha256 = "c23377e40b6a85221db0c08123948aa4d570c937afe27137dd53bd8881fe0db6"
 
 [[skill]]
 name = "game-design"

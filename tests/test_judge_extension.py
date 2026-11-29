@@ -296,8 +296,9 @@ class JudgeExtensionTests(unittest.TestCase):
     def test_a_steer_needs_the_same_strategy_and_no_progress(self) -> None:
         for answers, steered in (
             (STALL, True),
-            ({"sameStrategy": 0.95, "progress": 0.6}, False),
-            ({"sameStrategy": 0.85, "progress": 0.1}, False),
+            ({"sameStrategy": 0.75, "progress": 0.12}, True),
+            ({"sameStrategy": 0.95, "progress": 0.5}, False),
+            ({"sameStrategy": 0.72, "progress": 0.1}, False),
         ):
             with self.subTest(answers=answers):
                 self.judge.answers = answers

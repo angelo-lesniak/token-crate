@@ -131,6 +131,7 @@ COMPOSE_FILES = (
     "compose.podman.yaml",
     "compose.docker.yaml",
     "compose.agent-egress.yaml",
+    "compose.agent-llama.yaml",
     "compose.agent-memory.yaml",
     "compose.agent-render-node.yaml",
     "compose.agent-render-group.yaml",
@@ -151,6 +152,7 @@ PER_START_VARIABLES = {
     "TOKENCRATE_FEATURES_TAG",
     "TOKENCRATE_AGENT_PIDS_LIMIT",
     "TOKENCRATE_SKILLS",
+    "TOKENCRATE_PI_MODEL_LIST",
     "TOKENCRATE_CONFIG_SHA256",
     "TOKENCRATE_UI",
     "TOKENCRATE_UI_COMMAND",
@@ -585,7 +587,11 @@ class ProjectContractTests(unittest.TestCase):
         generated = find_mount(service, f"/etc/tokencrate/agent-generated/{filename}")
         self.assertIsNotNone(generated)
         self.assertTrue(generated["read_only"])
-        self.assertTrue(generated["source"].endswith(f"/build/agents/{agent}/{filename}"))
+        # pi's list is chosen per start (session.prepare): the local one, or
+        # the one without the local provider when LLM_MODEL_SERVER is false.
+        listed = f"${{TOKENCRATE_PI_MODEL_LIST:-{profiles.PI_MODEL_LIST.name}}}" if agent == "pi" else filename
+        self.assertTrue(generated["source"].endswith(f"/build/agents/{agent}/{listed}"), generated["source"])
+        self.assertEqual(profiles.PI_CLOUD_ONLY_LIST.parent, profiles.PI_MODEL_LIST.parent)
         self.assertIsNone(find_mount(service, "/etc/tokencrate/agent-generated"))
         self.assertIn(agent, agenthome.AGENTS, f"{name} is not an agent of agenthome.AGENTS")
         # The home is a per-container tmpfs. The retained directories and the
@@ -802,20 +808,34 @@ class ProjectContractTests(unittest.TestCase):
                 f"compose.agent-egress.yaml must put {name} on the default network only",
             )
         # A browser UI keeps the ui network for its forwarder and joins the
-        # default network; the overlay marks it for status and the check.
+        # default network first, so on rootless Podman the ui bridge is
+        # created after forwarding is on and stays off; the overlay marks
+        # it for status and the check.
         ui = egress.get("agent-ui", {})
-        self.assertEqual(ui.get("networks"), ["ui", "default"], "compose.agent-egress.yaml must add default to the UI")
+        self.assertEqual(
+            ui.get("networks"), ["default", "ui"], "compose.agent-egress.yaml must add default to the UI, first"
+        )
         self.assertEqual(ui.get("labels"), {uis.EGRESS_LABEL: "1"}, "the overlay must label an egress UI")
         self.assertNotIn("ui-forward", egress, "the forwarder never gets a route out")
         # With a route out the bare name `judge` could resolve outside, so no
         # container the overlay touches is given the name; the wrapper's
-        # `run` passes an address when the judge runs.
+        # `run` passes an address when the judge runs. TOKENCRATE_EGRESS
+        # tells the entrypoint and the check that the route exists.
         for name in (*AGENT_SERVICES, "agent-ui"):
             self.assertEqual(
                 egress.get(name, {}).get("environment"),
-                {"TOKENCRATE_JUDGE_URL": ""},
-                f"compose.agent-egress.yaml must empty the judge URL for {name}",
+                {"TOKENCRATE_JUDGE_URL": "", "TOKENCRATE_EGRESS": "1"},
+                f"compose.agent-egress.yaml must empty the judge URL and mark the route out for {name}",
             )
+        self.assertNotIn("TOKENCRATE_EGRESS", load_yaml("compose.yaml")["x-agent-environment"])
+
+    def test_the_llama_overlay_gives_every_online_session_the_model_by_address(self) -> None:
+        # Off the internal networks `llama` could resolve outside; a hosts
+        # entry keeps the name away from the resolver of the default network.
+        overlay = load_yaml("compose.agent-llama.yaml")
+        self.assertEqual(set(overlay), {"services"})
+        entry = {"extra_hosts": ["llama:${TOKENCRATE_LLAMA_ADDRESS:?set by bin/tokencrate}"]}
+        self.assertEqual(overlay["services"], {name: entry for name in (*AGENT_SERVICES, "agent-ui")})
 
     def test_the_memory_overlay_gives_one_online_session_the_server_by_address(self) -> None:
         # The server joins no network with a route out; the session joins the
@@ -931,8 +951,11 @@ class ProjectContractTests(unittest.TestCase):
     def test_the_agent_settings_switch_telemetry_off(self) -> None:
         # The switches docs/privacy.md lists.
         pi_settings = json.loads(read_text("config/agents/pi/settings.json"))
-        for key in ("enableInstallTelemetry", "enableAnalytics"):
-            self.assertIs(pi_settings.get(key), False, f"config/agents/pi/settings.json must set {key} to false")
+        self.assertIs(
+            pi_settings.get("enableAnalytics"),
+            False,
+            "config/agents/pi/settings.json must set enableAnalytics to false",
+        )
         self.assertEqual(
             pi_settings.get("defaultProjectTrust"), "ask", "config/agents/pi/settings.json must set defaultProjectTrust"
         )
@@ -951,16 +974,6 @@ class ProjectContractTests(unittest.TestCase):
             False,
             "config/agents/omp/config.yml must set startup.checkUpdate",
         )
-
-    def test_the_agent_images_switch_install_telemetry_off_before_installing(self) -> None:
-        dockerfile = read_text("services/agents/Dockerfile")
-        for stage, install in (("pi", "npm install --global --ignore-scripts"), ("omp", "bun install --global")):
-            section = dockerfile.split(f" AS {stage}\n", 1)[1].split("\nFROM ", 1)[0]
-            telemetry = section.find("PI_TELEMETRY=0")
-            installer = section.find(install)
-            self.assertTrue(
-                0 <= telemetry < installer, f"the {stage} image must set PI_TELEMETRY=0 before its package install"
-            )
 
     def test_a_ui_declares_its_port_once(self) -> None:
         # The wrapper passes the manifest port to the launcher and to the

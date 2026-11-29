@@ -89,21 +89,21 @@ class WaitTests(unittest.TestCase):
 
     def test_waits_for_the_default_profile_to_be_loaded(self) -> None:
         output = self.wait(
-            self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k"),
+            self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k"),
             FakeEngine(["running"]),
-            {"models": listing(**{"qwen3.8-27b-q4-mtp-2x112k": "loaded", "gpt-oss-20b-2x128k": "unloaded"})},
+            {"models": listing(**{"qwen3.8-27b-q4-mtp-2x128k": "loaded", "gpt-oss-20b-2x128k": "unloaded"})},
         )
         self.assertIn(
-            "TokenCrate is ready at http://127.0.0.1:4208/ with profile qwen3.8-27b-q4-mtp-2x112k loaded", output
+            "TokenCrate is ready at http://127.0.0.1:4208/ with profile qwen3.8-27b-q4-mtp-2x128k loaded", output
         )
 
     def test_times_out_while_the_profile_is_loading(self) -> None:
         # The container keeps loading after the refusal; the message says so.
         with self.assertRaisesRegex(TokenCrateError, "did not become ready within 5s; it keeps loading, and status"):
             self.wait(
-                self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k"),
+                self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k"),
                 FakeEngine(["running"]),
-                {"models": listing(**{"qwen3.8-27b-q4-mtp-2x112k": "loading"})},
+                {"models": listing(**{"qwen3.8-27b-q4-mtp-2x128k": "loading"})},
                 timeout=5,
             )
 
@@ -166,17 +166,17 @@ class WaitTests(unittest.TestCase):
     def test_a_profile_whose_server_exited_fails_immediately(self) -> None:
         # `loading` then `unloaded` is the router's report of a model server
         # that exited; a profile the router does not list was never rendered.
-        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k")
-        with self.assertRaisesRegex(TokenCrateError, "profile qwen3.8-27b-q4-mtp-2x112k is unloaded instead of loaded"):
+        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
+        with self.assertRaisesRegex(TokenCrateError, "profile qwen3.8-27b-q4-mtp-2x128k is unloaded instead of loaded"):
             self.wait_through(
                 settings,
                 [
-                    listing(**{"qwen3.8-27b-q4-mtp-2x112k": "loading"}),
-                    listing(**{"qwen3.8-27b-q4-mtp-2x112k": "unloaded"}),
+                    listing(**{"qwen3.8-27b-q4-mtp-2x128k": "loading"}),
+                    listing(**{"qwen3.8-27b-q4-mtp-2x128k": "unloaded"}),
                 ],
             )
         with self.assertRaisesRegex(
-            TokenCrateError, "profile qwen3.8-27b-q4-mtp-2x112k is not listed instead of loaded"
+            TokenCrateError, "profile qwen3.8-27b-q4-mtp-2x128k is not listed instead of loaded"
         ):
             self.wait(settings, FakeEngine(["running"]), {"models": listing()})
 
@@ -184,16 +184,16 @@ class WaitTests(unittest.TestCase):
         # Compose keeps a running container; after a swap the default profile
         # is `unloaded` while another holds the slot, and the router loads
         # the default on its first request. A sleeping profile counts as loaded.
-        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k")
+        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
         output = self.wait_through(
-            settings, [listing(**{"qwen3.8-27b-q4-mtp-2x112k": "unloaded", "gpt-oss-20b-2x128k": "loaded"})]
+            settings, [listing(**{"qwen3.8-27b-q4-mtp-2x128k": "unloaded", "gpt-oss-20b-2x128k": "loaded"})]
         )
         self.assertIn(
-            "with profile gpt-oss-20b-2x128k loaded; profile qwen3.8-27b-q4-mtp-2x112k loads on its first request",
+            "with profile gpt-oss-20b-2x128k loaded; profile qwen3.8-27b-q4-mtp-2x128k loads on its first request",
             output,
         )
-        output = self.wait_through(settings, [listing(**{"qwen3.8-27b-q4-mtp-2x112k": "sleeping"})])
-        self.assertIn("with profile qwen3.8-27b-q4-mtp-2x112k loaded", output)
+        output = self.wait_through(settings, [listing(**{"qwen3.8-27b-q4-mtp-2x128k": "sleeping"})])
+        self.assertIn("with profile qwen3.8-27b-q4-mtp-2x128k loaded", output)
 
     def test_with_the_judge_another_loaded_profile_gives_way_to_the_default(self) -> None:
         # Doctor judged the card against the default beside the judge, so
@@ -202,16 +202,16 @@ class WaitTests(unittest.TestCase):
         settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-128k")
         post = mock.Mock(return_value="")
         states = [
-            listing(**{"qwen3.8-27b-q4-mtp-128k": "unloaded", "qwen3.8-27b-q6-mtp-80k": "loaded"}),
-            listing(**{"qwen3.8-27b-q4-mtp-128k": "loading", "qwen3.8-27b-q6-mtp-80k": "unloaded"}),
-            listing(**{"qwen3.8-27b-q4-mtp-128k": "loaded", "qwen3.8-27b-q6-mtp-80k": "unloaded"}),
+            listing(**{"qwen3.8-27b-q4-mtp-128k": "unloaded", "qwen3.8-27b-q6-mtp-96k": "loaded"}),
+            listing(**{"qwen3.8-27b-q4-mtp-128k": "loading", "qwen3.8-27b-q6-mtp-96k": "unloaded"}),
+            listing(**{"qwen3.8-27b-q4-mtp-128k": "loaded", "qwen3.8-27b-q6-mtp-96k": "unloaded"}),
         ]
         output = self.wait_through(settings, states, post, replace_other=True)
         post.assert_called_once_with(
             "http://127.0.0.1:4208/models/load", {"model": "qwen3.8-27b-q4-mtp-128k"}, timeout=10
         )
         self.assertIn(
-            "Unloading profile qwen3.8-27b-q6-mtp-80k and loading profile qwen3.8-27b-q4-mtp-128k, "
+            "Unloading profile qwen3.8-27b-q6-mtp-96k and loading profile qwen3.8-27b-q4-mtp-128k, "
             "since doctor checked room for the judge beside the default profile only",
             output,
         )
@@ -224,24 +224,24 @@ class WaitTests(unittest.TestCase):
     def test_a_kept_container_with_nothing_loaded_is_asked_to_load_the_profile(self) -> None:
         # Nothing loaded and nothing loading: an earlier load failed, so `up`
         # asks the router once and then judges the load it started.
-        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k")
+        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
         post = mock.Mock(return_value="")
-        states = [listing(**{"qwen3.8-27b-q4-mtp-2x112k": value}) for value in ("unloaded", "loading", "loaded")]
+        states = [listing(**{"qwen3.8-27b-q4-mtp-2x128k": value}) for value in ("unloaded", "loading", "loaded")]
         output = self.wait_through(settings, states, post)
         # The request returns once the router has started the load, after
         # unloading another profile, so it may take as long as the wait.
         post.assert_called_once_with(
-            "http://127.0.0.1:4208/models/load", {"model": "qwen3.8-27b-q4-mtp-2x112k"}, timeout=10
+            "http://127.0.0.1:4208/models/load", {"model": "qwen3.8-27b-q4-mtp-2x128k"}, timeout=10
         )
-        self.assertIn("with profile qwen3.8-27b-q4-mtp-2x112k loaded", output)
+        self.assertIn("with profile qwen3.8-27b-q4-mtp-2x128k loaded", output)
         # The router answers the load request before its model server is
         # spawned, so the listing may still read unloaded for a few polls;
         # a load that never begins within that grace has failed.
-        unloaded = listing(**{"qwen3.8-27b-q4-mtp-2x112k": "unloaded"})
+        unloaded = listing(**{"qwen3.8-27b-q4-mtp-2x128k": "unloaded"})
         post = mock.Mock(return_value="")
         output = self.wait_through(settings, [unloaded] * (runtime.LOAD_GRACE_POLLS + 1) + states[1:], post)
         post.assert_called_once()
-        self.assertIn("with profile qwen3.8-27b-q4-mtp-2x112k loaded", output)
+        self.assertIn("with profile qwen3.8-27b-q4-mtp-2x128k loaded", output)
         with self.assertRaisesRegex(TokenCrateError, "is unloaded instead of loaded"):
             self.wait_through(settings, [unloaded] * (runtime.LOAD_GRACE_POLLS + 2))
         # A refused load says so, on the next poll: the state alone cannot
@@ -436,12 +436,12 @@ class InitAndListingTests(unittest.TestCase):
         ):
             runtime.start_stack(settings, engine, None, 1)
         engine.compose.assert_not_called()
-        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k", LLM_MEMORY_SERVER="true")
+        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_MEMORY_SERVER="true")
         engine = Engine("docker", settings)
         engine.command = mock.Mock(return_value=mock.Mock(stdout=""))
         engine.compose = mock.Mock()
         loadable = mock.Mock(loadable=True)
-        loadable.profile.name = "qwen3.8-27b-q4-mtp-2x112k"
+        loadable.profile.name = "qwen3.8-27b-q4-mtp-2x128k"
         with (
             mock.patch.object(engine, "require_port"),
             mock.patch.object(runtime, "render", return_value=[loadable]),
@@ -570,6 +570,43 @@ class InitAndListingTests(unittest.TestCase):
         self.assertIs(runtime.shares_memory(self.settings(LLM_DEVICE="cpu")), False)
 
 
+class StaleLlamaEntryTests(unittest.TestCase):
+    """After `up`, sessions and UIs whose hosts entry holds another address
+    than the running llama's are named in a warning."""
+
+    def test_sessions_with_the_old_address_are_named(self) -> None:
+        scratch = Scratch()
+        self.addCleanup(scratch.close)
+        engine = Engine("podman", env.load(scratch.root, scratch.environment()))
+
+        def container(name: str, *hosts: str) -> dict:
+            return {"Name": name, "HostConfig": {"ExtraHosts": list(hosts)}}
+
+        running = [
+            container("tokencrate-llama-1"),
+            container("tokencrate-agent-pi-run-1", "llama:10.89.0.5"),
+            container("/tokencrate-ui-pi-web", "llama=10.89.0.5"),
+            container("tokencrate-agent-pi-run-2", "llama:10.89.0.9"),
+            container("tokencrate-agent-pi-run-3"),
+            container("tokencrate-agent-omp-run-1", "llamas:10.89.0.5"),
+        ]
+        with (
+            mock.patch.object(engine, "running_llama_id", return_value="llama-1"),
+            mock.patch.object(engine, "network_address", return_value="10.89.0.9") as address,
+            mock.patch.object(engine, "containers", return_value=running),
+            mock.patch.object(runtime, "warn") as warn,
+        ):
+            runtime.warn_about_stale_llama_entries(engine)
+            address.assert_called_once_with("llama-1", "default")
+            (message,), _ = warn.call_args
+            self.assertIn("llama is at 10.89.0.9 now", message)
+            self.assertIn(": tokencrate-agent-pi-run-1, tokencrate-ui-pi-web; end each and start it again", message)
+            warn.reset_mock()
+            running[1:3] = []
+            runtime.warn_about_stale_llama_entries(engine)
+            warn.assert_not_called()
+
+
 class IsolatedNetworkTests(unittest.TestCase):
     """The per-bridge forwarding check of rootless Podman, against the fake
     engine; the Docker gateway check is covered by the CLI tests."""
@@ -599,6 +636,23 @@ class IsolatedNetworkTests(unittest.TestCase):
             runtime.require_isolated_networks(
                 self.engine(CONTAINER_ENGINE="podman", FAKE_ENGINE_NETWORK=self.BRIDGED, FAKE_ENGINE_FORWARDING="1")
             )
+
+    def test_without_the_model_server_the_remedies_name_no_up(self) -> None:
+        # `up` is refused with LLM_MODEL_SERVER=false; the start recreates the network.
+        foreign = json.dumps({"subnets": [], "internal": True})
+        for network, remedy in (
+            (self.BRIDGED, "Run: bash bin/tokencrate down, then start the session again"),
+            (foreign, r"network rm tokencrate_agents\), then start the session again"),
+        ):
+            with self.subTest(remedy=remedy), self.assertRaisesRegex(TokenCrateError, remedy):
+                runtime.require_isolated_networks(
+                    self.engine(
+                        CONTAINER_ENGINE="podman",
+                        LLM_MODEL_SERVER="false",
+                        FAKE_ENGINE_NETWORK=network,
+                        FAKE_ENGINE_FORWARDING="1",
+                    )
+                )
 
     def test_every_internal_network_is_checked(self) -> None:
         engine = mock.MagicMock()

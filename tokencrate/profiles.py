@@ -29,6 +29,7 @@ from .names import description as read_description
 CONFIG_FILE_NAME = "models.ini"
 # The rendered pi model list; `rendered_model_ids` and `rendered_slots` read it.
 PI_MODEL_LIST = Path("agents", "pi", "models.json")
+PI_CLOUD_ONLY_LIST = Path("agents", "pi", "models-cloud-only.json")
 MODELS_ROOT_IN_CONTAINER = "/models"
 CHAT_TEMPLATES_IN_CONTAINER = "/etc/tokencrate/chat-templates"
 UI_CONFIG_IN_CONTAINER = "/etc/tokencrate/ui-config.json"
@@ -512,6 +513,14 @@ def render(
     loadable = sum(1 for item in rendered if item.loadable)
     print(f"Rendered {loadable} of {len(rendered)} profile(s) into {output_dir}.")
     return rendered
+
+
+def render_without_models(output_dir: Path) -> None:
+    """pi's model list with no provider, for LLM_MODEL_SERVER=false: no
+    `tokencrate` entry names http://llama:8080, a name that a session with
+    a route out would look up off the machine. It is a file of its own, so
+    the local list stays what `up` rendered."""
+    write_atomic(output_dir / PI_CLOUD_ONLY_LIST, json.dumps({"providers": {}}) + "\n")
 
 
 def rendered_models(output_dir: Path) -> list[dict]:

@@ -21,6 +21,12 @@ General rules:
   `doctor`, `smoke`, `agent`, and `ui`; `bench --profiles <ids>` takes a
   list. `smoke`, `bench`, `agent`, and `ui` refuse when neither names a
   profile.
+- With `LLM_MODEL_SERVER=false` ([Without a local
+  model](agents.md#without-a-local-model)), `up`, `logs`, `smoke`,
+  `bench`, `agent omp`, `smoke --agent omp`, and `--profile` are
+  refused, `agent pi` and `ui` need `--cloud`, `smoke --agent pi` probes
+  no model endpoint, and `doctor` skips the GPU and port checks of the
+  model server.
 - Every flag that takes a value is refused when given twice. A list
   (`--features`, `--skills`, `--skill-sets`, `--weights`, `--profiles`)
   is comma-separated and parsed like the list settings in [The `.env`
@@ -93,9 +99,8 @@ In order:
    occupies the slot, `up` reports it and leaves the default to load on
    first request; with `LLM_JUDGE_SERVER=true` and the judge on the
    model server's GPU, it loads the default in that profile's place,
-   since `doctor` checked room for the judge beside the default profile
-   only.
-   The wait fails if the container exits or disappears (a `down`
+   because `doctor` checked the room for the judge beside the default
+   only. The wait fails if the container exits or disappears (a `down`
    meanwhile, since the build and the wait run without the lock), the
    profile's llama-server process exits while loading, or the timeout
    expires.
@@ -108,6 +113,9 @@ In order:
    the judge answers. That wait fails if the judge container stops (as
    when Kev-4B does not fit beside the default profile) or the timeout
    expires.
+10. Names each running `--egress` or `--cloud` session and UI that
+    holds another address for `llama` than the running server's
+    ([Networks](privacy.md#networks) says why to restart it).
 
 | Flag | Meaning |
 | --- | --- |
@@ -214,7 +222,7 @@ written to `reports/bench-<timestamp>.md`, with the per-iteration
 measurements in `reports/bench-<timestamp>.json`.
 
 ```bash
-bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x112k,qwen3.8-27b-q4-mtp-128k
+bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-128k
 ```
 
 ## stats
@@ -282,15 +290,14 @@ compactions, changes of model and thinking level, and each answer's
 context, output tokens, and stop reason. A subagent's transcript follows
 its session, labeled `child <id>`. Unlike [`stats`](#stats), the output
 contains conversation text and project paths; nothing is saved, and it
-works with no container running. Each field is cut to one line of at most 160
-characters, and control and format characters print as spaces, so transcript text
-cannot change the terminal.
+works with no container running. Each field is cut to one line of at
+most 160 characters, and control and format characters print as spaces,
+so transcript text cannot change the terminal.
 
-`--dir` selects the project directory that `agent` or `ui` ran in (the
-directory may since have been deleted); without it, every project is
-shown. `--agent` keeps one agent's transcripts. `--since` keeps the
-transcripts written to at or after the cutoff, given as for
-[`stats --since`](#stats).
+`--dir` selects the project directory that `agent` or `ui` ran in, also
+a deleted one; without it, every project is shown. `--agent` keeps one
+agent's transcripts. `--since` keeps the transcripts written to at or
+after the cutoff, given as for [`stats --since`](#stats).
 
 `--follow` keeps printing what the agents write until Ctrl-C. A
 transcript that exists when it starts is printed from its end, or whole
@@ -314,16 +321,12 @@ selects plain pi), and a feature brings the features it requires; each
 feature selection has its own image, built before its first session
 ([Features](features.md)). oh-my-pi rejects the flag.
 
-The session loads the [skills](agents.md#skills) of the skill sets in
-`LLM_SKILL_SETS`, the skills in `LLM_SKILLS`, and the skills its
-features name, plus every skill those require. `--skills` and
-`--skill-sets` replace both settings for this session when either is
-given, so `--skills ''` loads only the features' skills and what they
-require. A skill is
-named `<skill>`, or `<source>/<skill>` when the bare name is in several
-sources ([`skills`](#skills)). Before the container starts, the wrapper
-fetches each selected skill that is not fetched yet; a start whose
-skills are all present uses no network.
+`--skills` and `--skill-sets` replace `LLM_SKILL_SETS` and `LLM_SKILLS`
+for this session when either is given; the skills its features name
+load either way, so `--skills ''` loads only those and what they
+require. A skill is named `<skill>`, or `<source>/<skill>` when the bare
+name is in several sources. [Skills](agents.md#skills) says what a
+start selects and when it fetches.
 
 `--stack <name>` selects a [stack](features.md#stacks) for one launch in
 place of `--features`, `--skill-sets`, and `--skills`; it is refused with
@@ -364,9 +367,9 @@ alone hands the container no key.
 ([Memory between sessions](agents.md#memory-between-sessions)). Both
 features work with `--egress` and `--cloud` too. The `hindsight`
 feature needs `LLM_MEMORY_SERVER=true` and a running server, and
-`LLM_DEFAULT_PROFILE`, which the server extracts with: another `--profile` is refused. With a
-route out the command warns that the session [can send every bank off
-the machine](privacy.md#networks).
+`LLM_DEFAULT_PROFILE`, which the server extracts with: another
+`--profile` is refused. With a route out the command warns that the
+session [can send every bank off the machine](privacy.md#networks).
 
 The session container is named `tokencrate-agent-<id>`. A hang-up or
 `SIGTERM` to the wrapper stops it; a `SIGKILL` leaves it running with the
@@ -379,13 +382,8 @@ The command refuses to start unless:
   load them;
 - the model server runs the configuration the last `up` rendered; after
   a failed `up`, fix its error and run `up` again;
-- every skill and skill set in the selection is known, every bare skill
-  name is unique across the sources and private skills (the refusal
-  lists the candidates), and no two selected skills share a name;
-- every selected skill is fetched, or its fetch succeeds; a failed fetch
-  refuses the start and names the skill. A fetched skill at another
-  digest (a moved pin, or edited files) is used with a warning that
-  names the `skills fetch` to run;
+- the skill selection resolves, and every selected skill is fetched or
+  its fetch succeeds ([Skills](agents.md#skills) gives the rules);
 - the internal networks satisfy the [internal-network
   rule](privacy.md#internal-networks).
 
@@ -477,27 +475,21 @@ bash bin/tokencrate ui stop pi-web
 bin/tokencrate display view [--container name] [--display :n] [--port port]
 ```
 
-Lets you watch, from the host, what a pi session or browser UI with the
-[`display` feature](features.md#display) draws on its virtual display,
-while it runs. A VNC viewer that connects to `127.0.0.1:4212` (`--port`
-selects another [port](configuration.md#ports)) sees the display;
-its keys, pointer, and clipboard do not reach the display, and the
-display's clipboard does not reach the viewer.
-[Display viewer](privacy.md#display-viewer) says who else can watch.
-The command runs in the foreground until Ctrl-C, which also disconnects
-the viewer. It serves one viewer at a time; the next one connects when
-the first leaves.
+Serves a view-only copy of the virtual display of a running pi session
+or browser UI with the [`display` feature](features.md#display) to a
+VNC viewer on the host. The viewer connects to `127.0.0.1:4212` (`--port`
+selects another [port](configuration.md#ports)); its keys, pointer, and
+clipboard do not reach the display, and the display's clipboard does not
+reach the viewer. [Display viewer](privacy.md#display-viewer) says who
+else can watch. The command runs in the foreground until Ctrl-C and
+serves one viewer at a time.
 
-Each connection shows the newest display of `tokencrate-display run` at
-the moment it connects, or display `:<n>` with `--display`; `run`
-prints the number. When the display stops, the viewer is disconnected,
-and the next connection shows the newest display then. With no such
-display, the connection closes and the command prints the container's
-reason as one line, with control characters replaced by spaces.
-
-With one session or UI running, the command watches it; with several,
-`--container` names one (`status` lists them as
-`tokencrate-agent-<id>` and `tokencrate-ui-<name>`).
+Each connection shows the newest display of `tokencrate-display run`,
+or display `:<n>` with `--display`; `run` prints the number. When that
+display stops, the viewer is disconnected. With no such display, the
+connection closes and the command prints the container's reason. With
+several sessions or UIs running, `--container` names one (`status`
+lists them as `tokencrate-agent-<id>` and `tokencrate-ui-<name>`).
 
 ```bash
 bash bin/tokencrate display view
@@ -569,11 +561,8 @@ bin/tokencrate skills fetch <source> [<source> ...] | all
 bin/tokencrate skills status <source> [<source> ...] | all
 ```
 
-A skill source, `config/skill-sources/<source>.toml`, pins
-[skills](agents.md#skills) of one public repository at one commit, each
-with its tree digest and the skills of the same source it requires.
-Your private skills in `LLM_LOCAL_SKILLS_DIR` form the source `local`,
-which is never fetched.
+[Skills](agents.md#skills) says what a skill source is; the source
+`local`, your private skills, is never fetched.
 
 `list` prints, without network access, each source with its skills,
 their state (`ready`, `not at its pin`, or `not fetched`), and what each
@@ -603,9 +592,9 @@ bin/tokencrate skill-sets list
 
 Prints every skill set under `config/skill-sets` and `local/skill-sets`
 (marked `[local]`) with its description and its skills as
-`<source>/<skill>`, then the selection settings. A skill set groups
-skills for one use case; `LLM_SKILL_SETS` and `--skill-sets` select
-sets ([`agent`](#agent)). A set name in both directories is refused.
+`<source>/<skill>`, then the selection settings. `LLM_SKILL_SETS` and
+`--skill-sets` select sets ([`agent`](#agent)). A set name in both
+directories is refused.
 
 ## stacks
 

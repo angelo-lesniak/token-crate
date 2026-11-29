@@ -10,8 +10,8 @@ mounts, renders the image, and warns once, and returns a `Launch` whose
 names its container, stops it on any unwind, and carries the Compose profiles,
 the egress, the keys mount (`run_arguments`), the GPU render node a
 feature asks for (`render_node`), and with a route out the addresses of
-the judge (`judge_url`) and the memory server (`memory_address`) of the
-plan; a caller
+the model server (`llama_address`), the judge (`judge_url`), and the
+memory server (`memory_address`) of the plan; a caller
 chooses only the command, whether to detach, and the terminal. The cloud
 keys file is checked by `cloud_keys_file` and never read by the wrapper.
 """
@@ -44,6 +44,14 @@ CLOUD_IS_PI_ONLY = (
     "which could redirect a key"
 )
 MEMORY_IS_PI_ONLY = "--memory applies to pi only; the memory features are pi features"
+# LLM_MODEL_SERVER=false: no profile is served, so a session's model is a
+# cloud model of the keys file.
+NO_MODEL_SERVER = "LLM_MODEL_SERVER is false"
+PROFILE_NEEDS_MODEL_SERVER = f"--profile names a local profile, and {NO_MODEL_SERVER}; omit it"
+HINDSIGHT_NEEDS_MODEL_SERVER = (
+    f"the hindsight feature needs the memory server, which extracts with the local model, and {NO_MODEL_SERVER}; "
+    "keep --memory with the memory feature instead"
+)
 # The features whose store `--memory` retains; the memory server is the
 # hindsight feature's.
 MEMORY_FEATURES = ("memory", "hindsight")
@@ -127,6 +135,20 @@ def service_address(engine: Engine, service: str, network: str) -> str:
         ipaddress.IPv4Address(address)
     except ValueError:
         return ""
+    return address
+
+
+def llama_address(engine: Engine) -> str:
+    """The model server's address on the default network, for a session
+    with a route out: compose.agent-llama.yaml makes it the hosts entry of
+    the server's name, so no resolver sees the name."""
+    address = engine.network_address(engine.running_llama_id(), "default")
+    try:
+        ipaddress.IPv4Address(address)
+    except ValueError:
+        raise TokenCrateError(
+            "the llama container has no IPv4 address on the default network (run: bash bin/tokencrate up)"
+        ) from None
     return address
 
 
@@ -285,23 +307,26 @@ def require_session_ready(
     """What every agent container needs before it starts: a profile the
     running llama service knows, a skill selection that resolves (with the
     skills of the `selected` features), the llama service itself, and
-    internal networks that carry no host address."""
-    configuration.require(profile)
-    if profile not in profiles.rendered_model_ids(settings.build_dir):
-        raise TokenCrateError(
-            f"profile {profile} is not rendered as loadable; fetch its weights "
-            f"(bash bin/tokencrate weights fetch {configuration.find(profile).weights}) "
-            "and run: bash bin/tokencrate up"
-        )
+    internal networks that carry no host address. With LLM_MODEL_SERVER
+    false there is no profile and no llama service to check."""
+    if settings.model_server:
+        configuration.require(profile)
+        if profile not in profiles.rendered_model_ids(settings.build_dir):
+            raise TokenCrateError(
+                f"profile {profile} is not rendered as loadable; fetch its weights "
+                f"(bash bin/tokencrate weights fetch {configuration.find(profile).weights}) "
+                "and run: bash bin/tokencrate up"
+            )
     selection = resolve_skills(settings, request or SkillRequest(), selected)
-    container_id = engine.running_llama_id()
-    digest = engine.command(
-        "inspect", "--format", '{{index .Config.Labels "io.tokencrate.config-sha256"}}', container_id, capture=True
-    ).stdout.strip()
-    if digest != runtime.config_digest(settings):
-        raise TokenCrateError(
-            "the running llama configuration differs from the rendered files; run: bash bin/tokencrate up"
-        )
+    if settings.model_server:
+        container_id = engine.running_llama_id()
+        digest = engine.command(
+            "inspect", "--format", '{{index .Config.Labels "io.tokencrate.config-sha256"}}', container_id, capture=True
+        ).stdout.strip()
+        if digest != runtime.config_digest(settings):
+            raise TokenCrateError(
+                "the running llama configuration differs from the rendered files; run: bash bin/tokencrate up"
+            )
     runtime.require_isolated_networks(engine)
     return selection
 
@@ -406,16 +431,21 @@ def prepare(
 ) -> dict[str, str]:
     """The pre-flight every start shares (a profile the running service
     knows, the skills, the llama service), the skills it lacks, fetched
-    now, the directories its mounts need, the image its features render,
-    and the variables those add up to. `selected` is the pi selection (oh-my-pi has none); with `ui`, the
+    now, the directories its mounts need, with LLM_MODEL_SERVER false
+    pi's model list without the local provider, the image its features
+    render, and the variables those add up to. `selected` is the pi selection (oh-my-pi has none); with `ui`, the
     start is that browser UI, whose state directory is mounted
     too."""
     selection = require_session_ready(settings, engine, configuration, profile, request, selected)
+    if not settings.model_server:
+        profiles.render_without_models(settings.build_dir)
     skills.ensure(skills.catalog(settings.config_dir), selection, settings.skills_dir)
     prepare_mountpoints(home, agent, ui.ui.state if ui is not None else None)
     settings.local_skills_dir.mkdir(parents=True, exist_ok=True)
     variables = session_variables(project, home, profile)
     variables["TOKENCRATE_SKILLS"] = selection.value
+    model_list = profiles.PI_MODEL_LIST if settings.model_server else profiles.PI_CLOUD_ONLY_LIST
+    variables["TOKENCRATE_PI_MODEL_LIST"] = model_list.name
     if agent == "pi":
         variables.update(render_image(settings, selected or []))
     return variables
@@ -450,6 +480,9 @@ class Launch:
     variables: dict[str, str]
     # The `run` arguments of `--memory` (`memory_arguments`).
     memory: tuple[str, ...] = ()
+    # With a route out and the model server, its address (`llama_address`);
+    # it adds the llama overlay.
+    llama: str = ""
     # With a route out, the judge's address (`judge_url`); the egress
     # overlay leaves the variable empty otherwise.
     judge: str = ""
@@ -505,11 +538,13 @@ class Launch:
                 *command,
                 compose_profiles=self.compose_profiles,
                 egress=self.egress,
+                llama_host=bool(self.llama),
                 memory_network=bool(self.memory_server),
                 render_node=self.render_node,
                 check=detach,
                 stdin=subprocess.DEVNULL if not tty and sys.stdin.isatty() else None,
                 **self.variables,
+                **({"TOKENCRATE_LLAMA_ADDRESS": self.llama} if self.llama else {}),
                 **({"TOKENCRATE_MEMORY_ADDRESS": self.memory_server} if self.memory_server else {}),
             )
         except BaseException:
@@ -548,15 +583,20 @@ def plan(
     feature; the memory server serves a session on the default profile alone,
     the model it extracts with. An offline session reaches it on the
     agents network; one with a route out gets its address on the memory
-    network (`memory_address`). With a route out, a pi start with the
-    judge feature gets the judge's address (`judge_url`). A selection that
+    network (`memory_address`). With a route out, a start gets the model
+    server's address (`llama_address`) and a pi start with the judge
+    feature the judge's (`judge_url`). A selection that
     asks for a GPU render node gets it (`render_node`), with a warning when
-    a model service runs on that GPU. The keys file is
-    checked first, before the profile and the pre-flight, which all cost
+    a model service runs on that GPU. With LLM_MODEL_SERVER false the
+    start has no profile, so `--profile` and the memory server are
+    refused. The keys file is checked first, before the profile and the pre-flight, which all cost
     something, and the render node before the pre-flight."""
     keys = cloud_keys_file(settings, project) if cloud else None
     egress = egress or cloud
-    profile = chosen_profile(settings, profile)
+    if settings.model_server:
+        profile = chosen_profile(settings, profile)
+    elif profile:
+        raise TokenCrateError(PROFILE_NEEDS_MODEL_SERVER)
     home = home or agent_home_directory(settings, agent, project)
     selected = selected_features(settings, feature_names) if agent == "pi" else None
     for added in (ui, checked_ui):
@@ -573,6 +613,8 @@ def plan(
             "and the model's memory (GTT on an integrated GPU) leaves less for rendering."
         )
     hindsight = bool(memory) and "hindsight" in names
+    if hindsight and not settings.model_server:
+        raise TokenCrateError(HINDSIGHT_NEEDS_MODEL_SERVER)
     server = hindsight and settings.memory_server
     if hindsight and not server:
         warn("the hindsight feature stays inert in this session: LLM_MEMORY_SERVER is false.")
@@ -585,6 +627,7 @@ def plan(
     variables = prepare(
         settings, engine, configuration, agent, profile, project, home, selected=selected, ui=ui, request=skill_request
     )
+    llama = llama_address(engine) if egress and settings.model_server else ""
     address = memory_address(engine) if server and egress else ""
     if server and egress and not address:
         server = False
@@ -592,6 +635,12 @@ def plan(
     arguments = memory_arguments(settings, home, project, memory, server) if memory else ()
     judge = judge_url(settings, engine) if egress and "judge" in names else ""
     warn_about(egress, keys, memory, address)
+    if keys and not settings.model_server:
+        print(
+            f"No local model ({NO_MODEL_SERVER}): pi starts on its default model of the first provider "
+            "keyed in the file; /model picks another.",
+            flush=True,
+        )
     if node:
         print(f"GPU render node: {node}, passed to the agent container.", flush=True)
     service = "agent-ui" if ui is not None else f"agent-{agent}"
@@ -607,6 +656,7 @@ def plan(
         keys,
         variables,
         arguments,
+        llama,
         judge,
         address,
         node,

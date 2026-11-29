@@ -35,7 +35,9 @@ home=${HOME:-}
 project=${TOKENCRATE_PROJECT_DIR:-}
 [[ -n "$project" && -d "$project" ]] || die "project directory is not mounted: ${project:-unset}"
 profile=${TOKENCRATE_PROFILE:-}
-[[ "$profile" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "TOKENCRATE_PROFILE must name a rendered profile (got: ${profile:-unset})"
+# Empty for pi with LLM_MODEL_SERVER=false, which serves no profile.
+[[ ( -z "$profile" && "$agent" == pi ) || "$profile" =~ ^[a-z0-9][a-z0-9.-]*$ ]] \
+  || die "TOKENCRATE_PROFILE must name a rendered profile (got: ${profile:-unset})"
 umask "${UMASK:-0002}"
 # The run directory is a per-container tmpfs; the merged skills view is
 # built from scratch.
@@ -110,18 +112,23 @@ case "$agent" in
     # In a --cloud session, where the session model can be a cloud model
     # (`-- --model provider/id` or /model), subagents without a model of
     # their own run on the profile, so only the roles that inherit the
-    # session model go to the cloud.
+    # session model go to the cloud. Without a profile the model list has no
+    # local provider and no default is set: pi 1.7.0 then starts on its
+    # default model of the first provider with a key (findInitialModel), and
+    # every subagent inherits the session model.
     node -e '
       const fs = require("fs");
       const [seed, profile, packagesFile, modelsFile, target, cloud, rolesDir] = process.argv.slice(1);
       const settings = JSON.parse(fs.readFileSync(seed, "utf8"));
-      settings.defaultProvider = "tokencrate";
-      settings.defaultModel = profile;
-      if (cloud) {
-        settings.subagents = { ...settings.subagents, defaultModel: "tokencrate/" + profile };
+      if (profile) {
+        settings.defaultProvider = "tokencrate";
+        settings.defaultModel = profile;
+        if (cloud) {
+          settings.subagents = { ...settings.subagents, defaultModel: "tokencrate/" + profile };
+        }
       }
       const { reserveTokens, keepRecentTokens } = settings.compaction;
-      const models = JSON.parse(fs.readFileSync(modelsFile, "utf8")).providers.tokencrate.models;
+      const models = JSON.parse(fs.readFileSync(modelsFile, "utf8")).providers.tokencrate?.models ?? [];
       settings.compaction.modelOverrides = {
         ...Object.fromEntries(
           models.map((model) => [
@@ -171,6 +178,22 @@ case "$agent" in
       fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n");
     ' "$STATIC_CONFIG/settings.json" "$profile" "$IMAGE_PACKAGES" "$config_dir/models.json" "$config_dir/settings.json" \
       "${TOKENCRATE_CLOUD:-}" "$PREFIX/opt/tokencrate/features/roles"
+    # The guard's taint holds trust the seeded allowHosts by name, as they
+    # trust loopback. On the internal networks a Compose service name is a
+    # peer or reaches nothing. With a route out (TOKENCRATE_EGRESS, set by
+    # the egress overlay) a name that is no peer on the default network
+    # (hindsight never is; the judge or llama when not running) goes to the
+    # host's resolver, so such a session trusts no name.
+    warden_config="$config_dir/pi-warden/config.json"
+    if [[ -n "${TOKENCRATE_EGRESS:-}" && -f "$warden_config" ]]; then
+      node -e '
+        const fs = require("fs");
+        const file = process.argv[1];
+        const config = JSON.parse(fs.readFileSync(file, "utf8"));
+        config.taint = { ...config.taint, allowHosts: [] };
+        fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
+      ' "$warden_config"
+    fi
     ;;
   omp)
     config_dir="$home/.omp/agent"
@@ -223,7 +246,7 @@ if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
     [[ "$line" == *=* && "$name" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "cloud keys file line $number is not NAME=value"
     case "$name" in
       PATH | HOME | USER | LOGNAME | IFS | BASH_ENV | ENV | TOKENCRATE_* | LD_* | GIT_CONFIG_GLOBAL | PI_CONFIG_FILES | PI_BASH_NO_LOGIN \
-        | PI_CODING_AGENT_DIR | XDG_* | PI_TELEMETRY | PI_SKIP_VERSION_CHECK | PI_OFFLINE | PI_LENS_* | PILENS_* | DOTNET_* | NUGET_* | NPM_CONFIG_* | NODE_OPTIONS | BUN_INSTALL \
+        | PI_CODING_AGENT_DIR | XDG_* | PI_SKIP_VERSION_CHECK | PI_OFFLINE | PI_LENS_* | PILENS_* | DOTNET_* | NUGET_* | NPM_CONFIG_* | NODE_OPTIONS | BUN_INSTALL \
         | PI_MEMORY_* | HINDSIGHT_* | PI_WEB_* | NEXT_* | SKILLS_API_URL | PI_OAUTH_CALLBACK_HOST)
         die "cloud keys file line $number sets $name, which the agent image owns" ;;
     esac

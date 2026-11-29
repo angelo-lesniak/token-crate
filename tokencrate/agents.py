@@ -16,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import features, profiles
+from . import TokenCrateError, features, profiles
 from .engine import Engine
 from .env import Settings
 from .session import SkillRequest, plan, resolve_project_directory
@@ -124,8 +124,19 @@ def agent_check(
             checked_ui=features.load_ui(settings.root, ui_name) if ui_name else None,
         )
         launch.build(engine)
-        gateway = "" if egress else engine.network_gateway("agents")
         with engine.lock("smoke --agent"):
+            if not egress and engine.network_document("agents", missing_ok=True) is None:
+                # With no llama service (LLM_MODEL_SERVER=false) nothing has
+                # created the network yet; a first container does, so the
+                # check gets the gateway the network is created with.
+                created = launch.run(
+                    engine, f"tokencrate-agent-check-{secrets.token_hex(6)}", command=("true",), no_deps=True
+                )
+                if created.returncode:
+                    raise TokenCrateError(
+                        f"the container that creates the agents network failed (status {created.returncode})"
+                    )
+            gateway = "" if egress else engine.network_gateway("agents")
             result = launch.run(
                 engine,
                 f"tokencrate-agent-check-{secrets.token_hex(6)}",
@@ -135,8 +146,6 @@ def agent_check(
                 f"TOKENCRATE_AGENTS_GATEWAY={gateway}",
                 "-e",
                 f"TOKENCRATE_UI_TARGETS={ui_targets}",
-                "-e",
-                f"TOKENCRATE_EGRESS={'1' if egress else ''}",
                 command=("/usr/local/bin/tokencrate-agent-check",),
                 no_deps=True,
             )

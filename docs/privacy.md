@@ -10,6 +10,12 @@ session or browser UI and gives it a route out, which nothing restricts
 to the providers you keyed. [Cloud providers](agents.md#cloud-providers)
 says what such a session exposes.
 
+With `LLM_MODEL_SERVER=false` ([Without a local
+model](agents.md#without-a-local-model)), no model runs on this
+machine: every `agent` session and browser UI is a `--cloud` one, and
+every request, those of its `roles` subagents included, goes to a cloud
+provider.
+
 ## What leaves the machine
 
 | Activity | Destination | When |
@@ -25,14 +31,14 @@ says what such a session exposes.
 | The memory server's image pull | ghcr.io (the Hindsight API image) | At the first `up` with `LLM_MEMORY_SERVER=true` |
 | `--egress` and `--cloud` sessions and browser UIs | Whatever the agent, the UI, or your commands contact | Only when you ask for it |
 | The `search` feature's tools | `web_search`: Exa's keyless endpoint (`mcp.exa.ai`), or Exa, Brave, Tavily, or Jina with a key from the keys file; `fetch_content`: the page's host, or Firecrawl or Crawl4AI when the keys file sets one up | When the model calls them in an `--egress` or `--cloud` session |
-| The conversation so far: every prompt, file content, and tool output of the session, the turns the local model answered included; with `--memory`, the memory store's notes; with the `roles` feature, what its orchestrator and reviewer read | The provider whose model you picked in the agent, over its own endpoint | Only in a `--cloud` session or browser UI, with each request to that model |
+| The conversation so far: every prompt, file content, and tool output of the session, the turns the local model answered included; with `--memory`, the memory store's notes; with the `roles` feature, what its orchestrator and reviewer read, what a child reads that runs on a cloud model `work/PROJECT.md` names ([Long projects](agents.md#long-projects)), and with `LLM_MODEL_SERVER=false` what every subagent reads | The provider whose model you picked in the agent or `work/PROJECT.md` names, over its own endpoint | Only in a `--cloud` session or browser UI, with each request to that model |
 
 Commands not listed above reach only loopback ports or use no network;
 requests to local APIs bypass host HTTP proxy settings.
 
 The llama container and the UI forwarders have a route out through the
 networks that publish their loopback ports; forwarders send requests
-only to their UI backend. With the shipped text-only profiles, the model
+only to their UI backend. With the shipped profiles, the model
 server and its built-in chat UI make no outbound requests of their own;
 the chat UI keeps conversations in the browser. llama.cpp runs in
 offline mode (`LLAMA_ARG_OFFLINE=1` in `compose.yaml`), which stops
@@ -53,15 +59,18 @@ and the `grafana` service in `compose.yaml` set the switches. Not
 switched off, and able to reach the internet with a route out: what you
 start in pi-web's settings (skill search, installs, and update checks,
 plugin installs, model discovery and the models.dev catalogue, provider
-usage) and its browser notifications, the `browser` feature's
-`playwright-cli` and `playwright test`, and the `search` feature's
-tools.
+usage, and the connection test of "Add MCP", which starts the server's
+command or contacts its URL even with pi's MCP client off) and its
+browser notifications, the `browser` feature's `playwright-cli` and
+`playwright test`, the `search` feature's tools, pi-warden's `/warden
+model download` (Hugging Face and the npm registry), and pi-lens's
+download of a tree-sitter grammar it does not bundle (unpkg.com).
 
 | Component | Switched off |
 | --- | --- |
-| pi and oh-my-pi | The install ping, the update checks, package installs, and the model-catalogue refresh, so a cloud provider offers the model list bundled with the pinned package; pi's prompt-cache warming (`cacheWarming`), which sends extra requests to a cloud model; pi's MCP client, unless the `mcp` feature or a trusted project's settings turn it on; oh-my-pi's automatic skill learning |
+| pi and oh-my-pi | The update checks, package installs, and the model-catalogue refresh, so a cloud provider offers the model list bundled with the pinned package; pi's prompt-cache warming (`cacheWarming`), which sends extra requests to a cloud model; pi's MCP client, unless the `mcp` feature or a trusted project's settings turn it on; oh-my-pi's automatic skill learning |
 | pi-warden (`guard` feature) | Jev judgments, until `/warden enable` in a session with a route out (for that container) or `PI_WARDEN_ENABLED=1` and `TYPESAFE_API_KEY` in the keys file; pi-warden then sends redacted summaries of requests, commands, written content, and tool output to `api.typesafe.ai` |
-| pi-lens (`coding` feature) | On-demand installs of language servers and tools |
+| pi-lens (`coding` feature) | On-demand installs of language servers and tools; tsserver's typings acquisition, which asks the npm registry for the project's dependency names |
 | .NET SDK (`dotnet` feature) | Usage telemetry and the workload update check; NuGet sources point at the image cache |
 | pi-web (`pi-web` UI) | The release check, Next.js telemetry, the model-catalogue refresh, and plugin update checks |
 | Grafana (dashboard services) | Usage reporting, update checks, the news feed, plugin preinstalls and key retrieval, external snapshot publishing, Gravatar lookups |
@@ -86,10 +95,9 @@ pi-web they can answer the `guard` feature's hold dialogs themselves.
 
 ### Display viewer
 
-The VNC port of [`display view`](cli.md#display) has no password, which
-is acceptable only because it listens on loopback and is view-only:
-every process on the host can watch the agent's display, and none can
-type into it. A connection that sends within half a second, as a web
+The VNC port of [`display view`](cli.md#display) has no password: every
+process on the host can watch the agent's display, and none can type
+into it. A connection that sends data within half a second, as a web
 page's WebSocket does, is refused.
 
 ### Forwarder
@@ -97,17 +105,18 @@ page's WebSocket does, is refused.
 The forwarder returns `403` for a foreign `Host` or `Origin`, or,
 without an `Origin`, a `Sec-Fetch-Site` value other than `same-origin`
 or `none`; these checks cover cross-site requests and DNS rebinding.
-Allowed authorities are `127.0.0.1`, `localhost`, and `[::1]`
-with the UI's own port (on port `80`, also without a port), and an
-`Origin` must use `http://`. An allowed `Origin` takes precedence over
+Allowed authorities are `127.0.0.1`, `localhost`, and `[::1]` with the
+UI's own port (on port `80`, also without a port), and an `Origin` must
+use `http://`. An allowed `Origin` takes precedence over
 `Sec-Fetch-Site`; one UI's origin does not authorize another. Its
 `Content-Security-Policy` lets the browser load images and media only
 from the UI, so a remote image in the model's output, which could carry
-project data in its URL, is not fetched. The UI
-daemon listens only on the container's `ui`-network address, so on
-rootless Podman an `--egress` session does not reach it past the
-forwarder; on Docker Engine no run covers this ([Known
-gaps](validation.md#known-gaps)).
+project data in its URL, is not fetched; pi-web's "Render on
+plantuml.com" switch therefore shows "Couldn't load from plantuml.com"
+and sends no diagram. The UI daemon listens only on the container's
+`ui`-network address, so on rootless Podman an `--egress` session does
+not reach it past the forwarder; on Docker Engine no run covers this
+([Known gaps](validation.md#known-gaps)).
 
 ### llama API
 
@@ -125,18 +134,25 @@ rendered `[*]` section).
 Offline terminal sessions share the internal `agents` network with each
 other and the model, so sessions of different projects reach each
 other's listeners. All browser UIs, their forwarders, and the model
-share the internal `ui` network. The dashboard services
-share the internal `dashboard` network with the model; no agent or UI
-container is on it. A session without a route out
-cannot reach any UI; an `--egress` or `--cloud` session can resolve the
-name of a UI started with either flag, but the daemon's bind address
-prevents a connection ([Forwarder](#forwarder)). A UI started with
-`--egress` or `--cloud` joins the default network as well, so while it
-runs every other running UI, of any project, has a transitive route out
-through the shared `ui` network (a [settled
-decision](../CONTRIBUTING.md#settled-decisions)). Browser UIs are not
-isolated from each other: treat them as trusted peers with access to
-their mounted projects.
+share the internal `ui` network. The dashboard services share the
+internal `dashboard` network with the model; no agent or UI container is
+on it. A session without a route out cannot reach any UI; an `--egress`
+or `--cloud` session can resolve the name of a UI started with either
+flag, but the daemon's bind address prevents a connection
+([Forwarder](#forwarder)). A UI started with `--egress` or `--cloud`
+joins the default network as well, so while it runs every other running
+UI, of any project, has a transitive route out through the shared `ui`
+network (a [settled decision](../CONTRIBUTING.md#settled-decisions)).
+Browser UIs are not isolated from each other: treat them as trusted
+peers with access to their mounted projects.
+
+An `--egress` or `--cloud` session or UI reaches the model through a
+hosts entry: at its start the wrapper writes the address `llama` has on
+the default network, so the name never goes to the container's
+resolver. When `up` recreates the llama container, its old address can
+pass to another container on the default network, which then receives
+the session's conversation; `up` names each running session and UI that
+holds another address than the server's: end it and start it again.
 
 The memory server (`hindsight`) is on the internal `agents` and
 `memory` networks, has no route out, and calls only the model. An
@@ -144,9 +160,9 @@ The memory server (`hindsight`) is on the internal `agents` and
 `--cloud` joins `memory` beside the default network; no other session
 does. The server has no authentication between banks: every offline
 session, and every session on `memory`, can read and change every
-bank. An online one can therefore send every bank
-off the machine, what offline sessions stored included, and web content
-can plant memories that offline sessions recall.
+bank. An online one can therefore send every bank off the machine, what
+offline sessions stored included, and web content can plant memories
+that offline sessions recall.
 
 The judge service (`judge`) is on `agents`, `ui`, and the default
 network, publishes no port, and calls out to nothing. A session or UI
@@ -167,9 +183,9 @@ capabilities, `no-new-privileges`, a PID limit, and a size-limited tmpfs
 ### Internal networks
 
 The internal `agents`, `ui`, `dashboard`, and `memory` networks have no
-route out
-and no gateway through which agents reach host services. Compose keeps an existing network's options, so `up` and
-every agent or UI start refuse a network of that name that is not
+route out and no gateway through which agents reach host services.
+Compose keeps an existing network's options, so `up` and every agent or
+UI start refuse a network of that name that is not
 internal, that this Compose project did not create, or that fails the
 engine check below; each refusal names its fix.
 
@@ -206,6 +222,12 @@ internet anyway, or pair them with a host firewall. Such a session
 also reaches host services bound to non-loopback addresses: on Docker
 the default network's gateway is the host, and on rootless Podman the
 same is expected through `host.containers.internal`.
+
+pi-warden's taint holds (the `guard` feature) trust loopback, and in a
+session without a route out also the names `llama`, `judge`, and
+`hindsight`, so a request to them is not held. An `--egress` or
+`--cloud` session trusts no name: there a name that is no Compose peer
+on the default network goes to the host's resolver.
 
 ### Router API
 

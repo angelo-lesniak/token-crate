@@ -38,7 +38,7 @@ class SettingsTests(unittest.TestCase):
         # Deleting a line from .env changes nothing: the value comes from
         # .env.example, and a checkout without that file is refused.
         settings = env.load(self.tmp, {})
-        self.assertEqual(settings.default_profile, "qwen3.8-27b-q4-mtp-240k")
+        self.assertEqual(settings.default_profile, "qwen3.8-27b-q4-mtp-256k")
         self.assertEqual(settings.get("LLM_SKILL_SETS"), "core")
         self.assertEqual(settings.get("CONTAINER_ENGINE"), "")
         self.assertEqual((settings.device, settings.judge_device, settings.amd_backend), ("nvidia", "cpu", "auto"))
@@ -276,6 +276,21 @@ class SettingsTests(unittest.TestCase):
                 env.load(self.tmp, {key: "ture"})
         # Compose-only switches stay text: nothing parses them here.
         self.assertEqual(env.load(self.tmp, {"RESTART_POLICY": "ture"}).get("RESTART_POLICY"), "ture")
+
+    def test_without_the_model_server_the_services_that_read_it_are_refused(self) -> None:
+        self.assertTrue(env.load(self.tmp, {}).model_server)
+        settings = env.load(self.tmp, {"LLM_MODEL_SERVER": "false"})
+        self.assertFalse(settings.model_server)
+        # No llama service runs on LLM_DEVICE, so doctor probes no GPU for it.
+        self.assertFalse(settings.uses(settings.device))
+        for key in ("LLM_JUDGE_SERVER", "LLM_MEMORY_SERVER", "LLM_DASHBOARD"):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(
+                    TokenCrateError,
+                    f"^{key}=true needs the local model server, and LLM_MODEL_SERVER is false; "
+                    f"set {key}=false or LLM_MODEL_SERVER=true$",
+                ):
+                    env.load(self.tmp, {"LLM_MODEL_SERVER": "false", key: "true"})
 
     def test_the_storage_map_names_every_path_the_rules_apply_to(self) -> None:
         settings = env.load(self.tmp, {"LLM_CLOUD_KEYS_FILE": "/keys/cloud.env"})

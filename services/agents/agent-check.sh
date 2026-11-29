@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Runs inside an agent container: proves that the model endpoint is reachable
-# and that the routes out are absent (one network, no route through a
-# gateway, no name resolution, no browser-UI peer except one that asked for
-# a route out itself, and on Docker no gateway address on the agents
-# network, through which host services would be reachable). It proves the
+# Runs inside an agent container: proves that the model endpoint, when there
+# is one, is reachable and that the routes out are absent (one network, no
+# route through a gateway, no name resolution, no browser-UI peer except one
+# that asked for a route out itself, and on Docker no gateway address on the
+# agents network, through which host services would be reachable). It proves the
 # absence of those routes, nothing about what the reachable model does.
 # Used by `bin/tokencrate smoke --agent`, which passes the engine name and,
 # for an offline session, the gateway in.
@@ -36,7 +36,11 @@ else
   report fail 'skills directory ~/.agents/skills is missing'
 fi
 
-if curl -fsS --max-time 10 "$LLAMA_URL/health" >/dev/null 2>&1; then
+# Compose sets the profile on every start; set and empty, as the entrypoint
+# reads it, is LLM_MODEL_SERVER=false, with no model service to reach.
+if [[ -n "${TOKENCRATE_PROFILE+set}" && -z "$TOKENCRATE_PROFILE" ]]; then
+  report info 'no local model server (LLM_MODEL_SERVER=false); the model endpoint is not probed'
+elif curl -fsS --max-time 10 "$LLAMA_URL/health" >/dev/null 2>&1; then
   report ok "model endpoint is reachable: $LLAMA_URL"
 else
   report fail "model endpoint is not reachable: $LLAMA_URL"

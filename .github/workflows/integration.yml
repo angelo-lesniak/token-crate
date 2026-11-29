@@ -88,3 +88,58 @@ jobs:
 
       - name: Run the integration check
         run: python3 tests/integration.py
+
+  without-model-server:
+    # LLM_MODEL_SERVER=false: no llama image and no model. pi and pi-web
+    # start with a dummy key, which pi lists and selects but never sends:
+    # no step asks a provider anything.
+    name: integration (without-model-server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CONTAINER_ENGINE: docker
+      LLM_MODEL_SERVER: "false"
+      LLM_FEATURES: ""
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Create .env, the host directories, a dummy keys file, and a project
+        run: |
+          bash bin/tokencrate init
+          (umask 077 && printf 'OPENAI_API_KEY=sk-dummy-never-sent\n' > local/cloud-keys.env)
+          mkdir -p "$RUNNER_TEMP/project"
+
+      - name: Run the host checks
+        run: bash bin/tokencrate doctor
+
+      - name: Run the containment check
+        run: bash bin/tokencrate smoke --agent pi
+
+      - name: List the models and the default pi selects
+        # An explicit bash adds pipefail, so the wrapper's status survives `tee`.
+        shell: bash
+        run: |
+          bash bin/tokencrate agent pi --cloud --dir "$RUNNER_TEMP/project" -- --list-models < /dev/null | tee models.txt
+          grep -q '^openai ' models.txt
+          if grep -q '^tokencrate ' models.txt; then exit 1; fi
+          printf '{"type":"get_state","id":"1"}\n' \
+            | timeout 300 bash bin/tokencrate agent pi --cloud --dir "$RUNNER_TEMP/project" -- --mode rpc --no-session \
+            | tee state.txt
+          grep -q '"command":"get_state","success":true,"data":{"model":{[^}]*"provider":"openai"' state.txt
+
+      - name: Start and stop pi-web
+        run: |
+          bash bin/tokencrate ui pi-web --cloud --dir "$RUNNER_TEMP/project" < /dev/null
+          curl -fsS -o /dev/null http://127.0.0.1:4224/
+          bash bin/tokencrate ui stop pi-web
+
+      - name: Stop the containers
+        if: always()
+        run: bash bin/tokencrate down

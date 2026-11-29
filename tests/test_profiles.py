@@ -116,7 +116,7 @@ class ProfileTests(unittest.TestCase):
         arguments = {
             "output_dir": output,
             "models_root": models_root,
-            "default_profile": "qwen3.8-27b-q4-mtp-2x112k",
+            "default_profile": "qwen3.8-27b-q4-mtp-2x128k",
         }
         pinned_build = overrides.pop("pinned_build", 10920)
         # `check` selects the sibling that writes nothing, which takes
@@ -161,7 +161,7 @@ class ProfileTests(unittest.TestCase):
             self.assertNotIn(forbidden, text)
         # Only the default profile loads at start; the file is plain `key = value` lines.
         self.assertEqual(text.count("load-on-startup = true"), 1)
-        self.assertIn("\n[qwen3.8-27b-q4-mtp-2x112k]\nmodel = /models/", text)
+        self.assertIn("\n[qwen3.8-27b-q4-mtp-2x128k]\nmodel = /models/", text)
         records = {item.profile.name: item for item in rendered}
         self.assertEqual(list(records), SHIPPED_PROFILES)
         for name in LOADABLE_PROFILES:
@@ -175,20 +175,17 @@ class ProfileTests(unittest.TestCase):
             f"Rendered {len(LOADABLE_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into {output}.\n", stdout
         )
         self.assertEqual(profiles.rendered_model_ids(output), set(LOADABLE_PROFILES))
-        # The MTP variants differ from the 128K profile in one thing each: the
-        # KV cache type, the model file and its projector (with the same
-        # patched template), and the slot, which on the 256K profile leaves
-        # no room for the projector; the 240K profiles are the 256K one with
-        # the projector and the slot it leaves, on either file.
-        variants = ("mtp-128k", "mtp-f16kv-128k", "uncensored-mtp-128k", "mtp-256k", "uncensored-mtp-240k", "mtp-240k")
-        mtp, f16kv, uncensored, mtp_256k, uncensored_240k, mtp_240k = (
-            config[f"qwen3.8-27b-q4-{name}"] for name in variants
-        )
-        self.assertEqual(differing(mtp, f16kv), {"cache-type-k", "cache-type-v"})
+        # The MTP variants differ from the 128K profile in a few keys: the f16
+        # one in the KV cache type and the slot, the uncensored one in the
+        # model file and its projector (with the same patched template), and
+        # the 256K one in the slot; the uncensored 256K profile is the 256K
+        # one on the abliterated file.
+        variants = ("mtp-128k", "mtp-f16kv-160k", "uncensored-mtp-128k", "mtp-256k", "uncensored-mtp-256k")
+        mtp, f16kv, uncensored, mtp_256k, uncensored_256k = (config[f"qwen3.8-27b-q4-{name}"] for name in variants)
+        self.assertEqual(differing(mtp, f16kv), {"cache-type-k", "cache-type-v", "ctx-size"})
         self.assertEqual(differing(mtp, uncensored), {"model", "mmproj"})
-        self.assertEqual(differing(mtp, mtp_256k), {"ctx-size", "ctx-checkpoints", "mmproj"})
-        self.assertEqual(differing(mtp_256k, mtp_240k), {"mmproj", "ctx-size"})
-        self.assertEqual(differing(mtp_240k, uncensored_240k), {"model", "mmproj"})
+        self.assertEqual(differing(mtp, mtp_256k), {"ctx-size", "ctx-checkpoints"})
+        self.assertEqual(differing(mtp_256k, uncensored_256k), {"model", "mmproj"})
         # The iGPU test profile is gpt-oss-20b-32k with the batches and the
         # effort measured on a Radeon 610M.
         igpu = config["gpt-oss-20b-igpu-32k"]
@@ -199,18 +196,18 @@ class ProfileTests(unittest.TestCase):
         self.assertIn('"reasoning_effort":"low"', igpu["chat-template-kwargs"].replace(" ", ""))
         # Every profile on weights with a projector loads it, except the
         # ones that opt out; the Q6 weights share the Q4 projector file.
-        text_only = {"qwen3.8-27b-q4-mtp-256k", "qwen3.8-27b-q4-mtp-3x48k"}
+        text_only = {"qwen3.8-27b-q4-mtp-3x56k"}
         for record in rendered:
             if record.loadable:
                 weights = self.weights_catalog[record.profile.weights]
                 expected = weights.mmproj is not None and record.profile.name not in text_only
                 self.assertEqual("mmproj" in config[record.profile.name], expected, record.profile.name)
         self.assertEqual(mtp["mmproj"], f"/models/{QWEN_Q4_PROJECTOR}")
-        self.assertEqual(config["qwen3.8-27b-q6-mtp-80k"]["mmproj"], mtp["mmproj"])
+        self.assertEqual(config["qwen3.8-27b-q6-mtp-96k"]["mmproj"], mtp["mmproj"])
         # The Flash-Next profiles reuse the 27B's patched template, which
         # their file embeds, and never draft with MTP.
         flash = config["qwen3.8-flash-next-q4-128k"]
-        self.assertEqual(flash["chat-template-file"], config["qwen3.8-27b-q4-mtp-2x112k"]["chat-template-file"])
+        self.assertEqual(flash["chat-template-file"], config["qwen3.8-27b-q4-mtp-2x128k"]["chat-template-file"])
         self.assertNotIn("spec-type", flash)
         # One entry per loadable profile in each agent's list, no per-effort
         # entries: the agents switch effort per turn.
@@ -236,7 +233,7 @@ class ProfileTests(unittest.TestCase):
         rendered, _, output = self.render(self.config_with_cases(case=case))
         config = read_ini(output / "models.ini")
         section = config["case"]
-        sibling = config["qwen3.8-27b-q4-mtp-2x112k"]
+        sibling = config["qwen3.8-27b-q4-mtp-2x128k"]
         self.assertEqual(
             (section["model"], section["chat-template-file"]), (sibling["model"], sibling["chat-template-file"])
         )
@@ -323,10 +320,10 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(list(config), ["*", *GPT_OSS_PROFILES])
         self.assertNotIn("load-on-startup", (output / "models.ini").read_text(encoding="utf-8"))
         states = {item.profile.name: item for item in rendered}
-        self.assertFalse(states["qwen3.8-27b-q4-mtp-2x112k"].loadable)
-        self.assertEqual(states["qwen3.8-27b-q4-mtp-2x112k"].missing, [QWEN_Q4_WEIGHTS, QWEN_Q4_PROJECTOR])
+        self.assertFalse(states["qwen3.8-27b-q4-mtp-2x128k"].loadable)
+        self.assertEqual(states["qwen3.8-27b-q4-mtp-2x128k"].missing, [QWEN_Q4_WEIGHTS, QWEN_Q4_PROJECTOR])
         self.assertTrue(states["gpt-oss-20b-2x128k"].loadable)
-        self.assertIn(f"qwen3.8-27b-q4-mtp-2x112k: skipped (missing {QWEN_Q4_WEIGHTS}, {QWEN_Q4_PROJECTOR})", stdout)
+        self.assertIn(f"qwen3.8-27b-q4-mtp-2x128k: skipped (missing {QWEN_Q4_WEIGHTS}, {QWEN_Q4_PROJECTOR})", stdout)
         self.assertIn(f"Rendered {len(GPT_OSS_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into", stdout)
         self.assertEqual(profiles.rendered_model_ids(output), set(GPT_OSS_PROFILES))
         pi_models = read_json(output / "agents" / "pi" / "models.json")
@@ -362,7 +359,7 @@ class ProfileTests(unittest.TestCase):
         states = {item.profile.name: item for item in rendered}
         self.assertEqual(states["default"].missing, [QWEN_Q4_PROJECTOR])
         self.assertTrue(states["text"].loadable)
-        self.assertTrue(states["qwen3.8-27b-q4-mtp-256k"].loadable)
+        self.assertTrue(states["qwen3.8-27b-q4-mtp-3x56k"].loadable)
         self.assertIn(f"default: skipped (missing {QWEN_Q4_PROJECTOR})", stdout)
         self.profile_error(gpt + "mmproj = true\n", 'mmproj needs weights with a file of role = "mmproj"')
         self.profile_error(PROFILE_HEAD + 'mmproj = "yes"\n', "mmproj must be true or false")
@@ -469,7 +466,7 @@ class ProfileTests(unittest.TestCase):
         rendered, stdout, output = self.render(config_dir)
         states = {item.profile.name: item for item in rendered}
         self.assertEqual((states["gpt-oss-20b-2x128k"].loadable, states["gpt-oss-20b-2x128k"].wait), (False, wait))
-        self.assertTrue(states["qwen3.8-27b-q4-mtp-2x112k"].loadable)
+        self.assertTrue(states["qwen3.8-27b-q4-mtp-2x128k"].loadable)
         self.assertIn(f"gpt-oss-20b-2x128k: {wait}\n", stdout)
         self.assertIn(
             f"Rendered {len(LOADABLE_PROFILES) - len(GPT_OSS_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into",

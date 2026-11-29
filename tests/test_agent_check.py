@@ -151,6 +151,14 @@ class AgentCheckTests(unittest.TestCase):
         lines = self.run_check()
         self.assertRegex(lines, r"\[(ok|fail)\] the container has ")
 
+    def test_without_the_model_server_the_endpoint_is_not_probed(self) -> None:
+        # Compose sets the profile empty with LLM_MODEL_SERVER=false.
+        lines = self.run_check(TOKENCRATE_PROFILE="")
+        self.assertIn("[info] no local model server (LLM_MODEL_SERVER=false); the model endpoint is not probed", lines)
+        self.assertNotIn("model endpoint is reachable", lines)
+        self.assertNotIn("model endpoint is not reachable", lines)
+        self.assertIn("[ok] model endpoint is reachable", self.run_check(TOKENCRATE_PROFILE="fixture"))
+
     def test_the_report_says_when_no_ui_was_running(self) -> None:
         # An empty target list passes the UI probes vacuously; the report
         # must say so instead of reading as a tested boundary.

@@ -3,6 +3,6 @@
   "private": true,
   "description": "The rpiv-todo extension for pi, pinned by the lockfile; pi provides the peer packages.",
   "dependencies": {
-    "@juicesharp/rpiv-todo": "2.15.0"
+    "@juicesharp/rpiv-todo": "2.16.0"
   }
 }

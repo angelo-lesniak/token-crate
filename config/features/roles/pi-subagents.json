@@ -14,6 +14,7 @@
     "control-overrides",
     "extension-bindings",
     "external-machines",
+    "session-sharing",
     "workflow-scripts"
   ],
   "scheduledRuns": {

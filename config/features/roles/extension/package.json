@@ -1,9 +1,10 @@
 {
   "name": "tokencrate-roles",
   "private": true,
-  "description": "pi-subagents' extension loaded as a local pi package without its skills and prompts, the work extension, and the role definitions as package agents.",
+  "description": "pi-subagents' extension loaded as a local pi package without its skills and prompts, the work extension, the /project prompt template, and the role definitions as package agents.",
   "pi": {
     "extensions": ["../node_modules/pi-subagents/bundle/index.js", "./work/index.js"],
+    "prompts": ["./prompts"],
     "subagents": {
       "agents": ["./agents"]
     }

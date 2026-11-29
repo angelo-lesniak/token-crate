@@ -1,0 +1,20 @@
+schema = 1
+description = "After an `rg` or `grep` for one identifier, the references the language server finds on lines the search cannot match, such as calls through renamed imports and re-exports, appended to the search's result; TypeScript and JavaScript with web, C# with dotnet, and pi-lens's declared servers"
+# No note and no tool: Qwen3.8-27B called neither pi-lens's navigation
+# tools nor an `lsp` command its note named, and searched with `rg`
+# instead, so the references arrive in the result it reads.
+pi_packages = ["refs"]
+# The last lines run a search through the extension against
+# typescript-language-server, when web is selected: the call reached only
+# through a renamed re-export must be appended.
+check = [
+  '''node --input-type=module -e 'const on = {}; (await import("/opt/tokencrate/features/refs/refs/index.js")).default({ on: (name, handler) => (on[name] = handler), appendEntry() {} }); if (Object.keys(on).join() !== "tool_result") process.exit(1)'''',
+  'command -v typescript-language-server >/dev/null || { echo "the refs extension loads; without web it has no TypeScript server"; exit 0; }',
+  '''printf '{"include": ["*.ts"]}\n' > tsconfig.json''',
+  '''printf 'export function rate(kg: number) {\n  return kg * 2;\n}\n' > rates.ts''',
+  '''printf 'export { rate as price } from "./rates";\n' > index.ts''',
+  '''printf 'import { price } from "./index";\nexport const total = price(3);\n' > total.ts''',
+  '''out=$(node --input-type=module -e 'const { execSync } = await import("node:child_process"); const on = {}; (await import(process.argv[1])).default({ on: (name, handler) => (on[name] = handler), appendEntry() {} }); const command = "rg -n rate"; const output = execSync(command, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); const result = await on.tool_result({ toolName: "bash", toolCallId: "c", input: { command }, content: [{ type: "text", text: output }], structuredContent: { output, exit_code: 0 } }, { cwd: process.cwd() }); console.log(result?.content.at(-1).text ?? "")' /opt/tokencrate/features/refs/refs/index.js)''',
+  'grep -qxF "total.ts:2:export const total = price(3);" <<<"$out" || { echo "$out"; echo "the refs extension appended no call through the renamed re-export"; exit 1; }',
+  'echo "the refs extension appends a call that rg cannot match, reached through a renamed re-export"',
+]

@@ -36,6 +36,7 @@ so select a local Docker context or Podman connection first.
 | --- | --- |
 | `LLM_DEVICE`, `LLM_AMD_BACKEND`, `GPU_DEVICE`, `LLM_TMPFS_SIZE`, `LLM_PIDS_LIMIT`, `RESTART_POLICY` | The next `up`, which recreates the llama container |
 | `LLM_JUDGE_DEVICE` | The next `up` for the judge service; the next `agent`, `ui`, or `smoke --agent` start for how long the judge feature waits |
+| `LLM_MODEL_SERVER` | The next command ([Without a local model](agents.md#without-a-local-model)); a running llama service keeps running until `down` |
 | `LLM_DASHBOARD`, `LLM_DASHBOARD_PORT`, `LLM_MEMORY_SERVER`, `LLM_JUDGE_SERVER` | The next `up`; `up` with a service off leaves a running one in place, and `down` removes it. `agent pi --memory` reads `LLM_MEMORY_SERVER` at its start |
 | `COMPOSE_PROJECT_NAME` | The next command, which addresses a new project and leaves the old project's containers running on their ports; run `down` before changing it |
 | `LLM_PORT` | The next `up`; `status`, `smoke`, and `bench` use the new value at once, so run `up` first |
@@ -48,8 +49,8 @@ so select a local Docker context or Podman connection first.
 ## Devices
 
 `LLM_DEVICE` sets the device of the model server, and `LLM_JUDGE_DEVICE`
-the device of the [judge service](#memory-server-and-judge-service),
-`cpu` by default. Each device runs the llama.cpp image of its backend,
+the device of the [judge service](#memory-server-and-judge-service).
+Each device runs the llama.cpp image of its backend,
 all of one pinned build ([Pins](#pins)):
 
 | Device | Backend | The container gets |
@@ -61,15 +62,14 @@ all of one pinned build ([Pins](#pins)):
 With `LLM_AMD_BACKEND=auto` (the default), the backend is ROCm when your
 user can open `/dev/kfd` and the GPU's gfx target is one the ROCm image
 is built for (`ROCM_GFX_TARGETS` in
-[`tokencrate/devices.py`](../tokencrate/devices.py)), else Vulkan. An
-integrated Radeon 610M (gfx1036) runs Vulkan; `doctor` names the
-backend and why, and fails `LLM_AMD_BACKEND=rocm` for a gfx target the
-image is not built for: on the 610M, the ROCm model load exits with
-status 1 and no error message. Through Vulkan, the 610M runs
-`qwen3.8-27b-q4-mtp-128k` with MTP drafting and the projector, but at
-about 2 tokens/s, too slow for agent work. The ROCm image is a
-7.7 GB download and takes 21.4 GiB of disk; set
-`LLM_AMD_BACKEND=vulkan` to avoid it.
+[`tokencrate/devices.py`](../tokencrate/devices.py)), else Vulkan.
+`doctor` names the backend and why, and fails `LLM_AMD_BACKEND=rocm`
+for a gfx target the image is not built for, such as the integrated
+Radeon 610M (gfx1036), where the ROCm model load exits without an error
+message. Through Vulkan, the 610M runs `qwen3.8-27b-q4-mtp-128k` at
+about 2 tokens/s, too slow for agent work. The ROCm image is a 7.7 GB
+download and takes about 21 GiB of disk; `LLM_AMD_BACKEND=vulkan`
+avoids it.
 
 On `amd`, `up` refuses a host with no AMD render node, or with several.
 For a node that not everyone may open, your user must be in its group
@@ -107,22 +107,19 @@ services beside the model server: Grafana on `LLM_DASHBOARD_PORT`,
 VictoriaMetrics, which keeps the samples under `data/dashboard/victoria/`
 for 90 days, an exporter for the model server's counters, and, with
 `LLM_DEVICE=nvidia`, NVIDIA's dcgm-exporter, without which the GPU panels
-show no data. The exporter reads the counters of the profile the router
-reports loaded and asks with `autoload=false`, so a profile that unloads
-between those two requests stays unloaded. It is also Grafana's only
-way to the samples: a query gate that forwards the Prometheus read
-paths and refuses everything else.
+show no data. The exporter never loads a profile, and it is Grafana's
+only way to the samples: a query gate that forwards the Prometheus read
+paths and refuses everything else, writes and deletions included.
 
-Grafana has no password: anyone on this host can read the dashboards
-and query the samples as an anonymous viewer. Viewers cannot change
-anything: the login form and basic authentication are off, and the
-query gate refuses writes and deletions. A dashboard is a JSON file
-under `config/dashboard/grafana/dashboards/`; after editing or adding
-one, run `down`, then `up`. [Privacy and
+Grafana has no password: anyone on this host can read the dashboards and
+query the samples as an anonymous viewer. Viewers cannot change
+anything: the login form and basic authentication are off. A dashboard
+is a JSON file under `config/dashboard/grafana/dashboards/`; after
+editing or adding one, run `down`, then `up`. [Privacy and
 containment](privacy.md#telemetry-switches) lists what TokenCrate
-switches off in Grafana. Without the dashboard, the
-live panel of [`stats --serve`](cli.md#stats) shows the same counters
-for the last ten minutes.
+switches off in Grafana. Without the dashboard, the live panel of
+[`stats --serve`](cli.md#stats) shows the same counters for the last ten
+minutes.
 
 ## Memory server and judge service
 
@@ -132,41 +129,34 @@ about 2 GB of RAM while idle and on Docker needs UID 1000, which
 `doctor` checks. [Networks](privacy.md#networks) says which sessions
 reach each service.
 
-The judge service runs Kev-4B on `LLM_JUDGE_DEVICE` ([Devices](#devices)).
-Its answer to whether a run may end (a prompt of about 3,500 tokens)
-took about 0.3 s on an RTX 5090, 15 s on the 16 cores of a Ryzen 9
-7950X and 24 s beside 16 busy processes, and 59 s on its Radeon 610M;
-an agent run waits for that answer before it ends. In pi sessions beside
-`qwen3.8-27b-q4-mtp-128k` on the RTX 5090, a judge request took a median
-of 6 s and at most 23 s on the 7950X (0.06 s and 0.37 s on the card),
-none failed, and the model generated ~160 tokens/s with the judge on
-either device; back-to-back judge requests on the card cut that to ~100.
-The judge feature waits up to 5 s for an answer on `nvidia`, 60 s on
-`cpu`, and 180 s on `amd`, skips a check that takes longer, and stops
-asking the judge after three failed requests in a row.
-
-The judge runs on `cpu` unless `LLM_JUDGE_DEVICE` names a GPU: its
-answers stay within the wait there, the judge feature caps what it
-sends, so an answer takes no longer late in a session, and the card's
-memory goes to the model's context. A judge on `nvidia` needs a profile
-of 28 GiB or less on a 32 GB card ([Included
-profiles](models.md#included-profiles)); with the default profile,
-`doctor` and `up` fail and name the remedies.
+The judge service runs Kev-4B on `LLM_JUDGE_DEVICE` ([Devices](#devices)),
+`cpu` by default, so that the card's memory goes to the model's
+context. An agent run waits for the judge's answer before it ends: the
+answer to whether a run may end, a prompt of about 3,500 tokens that
+the judge feature caps, takes about 0.3 s on an RTX 5090, 20 s on the
+16 cores of a Ryzen 9 7950X, longer beside a busy CPU, and 60 s on a
+Radeon 610M. The judge feature waits up to 5 s for an answer on
+`nvidia`, 60 s on `cpu`, and 180 s on `amd`, skips a check that takes
+longer, and stops asking the judge after three failed requests in a
+row. The model generates as fast with the judge on either device,
+except during back-to-back judge requests on the card: ~100 instead of
+~160 tokens/s on `qwen3.8-27b-q4-mtp-128k`.
 
 `doctor` counts the judge's memory on its device: 4 GiB of the card on
 `nvidia`, 5 GiB on `amd`, and 6 GiB of system memory on `cpu`
 ([what `vram_gib` is compared with](models.md#write-a-profile-for-another-card)).
-With the judge in the model server's memory (on the same GPU, both on
-`cpu`, or on `cpu` beside an integrated AMD GPU), `doctor` checks that
-room beside the default profile only, so `up` with
-`LLM_JUDGE_SERVER=true` refuses an empty `LLM_DEFAULT_PROFILE`; on the
-same GPU it also loads the default profile in place of any other one the
-running router holds before it starts the judge. A request that names a profile without room
-for the judge ([above 28 GiB](models.md#included-profiles) on a 32 GB
-card) while the judge runs makes the router load that profile beside
-it, where it is expected to fail to load. To use such a profile, run
-`down`, then `up` with `LLM_JUDGE_DEVICE=cpu`, which leaves the card to
-the profile, or `LLM_JUDGE_SERVER=false`.
+A judge on `nvidia` needs a profile of 28 GiB or less on a 32 GB card
+([Included profiles](models.md#included-profiles)); with the default
+profile, `doctor` and `up` fail and name the remedies. When the judge
+shares the model server's memory (the same GPU, both on `cpu`, or `cpu`
+beside an integrated AMD GPU), `doctor` checks the room beside the
+default profile only, so `up` with `LLM_JUDGE_SERVER=true` refuses an
+empty `LLM_DEFAULT_PROFILE` and, on the same GPU, loads the default in
+place of another profile ([`up`](cli.md#up)). A request for a profile
+without room for the judge while the judge runs makes the router load
+it beside the judge, where it is expected to fail. To use such a
+profile, run `down`, then `up` with `LLM_JUDGE_DEVICE=cpu` or
+`LLM_JUDGE_SERVER=false`.
 
 ## Storage layout
 

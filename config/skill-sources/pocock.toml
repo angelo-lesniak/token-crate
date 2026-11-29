@@ -1,10 +1,10 @@
 schema = 1
 description = "Seventeen engineering and productivity skills from mattpocock/skills (MIT)"
 repository = "https://github.com/mattpocock/skills"
-commit = "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d"
+commit = "bbadaa631c37af594e5a05c9cefacd9956136b18"
 license = "MIT"
 
-# Pinned at main, 2026-10-31. Refresh with:
+# Pinned at main, 2026-11-28. Refresh with:
 #   bash bin/tokencrate skills status pocock
 # and recompute the digests for a new commit as CONTRIBUTING.md describes.
 #
@@ -60,7 +60,7 @@ requires = ["grilling", "domain-modeling", "prototype", "research", "setup-matt-
 [[skill]]
 name = "domain-modeling"
 path = "skills/engineering/domain-modeling"
-sha256 = "3893125a434182ce7074765feda519e6b71abe18cafae97d818b586199110001"
+sha256 = "11344df85955eb80b55113adb71aab3bbfc41a7e07a5eb46d8abf2a7a2ee32b2"
 
 [[skill]]
 name = "codebase-design"

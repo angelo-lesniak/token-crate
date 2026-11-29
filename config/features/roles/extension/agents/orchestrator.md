@@ -16,8 +16,8 @@ You coordinate one area; workers change code, reviewers check it, scouts read. Y
 Start: read your brief, `work/areas/<area>/SCOPE.md`, your architecture section, `work/areas/<area>/STATE.md` if present, `work/PROJECT.md`; run `git log --oneline -10`, `git status`, and the verify command with its output in a file. Trust files and git over the brief.
 
 Loop over your area's tasks:
-1. `work.mjs ready`; `work.mjs set <id> doing`. Dispatch a `worker` with a brief of at most 20 lines: `Role: worker`, the task file path ("read it first; it is your requirements"), the `work.mjs` command, one line on where it fits, the decisions and interfaces it needs.
-2. `DONE`: dispatch a `reviewer` with the worker's `FILES:` line. `DONE_WITH_CONCERNS`: rule (`work.mjs decide ... --area <area> --ruling`) only if a concern changes the plan, then a reviewer. `NEEDS_CONTEXT`: `work.mjs note <id> "<answer>"`, dispatch again. `BLOCKED`: split, decide, or escalate; never re-send the same brief.
+1. `work.mjs ready`. Dispatch a `worker` with a brief of at most 20 lines: the lines `work.mjs brief <id> worker` prints, unchanged, one line on where it fits, the decisions and interfaces it needs. The worker moves the task to `doing`.
+2. `DONE`: dispatch a `reviewer` with the lines of `work.mjs brief <id> reviewer` and the worker's `FILES:` line. `DONE_WITH_CONCERNS`: rule (`work.mjs decide ... --area <area> --ruling`) only if a concern changes the plan, then a reviewer. `NEEDS_CONTEXT`: `work.mjs note <id> "<answer>"`, dispatch again. `BLOCKED`: split, decide, or escalate; never re-send the same brief.
 3. `pass`: `work.mjs set <id> done`, update your STATE.md, commit the files in `FILES:` and `work/` with the task id. `fail`: `work.mjs set <id> doing --note "<reason>"`, dispatch a worker again; after three dispatches of one task split, change, or drop it.
 4. Nothing ready and nothing `doing` or `review`: return.
 Two children at once only when their files do not overlap; never a reviewer on files a worker is still writing; `async: false` with a `tasks` list.

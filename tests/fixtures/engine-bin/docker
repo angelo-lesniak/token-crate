@@ -3,7 +3,7 @@
 makes and records every `compose` invocation on stdout so tests can check the
 routing; no container ever runs. Behaves as `podman` or `docker` from its
 own file name. Controls (environment variables):
-  FAKE_ENGINE_LLAMA_RUNNING=true    `ps` lists one running llama container
+  FAKE_ENGINE_LLAMA_RUNNING=true    `ps` lists one running llama container (10.89.0.3 on the default network)
   FAKE_ENGINE_UI=<name>           `ps` lists that UI's pair (FAKE_ENGINE_UI_PORT its published port,
                                     FAKE_ENGINE_UI_EGRESS=1 the egress label on its UI container)
   FAKE_ENGINE_CONFIG_SHA256=<digest>  `inspect` reports this config label (default: rendered digest, or empty if absent)
@@ -60,6 +60,7 @@ def trace(kind):
         f"sha={os.environ.get('TOKENCRATE_CONFIG_SHA256', 'unset')} "
         f"skills={os.environ.get('TOKENCRATE_SKILLS', 'unset')} "
         f"pids={os.environ.get('TOKENCRATE_AGENT_PIDS_LIMIT', 'unset')} "
+        f"model_list={os.environ.get('TOKENCRATE_PI_MODEL_LIST', 'unset')} "
         f"{credentials()} args=" + " ".join(shlex.quote(item) for item in arguments)
     )
 
@@ -135,6 +136,10 @@ elif first == "inspect":
                 }
             )
         )
+    elif arguments[2] == "{{json .NetworkSettings.Networks}}" and arguments[-1] == "fake-llama-container":
+        project = os.environ.get("COMPOSE_PROJECT_NAME", "tokencrate")
+        addresses = {"default": "10.89.0.3", "agents": "10.89.1.3"}
+        print(json.dumps({f"{project}_{network}": {"IPAddress": ip} for network, ip in addresses.items()}))
     elif "io.tokencrate.config-sha256" in arguments[2]:
         # The CLI runs from the scratch checkout; the fixture engine lives
         # in the source checkout and can also be invoked from a project dir.

@@ -99,7 +99,9 @@ export class StallCheck {
     const calls = this.#attempts.map(({ target, ...attempt }) => attempt);
     const answers = await this.#judge.ask({ request, calls }, QUESTIONS, { signal });
     if (!answers) return undefined;
-    const advise = answers.sameStrategy?.noul >= 0.9 && answers.progress?.noul < 0.5;
+    // Kev-4B rates scripted repeats without progress 0.72 to 0.88 on
+    // sameStrategy and 0.04 to 0.12 on progress; 0.75 steers on most.
+    const advise = answers.sameStrategy?.noul >= 0.75 && answers.progress?.noul < 0.5;
     this.#report.answered("stall", answers, advise);
     if (!advise) return undefined;
     // The next steer rests on failures after this one.

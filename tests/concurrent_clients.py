@@ -264,10 +264,10 @@ exit "$fail"
                 print(f"containment: {name}, egress={egress}, targets={targets}", flush=True)
         assert before == stable_identity()
         # A failed custom UI launch leaves the running UI available.
-        failing = root / "local/features/concurrent-failure"
+        failing = root / "local/uis/concurrent-failure"
         failing.mkdir(parents=True)
         try:
-            (failing / "feature.toml").write_text(
+            (failing / "ui.toml").write_text(
                 'schema = 1\ndescription = "Failure fixture"\n[ui]\ncommand = "false"\nport = 15555\n'
                 'state = ".concurrent-failure"\n'
             )

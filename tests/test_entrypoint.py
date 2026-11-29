@@ -98,7 +98,7 @@ class EntrypointTests(unittest.TestCase):
         self.assertIn("*", result.stdout)
         self.assertTrue((self.home / ".agents" / "skills").is_symlink())
         settings = self.settings()
-        self.assertIs(settings["enableInstallTelemetry"], False)
+        self.assertIs(settings["enableAnalytics"], False)
         self.assertEqual((settings["defaultProvider"], settings["defaultModel"]), ("tokencrate", "fixture-profile"))
         self.assertTrue((self.home / ".pi" / "agent" / "models.json").is_file())
         self.assertEqual(before, sorted(str(path) for path in self.project.rglob("*")))
@@ -138,6 +138,26 @@ class EntrypointTests(unittest.TestCase):
         overrides = self.settings()["compaction"]["modelOverrides"]
         self.assertEqual(overrides["tokencrate/small-profile"], written)
         self.assertEqual(overrides["tokencrate/fixture-profile"], {"reserveTokens": 20480, "keepRecentTokens": 20000})
+
+    def test_a_session_with_a_route_out_trusts_no_host_in_the_guard(self) -> None:
+        # The guard feature's seed, as its build step installs it.
+        seeded = self.image / "home-seed" / ".pi" / "agent" / "pi-warden" / "config.json"
+        seeded.parent.mkdir(parents=True)
+        shutil.copy(SOURCE_ROOT / "config" / "features" / "guard" / "pi-warden.json", seeded)
+        shipped = json.loads(seeded.read_text())
+        self.assertEqual(shipped["taint"]["allowHosts"], ["llama", "judge", "hindsight"])
+        written = self.home / ".pi" / "agent" / "pi-warden" / "config.json"
+        for egress, hosts in (("", shipped["taint"]["allowHosts"]), ("1", [])):
+            with self.subTest(egress=egress):
+                result = self.run_entrypoint("pi", "true", TOKENCRATE_EGRESS=egress)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                config = json.loads(written.read_text())
+                self.assertEqual(config["taint"]["allowHosts"], hosts)
+                self.assertEqual({**config, "taint": shipped["taint"]}, shipped)
+        # Without the guard there is nothing to change.
+        seeded.unlink()
+        self.assertEqual(self.run_entrypoint("pi", "true", TOKENCRATE_EGRESS="1").returncode, 0)
+        self.assertFalse(written.exists())
 
     def test_without_an_image_package_list_no_package_is_configured(self) -> None:
         self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
@@ -182,7 +202,6 @@ class EntrypointTests(unittest.TestCase):
             # The image's privacy switches (services/agents/Dockerfile and the
             # features' ENV lines) and the variables that load code into node.
             ("PI_OFFLINE=0\n", "sets PI_OFFLINE"),
-            ("PI_TELEMETRY=1\n", "sets PI_TELEMETRY"),
             ("PI_SKIP_VERSION_CHECK=0\n", "sets PI_SKIP_VERSION_CHECK"),
             ("PI_LENS_DISABLE_TOOL_INSTALL=0\n", "sets PI_LENS_DISABLE_TOOL_INSTALL"),
             ("DOTNET_CLI_TELEMETRY_OPTOUT=0\n", "sets DOTNET_CLI_TELEMETRY_OPTOUT"),
@@ -230,6 +249,23 @@ class EntrypointTests(unittest.TestCase):
                     (settings["defaultProvider"], settings["defaultModel"]), ("tokencrate", "fixture-profile")
                 )
                 self.assertEqual(settings.get("subagents"), expected)
+
+    def test_without_a_profile_pi_gets_no_default_model_and_its_subagents_inherit_the_session_model(self) -> None:
+        # LLM_MODEL_SERVER=false: the wrapper mounts a list with no provider,
+        # and pi picks the default model of a provider with a key.
+        (self.generated / "models.json").write_text('{"providers": {}}\n')
+        (self.prefix / "etc" / "tokencrate" / "cloud-keys").write_text("OPENAI_API_KEY=sk\n")
+        result = self.run_entrypoint("pi", "true", TOKENCRATE_PROFILE="", TOKENCRATE_CLOUD="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        settings = self.settings()
+        for key in ("defaultProvider", "defaultModel", "subagents"):
+            self.assertNotIn(key, settings)
+        self.assertEqual(settings["compaction"]["modelOverrides"], {})
+        written = json.loads((self.home / ".pi" / "agent" / "models.json").read_text())
+        self.assertEqual(written, {"providers": {}})
+        # oh-my-pi has no cloud models here, so it still needs a profile.
+        omp = self.run_entrypoint("omp", "true", TOKENCRATE_PROFILE="")
+        self.assertIn("TOKENCRATE_PROFILE must name a rendered profile", omp.stderr)
 
     def test_children_get_the_listed_features_extensions_and_their_roles_tools(self) -> None:
         # A roles child loads no extension of the session; child-tools.json

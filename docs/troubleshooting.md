@@ -110,6 +110,14 @@ until a request exceeds the slot; on a 64K slot the same project ran
 without a compaction. Use a profile with a 128K slot for agent work that
 reads files; the 32K profiles suit short tasks.
 
+## A `bash` call never ends
+
+pi's `bash` tool has no default timeout, and a command that opens its
+own terminal, such as `script` or `ssh -t`, waits there although the
+tool's stdin is closed. Press Escape to abort the call. With `guard`
+selected, a call that sets no timeout ends after ten minutes
+([Shipped features](features.md#shipped-features)).
+
 ## A reply ends with `length` and no answer
 
 At `xhigh` the model can spend the whole reply budget on reasoning and
@@ -129,11 +137,11 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
   restarts. The reasons are a name that does not resolve (`up` did not
   run with `LLM_JUDGE_SERVER=true`), a server that does not serve
   `kev-4b`, and three failed requests in a row (refused, dropped, timed
-  out, or an HTTP error). On `cpu` and `amd` a check takes seconds to a
-  minute, and one that outlasts the wait of the judge's device (60 s on
-  `cpu`, 180 s on `amd`) counts as failed; a busy CPU slows the judge on
-  `cpu`. A judge that is restarting fails for a moment;
-  one still loading is asked at the next check. A session or UI with a
+  out, or an HTTP error). A check that outlasts the [wait for the
+  judge's device](configuration.md#memory-server-and-judge-service)
+  counts as failed; a busy CPU slows a judge on `cpu`. A judge that is
+  restarting fails for a moment; one still loading is asked at the next
+  check. A session or UI with a
   route out keeps the judge address it got at its start, and a recreated
   judge gets a new one: after the judge is recreated, restart such a
   session to get the judge back. The transcript holds the

@@ -44,7 +44,7 @@ function session() {
     const parts = calls.map(([name, args]) => ({ type: "toolCall", id: `c${++ids}`, name, arguments: args }));
     const message = { role: "assistant", content: parts };
     const before = { steers: steers.length, notices: notices.length, aborts, entries: entries.length };
-    const outcome = { block: false, terminate: false, notes: [], reasons: [], terminated: [] };
+    const outcome = { block: false, terminate: false, notes: [], reasons: [], terminated: [], inputs: [] };
     handlers.message_end({ message }, ctx);
     const toolResults = [];
     calls.forEach(([name, args, result], index) => {
@@ -54,7 +54,10 @@ function session() {
         toolResults.push({ toolCallId: id, content, isError: true });
         return;
       }
-      const decision = handlers.tool_call({ toolName: name, toolCallId: id, input: args }, ctx);
+      // pi passes a copy of the arguments, which tool_call may change.
+      const input = structuredClone(args);
+      outcome.inputs.push(input);
+      const decision = handlers.tool_call({ toolName: name, toolCallId: id, input }, ctx);
       if (decision?.block) {
         outcome.block = true;
         outcome.terminate ||= Boolean(decision.terminate);
@@ -64,7 +67,7 @@ function session() {
         return;
       }
       outcome.terminated.push(false);
-      const event = { toolName: name, toolCallId: id, input: args, content, isError: Boolean(result.isError) };
+      const event = { toolName: name, toolCallId: id, input, content, isError: Boolean(result.isError) };
       if (result.structuredContent) event.structuredContent = result.structuredContent;
       const patch = handlers.tool_result(event, ctx);
       if (patch) {
@@ -307,6 +310,20 @@ const editOf = (oldText, result) => ["edit", { path: "src/a.ts", edits: [{ oldTe
   out.afterChildren = s.turn([failingEdit(1)]);
 }
 
+// A bash call without a timeout gets the guard's, a tool's own call too.
+{
+  const s = session();
+  const timeoutOf = (call) => s.turn([call]).inputs[0].timeout ?? null;
+  const nested = { command: "make" };
+  s.child("bash", nested, ok("done"));
+  out.timeouts = [
+    timeoutOf(["bash", { command: "make" }, ok("done")]),
+    timeoutOf(["bash", { command: "make", timeout: 3600 }, ok("done")]),
+    timeoutOf(["read", { path: "a.txt" }, ok("text")]),
+    nested.timeout,
+  ];
+}
+
 console.log(JSON.stringify(out));
 """
 
@@ -349,6 +366,8 @@ class LoopGuardTests(unittest.TestCase):
         self.assertEqual(self.terminated(turns), [8, 9])
         self.assertIn("same `bash` call 5 times in a row", turns[4]["reasons"][0])
         self.assertIn("Do not repeat it.", turns[4]["reasons"][0])
+        # The call as the model sent it, without the timeout the guard adds.
+        self.assertIn('{"command":"./status.sh"}', turns[4]["reasons"][0])
         self.assertIn("stopped the run", turns[7]["reasons"][0])
         self.assertEqual(turns[7]["notices"], ["loop guard: the same bash call came 8 times in a row; the run stops"])
         self.assertEqual(self.steered(turns), [])
@@ -493,6 +512,9 @@ class LoopGuardTests(unittest.TestCase):
     def test_a_resumed_session_counts_its_earlier_interventions(self) -> None:
         self.assertEqual(self.out["resumed"], "guard: 2 reminders, 1 steer")
         self.assertEqual(self.out["fresh"], "guard: watching")
+
+    def test_a_bash_call_without_a_timeout_gets_ten_minutes(self) -> None:
+        self.assertEqual(self.out["timeouts"], [600, 3600, None, 600])
 
     def test_calls_a_tool_issues_are_ignored(self) -> None:
         self.assertEqual(self.out["children"], [None] * 1200)

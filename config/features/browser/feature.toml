@@ -1,5 +1,5 @@
 schema = 1
-description = "Playwright 1.65.0 with its Chromium, Firefox, and WebKit builds, the `playwright-cli` command, @playwright/test, and Xvfb for headed runs"
+description = "Playwright 1.65.1 with its Chromium, Firefox, and WebKit builds, the `playwright-cli` command, @playwright/test, and Xvfb for headed runs"
 brings = "@playwright/test 1.65, Chromium, Firefox, WebKit"
 skills = ["playwright/playwright-cli"]
 # Each browser runs dozens of processes and threads: `playwright test`
@@ -135,18 +135,18 @@ check = [
 ]
 note = "`playwright-cli open --browser=chromium <url>` (or `firefox`, `webkit`). Firefox WebGL, WebKit pointer lock: `--headed`, open to `close` in one `xvfb-run -a bash -c`, not `tokencrate-display run`. WebGPU: Chromium, `--config=/etc/playwright/webgpu.json`. `read` a screenshot; else `snapshot`/`eval`."
 
-# The builds of playwright-core 1.65.0 (browsers.json), from the URLs
+# The builds of playwright-core 1.65.1 (browsers.json), from the URLs
 # `playwright install` uses on Debian 13; the headless shell is what
 # @playwright/test's headless Chromium runs, and ffmpeg records videos.
 [[asset]]
-url = "https://cdn.playwright.dev/builds/cft/158.0.8127.18/linux64/chrome-linux64.zip"
-sha256 = "c6cb06e1574ac2f6c5c38e31551157fbcaa67e6366c89974084553c5a5772592"
-into = "/opt/chromium/chromium-1254"
+url = "https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-linux64.zip"
+sha256 = "370601106c1b5619aae5f06f7a3fdc60836486135934779461e2a208d777f596"
+into = "/opt/chromium/chromium-1255"
 
 [[asset]]
-url = "https://cdn.playwright.dev/builds/cft/158.0.8127.18/linux64/chrome-headless-shell-linux64.zip"
-sha256 = "18352d22cb0cdf520cbff2ad8c41391f0e02a72886cb53b0fde4bdfc4bd075d6"
-into = "/opt/chromium/chromium_headless_shell-1254"
+url = "https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-headless-shell-linux64.zip"
+sha256 = "77a6442fd3c8acd3bef9e1067fc26f5ef464277d22f0e8cb58dc3e4077a3e458"
+into = "/opt/chromium/chromium_headless_shell-1255"
 
 [[asset]]
 url = "https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1572/firefox-debian-13.zip"

@@ -83,7 +83,7 @@ class StackTests(unittest.TestCase):
         self.assertEqual(set(shipped), {"godot-game", "odin-game", "web-game"})
         self.assertEqual(
             stacks.expand(self.settings, "web-game"),
-            {"--features": "coding,metrics,guard,roles,web,browser", "--skill-sets": "game-dev", "--skills": ""},
+            {"--features": "coding,refs,metrics,guard,roles,web,browser", "--skill-sets": "game-dev", "--skills": ""},
         )
         for name in shipped:
             with self.subTest(stack=name):

@@ -245,6 +245,7 @@ class Engine:
         *args: str,
         compose_profiles: tuple[str, ...] = (),
         egress: bool = False,
+        llama_host: bool = False,
         memory_network: bool = False,
         render_node: str = "",
         model_overlays: bool = False,
@@ -271,6 +272,8 @@ class Engine:
             files += ["--file", "compose.docker.yaml"]
         if egress:
             files += ["--file", "compose.agent-egress.yaml"]
+        if llama_host:
+            files += ["--file", "compose.agent-llama.yaml"]
         if memory_network:
             files += ["--file", "compose.agent-memory.yaml"]
         group = render_group(self.name, render_node) if render_node else ""

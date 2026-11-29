@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -197,6 +198,31 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         print(f"Judge service ready for the judge feature (Kev-4B, weights {JUDGE_WEIGHTS})")
 
 
+def warn_about_stale_llama_entries(engine: Engine) -> None:
+    """Name the running sessions and UIs whose hosts entry for `llama`
+    (compose.agent-llama.yaml) holds another address than the running
+    server's, as after `up` recreated it: that address can pass to another
+    container on the default network, which would receive their
+    conversations. `up` warns and starts anyway, since the sessions belong
+    to the user."""
+    address = engine.network_address(engine.running_llama_id(), "default")
+    stale = sorted(
+        item["Name"].lstrip("/")
+        for item in engine.containers(all_states=False)
+        if any(
+            # Podman keeps `llama:<address>`; Docker Compose may write `llama=<address>`.
+            (held := re.fullmatch(r"llama[:=](.+)", entry)) and held[1] != address
+            for entry in (item.get("HostConfig") or {}).get("ExtraHosts") or []
+        )
+    )
+    if stale:
+        warn(
+            f"llama is at {address} now, but these sessions with a route out still send to its old address, "
+            f"which another container may take: {', '.join(stale)}; end each and start it again "
+            "(a UI: ui stop <name>, then ui <name> with its flags)"
+        )
+
+
 def start_dashboard(settings: Settings, engine: Engine) -> None:
     """The dashboard services beside the running model: VictoriaMetrics'
     samples live under data/dashboard, Grafana answers on loopback."""
@@ -246,7 +272,11 @@ def require_isolated_networks(engine: Engine) -> None:
     the options it was created with, so a network made without the
     overlay, or by hand under the project's name, would keep its options
     silently. `up` refuses before any download, and every agent session
-    refuses before its container starts, until the network is gone."""
+    refuses before its container starts, until the network is gone. With
+    LLM_MODEL_SERVER false `up` is refused, so the remedy is the start
+    itself, which creates the network again."""
+    again = "up" if engine.settings.model_server else "start the session again"
+    rebuild = f"Run: bash bin/tokencrate down, then {again}"
     for network in ("agents", "ui", "dashboard", "memory"):
         document = engine.network_document(network, missing_ok=True)
         if document is None:
@@ -256,21 +286,22 @@ def require_isolated_networks(engine: Engine) -> None:
             name = f"{engine.settings.project_name}_{network}"
             raise TokenCrateError(
                 f"the {network} network was not created by this Compose project; "
-                f"remove it ({engine.name} network rm {name}) and run: bash bin/tokencrate up"
+                f"remove it ({engine.name} network rm {name}), then "
+                + ("run: bash bin/tokencrate up" if engine.settings.model_server else again)
             )
         if not document.get("Internal", document.get("internal")):
-            raise TokenCrateError(f"the {network} network is not internal. Run: bash bin/tokencrate down, then up")
+            raise TokenCrateError(f"the {network} network is not internal. {rebuild}")
         if engine.name == "docker" and (gateway := engine.network_gateway(network)):
             raise TokenCrateError(
                 f"the {network} network keeps a host gateway address ({gateway}); it was created without "
-                "gateway mode isolated. Run: bash bin/tokencrate down, then up"
+                f"gateway mode isolated. {rebuild}"
             )
         if engine.name == "podman" and (interface := document.get("network_interface")):
             flag, cause = engine.bridge_forwarding(str(interface))
             if flag == "1":
                 raise TokenCrateError(
                     f"the {network} network's bridge {interface} forwards IPv4 traffic, so a session on "
-                    "another network can reach it. Run: bash bin/tokencrate down, then up"
+                    f"another network can reach it. {rebuild}"
                 )
             # No bridge exists while no container uses the network; it is
             # created with the first one. Anything else is worth a line,

@@ -29,3 +29,10 @@ enabled = false
 
 [pi_lens.tools.module_report]
 enabled = false
+
+# pi-lens starts typescript-language-server with the tsserver path alone,
+# so tsserver's typings installer would fetch types-registry and @types/*
+# from registry.npmjs.org, naming the project's dependencies, in a session
+# with a route out; pi-lens merges this into its initialize request.
+[pi_lens.lsp.serverOverrides.typescript.initializationOptions]
+disableAutomaticTypingAcquisition = true

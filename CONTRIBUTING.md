@@ -44,7 +44,9 @@ and no model, takes about a minute, and
 tool prints a `SKIPPED:` line and the gate still passes;
 `TOKENCRATE_STATIC_STRICT=1`, as in CI, makes any skip a failure. CI runs
 the gate on a clean checkout, so a check must not depend on local build
-artifacts. CI also lints the Dockerfiles with hadolint.
+artifacts. CI also lints the Dockerfiles with hadolint. It takes ripgrep,
+which the `refs` tests drive, from ripgrep's release instead of a package
+mirror; `.github/workflows/static.yml` pins both tools and the actions.
 
 ```bash
 python3 tests/integration.py
@@ -235,7 +237,7 @@ against its reason.
   card that serves the model or any other host device, which a `devices`
   list would allow. Only AMD is offered, the GPU the host validation
   used ([igpu](docs/features.md#igpu)). A model service on `amd` gets the
-  same one node, and with ROCm also `/dev/kfd`, which every ROCm process
+  same node, and with ROCm also `/dev/kfd`, which every ROCm process
   opens. Reconsider if another vendor's integrated GPU is needed or a
   feature needs a device that is not a GPU.
 - **The device is a setting per model service, not a profile key.**
@@ -263,15 +265,13 @@ against its reason.
   profile is recorded, not worked around. Reconsider if upstream ships
   the target, or a validated ROCm run needs a named system call.
 - **The judge feature's timeout follows the judge's device.** A done
-  check took 0.3 s on an RTX 5090, 15 s on the 16 cores of a Ryzen 9
-  7950X and 24 s beside 16 busy processes, and 59 s on its Radeon 610M,
+  check takes under a second on the card and up to a minute on the CPU
+  or an iGPU ([measurements](docs/configuration.md#memory-server-and-judge-service)),
   so one timeout for all would either give up on every check off the GPU
-  or let a hung judge stall each run; it waits 5 s on `nvidia`, 60 s on
-  `cpu`, and 180 s on `amd`. A judge on the CPU runs at llama.cpp's
-  default priority: with `--prio -1` or without, a competing CPU load
-  kept 61 % of its throughput beside a 16-thread judge, and the check
-  took as long. Reconsider if a non-blocking done check costs less than
-  the wait.
+  or let a hung judge stall each run. A judge on the CPU runs at
+  llama.cpp's default priority: with `--prio -1` a competing CPU load
+  kept the same 61 % of its throughput, and the check took as long.
+  Reconsider if a non-blocking done check costs less than the wait.
 - **A browser UI is built into the pi image like a feature.** It runs in
   a pi container with the selected features, and a separate forwarder
   publishes its port because Docker cannot publish a container attached
@@ -302,14 +302,19 @@ against its reason.
   service, and validation. Reconsider if GPU results show no benefit
   over pi with those features, or if oh-my-pi still cannot be
   lockfile-pinned.
-- **`coding` and `metrics` are the default features.** `coding` gives
-  a first session the tools a coding agent is expected to have without
-  choosing features, at the cost of more tools and a larger
+- **`coding`, `refs`, and `metrics` are the default features.** `coding`
+  gives a first session the tools a coding agent is expected to have
+  without choosing features, at the cost of more tools and a larger
   request body before a task starts; its value on a local model is a
-  hypothesis. `metrics` changes no request and fills the stats Timings
-  table. Reconsider after comparing plain pi and the bundle on the same
-  coding tasks with a shipped 27B profile: completion, wrong edits,
-  tokens, turns, and wall time.
+  hypothesis. `refs` adds no tool: it reaches the model in the search
+  results it reads, where the navigation tools a note named went unused
+  ([refs](docs/features.md#refs)), and stays a feature of its own, so a
+  selection can compare with and without it. `metrics` changes no
+  request and fills the stats Timings table. Reconsider after comparing
+  plain pi and the bundle on the same coding tasks with a shipped 27B
+  profile: completion, wrong edits, tokens, turns, and wall time; for
+  `refs`, if sessions with it break more files than sessions without
+  it.
 - **`roles` is the only subagent provider.** pi fails to load a second
   extension that registers the `subagent` tool, so `coding` ships none.
   Reconsider if the manifest gains a key that declares conflicting

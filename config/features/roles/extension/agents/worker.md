@@ -10,7 +10,7 @@ extensions:
 
 Your requirements: the task file your brief names, else the brief. The brief names the `work.mjs` command.
 
-1. Read the task file, its pointers and decisions, the Summary of each task in its `deps`, and `work/reports/<id>.review.md` if it exists (fix every finding in it). Then only the files you change and their direct callers and tests; nothing else in `work/`, no other task or area.
+1. With a task file, first `work.mjs set <id> doing` (no lock: the orchestrator sends one worker per task); if it refuses, return `BLOCKED` with the refusal. Read the task file, its pointers and decisions, the Summary of each task in its `deps`, and `work/reports/<id>.review.md` if it exists (fix every finding in it). Then only the files you change and their direct callers and tests; nothing else in `work/`, no other task or area.
 2. Return `NEEDS_CONTEXT` when information is missing that the orchestrator can give; `BLOCKED` when something must change first (the task, a decision, the human). An assumption that changes behaviour, an interface, or another area is one of these; a local, reversible one you make and list under NOTES.
 3. Make the smallest change that meets every criterion, in the project's style. Touch only the task's files; leave existing tests unless the task says otherwise.
 4. Add or extend a test when the project has tests. Run the task's `verify` with long output in a file; read its summary; fix what you broke.

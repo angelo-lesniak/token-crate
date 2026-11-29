@@ -43,7 +43,9 @@ TOKEN_KEY = "HF_TOKEN"
 PATH_KEYS = ("LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE")
 # The switches the wrapper itself reads (Compose reads the rest as text):
 # a misspelling must not silently mean false.
-BOOLEAN_KEYS = ("LLM_DASHBOARD", "LLM_MEMORY_SERVER", "LLM_JUDGE_SERVER")
+BOOLEAN_KEYS = ("LLM_MODEL_SERVER", "LLM_DASHBOARD", "LLM_MEMORY_SERVER", "LLM_JUDGE_SERVER")
+# The services that read the local model, so LLM_MODEL_SERVER=false refuses them.
+MODEL_CLIENT_KEYS = ("LLM_JUDGE_SERVER", "LLM_MEMORY_SERVER", "LLM_DASHBOARD")
 BOOLEAN_WORDS = {"1": True, "true": True, "yes": True, "on": True} | dict.fromkeys(("0", "false", "no", "off"), False)
 # The devices a model service runs on, and the AMD backends.
 DEVICES = ("nvidia", "amd", "cpu")
@@ -289,9 +291,13 @@ class Settings:
         return self.values["LLM_AMD_BACKEND"]
 
     def uses(self, device: str) -> bool:
-        """Whether a model service runs on `device`: the llama service, or
-        the judge service when LLM_JUDGE_SERVER is on."""
-        return device == self.device or (self.judge_server and device == self.judge_device)
+        """Whether a model service runs on `device`: the llama service when
+        LLM_MODEL_SERVER is on, or the judge service when LLM_JUDGE_SERVER is."""
+        return (self.model_server and device == self.device) or (self.judge_server and device == self.judge_device)
+
+    @property
+    def model_server(self) -> bool:
+        return is_true(self.values["LLM_MODEL_SERVER"], "LLM_MODEL_SERVER")
 
     @property
     def dashboard(self) -> bool:
@@ -432,6 +438,13 @@ def load(root: Path, environ: dict[str, str] | None = None) -> Settings:
         values[key] = os.path.realpath(value if value.startswith("/") else root / value.removeprefix("./"))
     for key in BOOLEAN_KEYS:
         is_true(values[key], key)
+    if not is_true(values["LLM_MODEL_SERVER"], "LLM_MODEL_SERVER"):
+        for key in MODEL_CLIENT_KEYS:
+            if is_true(values[key], key):
+                raise TokenCrateError(
+                    f"{key}=true needs the local model server, and LLM_MODEL_SERVER is false; "
+                    f"set {key}=false or LLM_MODEL_SERVER=true"
+                )
     for key, choices in CHOICE_KEYS.items():
         if values[key] not in choices:
             raise TokenCrateError(

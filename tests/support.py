@@ -25,6 +25,18 @@ COPIED = (
     "pins.env",
     ".env.example",
 )
+# The package the way `-m tokencrate` runs it, on a scratch host with 64 GiB
+# of system memory, 60 GiB of it available, whatever the machine running the
+# tests has: doctor reads /proc/meminfo itself, so no fake on PATH answers
+# for it the way tests/fixtures/engine-bin/nvidia-smi does for the GPU.
+SCRATCH_HOST = """\
+import sys
+from unittest import mock
+from tokencrate import cli, doctor
+memory = {"MemTotal": 64 * 1048576, "MemAvailable": 60 * 1048576}
+with mock.patch.object(doctor, "_meminfo_kb", memory.get):
+    sys.exit(cli.main(sys.argv[1:]))
+"""
 # Where compose.yaml mounts the agent home; the contract test and the
 # integration checks read the container against it.
 HOME_IN_CONTAINER = "/home/agent"
@@ -114,9 +126,10 @@ class Scratch:
         return {key: value for key, value in env.items() if value is not None}
 
     def run(self, *arguments: str, cwd: Path | None = None, **overrides: str) -> subprocess.CompletedProcess:
-        """Run the package the way the shim does and capture both streams."""
+        """Run the package the way the shim does, on the scratch host, and
+        capture both streams."""
         return subprocess.run(
-            [sys.executable, "-m", "tokencrate", *arguments],
+            [sys.executable, "-c", SCRATCH_HOST, *arguments],
             cwd=cwd or self.root,
             env=self.environment(**overrides),
             capture_output=True,

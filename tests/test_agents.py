@@ -20,6 +20,23 @@ from tests.support import SOURCE_ROOT, Scratch
 from tokencrate import TokenCrateError, agenthome, agents, env, profiles, runtime, session
 from tokencrate.features import Feature
 
+LLAMA_ADDRESS = "10.89.0.3"
+
+
+def llama_on_default_network(engine: mock.MagicMock) -> None:
+    """The mocked engine's running llama container answers LLAMA_ADDRESS on
+    the default network; every other container keeps the return value a
+    test gives network_address."""
+    engine.running_llama_id.return_value = "llama-id"
+    engine.network_address.side_effect = lambda cid, network: (
+        LLAMA_ADDRESS if (cid, network) == ("llama-id", "default") else mock.DEFAULT
+    )
+
+
+def other_addresses(engine: mock.MagicMock) -> list:
+    """The network_address calls besides the one for llama's address."""
+    return [call for call in engine.network_address.call_args_list if call.args[0] != "llama-id"]
+
 
 class ProjectDirectoryTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -306,11 +323,12 @@ class LaunchTests(unittest.TestCase):
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
         self.settings = env.load(
-            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k")
+            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
         )
         self.engine = mock.MagicMock()
         self.engine.name = "docker"
         self.engine.command.return_value.returncode = 0
+        llama_on_default_network(self.engine)
         self.prepared = mock.patch("tokencrate.session.prepare", return_value={"TOKENCRATE_PROFILE": "p"})
         self.prepared.start()
         self.addCleanup(self.prepared.stop)
@@ -354,6 +372,7 @@ class LaunchTests(unittest.TestCase):
             {
                 "compose_profiles": ("agent-pi",),
                 "egress": False,
+                "llama_host": False,
                 "memory_network": False,
                 "render_node": "",
                 "check": False,
@@ -364,6 +383,28 @@ class LaunchTests(unittest.TestCase):
         self.engine.command.assert_called_once_with("stop", "--time", "5", name, capture=True, check=False)
         # Neither the pre-flight nor the session holds the stack lock.
         self.engine.lock.assert_not_called()
+
+    def test_the_check_creates_a_missing_agents_network_before_it_reads_the_gateway(self) -> None:
+        # With no llama service (LLM_MODEL_SERVER=false) nothing else creates it.
+        self.engine.network_document.return_value = None
+        self.engine.network_gateway.return_value = "10.89.1.1"
+        self.engine.compose.return_value.returncode = 0
+        agents.agent_check(self.settings, self.engine, None, "pi", "", ui_targets="")
+        _build, first, check = self.engine.compose.call_args_list
+        self.assertEqual(first.args[-2:], ("agent-pi", "true"))
+        self.assertIn("TOKENCRATE_AGENTS_GATEWAY=10.89.1.1", check.args)
+        names = [call[0] for call in self.engine.mock_calls]
+        _, created, checked = (index for index, name in enumerate(names) if name == "compose")
+        self.assertLess(created, names.index("network_gateway"))
+        self.assertLess(names.index("network_gateway"), checked)
+
+    def test_a_failed_network_creation_ends_the_check(self) -> None:
+        self.engine.network_document.return_value = None
+        self.engine.compose.side_effect = [mock.Mock(), mock.Mock(returncode=125)]
+        with self.assertRaisesRegex(TokenCrateError, r"creates the agents network failed \(status 125\)"):
+            agents.agent_check(self.settings, self.engine, None, "pi", "", ui_targets="")
+        self.assertEqual(self.engine.compose.call_count, 2)
+        self.engine.network_gateway.assert_not_called()
 
     def test_the_check_names_its_container_and_removes_its_scratch_after_the_stop(self) -> None:
         order: list[str] = []
@@ -395,7 +436,7 @@ class LaunchTests(unittest.TestCase):
         keys.chmod(0o600)
         settings = env.load(
             self.scratch.root,
-            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k", LLM_CLOUD_KEYS_FILE=str(keys)),
+            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_CLOUD_KEYS_FILE=str(keys)),
         )
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
             launch = session.plan(settings, self.engine, None, "pi", "", self.scratch.project, cloud=True)
@@ -423,6 +464,43 @@ class LaunchTests(unittest.TestCase):
         )
         self.assertEqual(self.engine.compose.call_args.kwargs["egress"], True)
         self.assertEqual(self.engine.compose.call_args.kwargs["check"], True)
+
+    def test_a_start_with_a_route_out_gets_the_model_server_by_address(self) -> None:
+        # Off the internal networks the name `llama` could resolve outside;
+        # the llama overlay makes it a hosts entry with this address.
+        with contextlib.redirect_stderr(io.StringIO()):
+            launch = session.plan(self.settings, self.engine, None, "omp", "", self.scratch.project, egress=True)
+        launch.run(self.engine, "tokencrate-agent-000000000000")
+        self.engine.network_address.assert_called_once_with("llama-id", "default")
+        compose = self.engine.compose.call_args.kwargs
+        self.assertTrue(compose["llama_host"])
+        self.assertEqual(compose["TOKENCRATE_LLAMA_ADDRESS"], LLAMA_ADDRESS)
+        # Offline the name resolves on the internal networks alone.
+        self.engine.network_address.reset_mock()
+        launch = session.plan(self.settings, self.engine, None, "omp", "", self.scratch.project)
+        launch.run(self.engine, "tokencrate-agent-000000000000")
+        self.engine.network_address.assert_not_called()
+        self.assertFalse(self.engine.compose.call_args.kwargs["llama_host"])
+        self.assertNotIn("TOKENCRATE_LLAMA_ADDRESS", self.engine.compose.call_args.kwargs)
+
+    def test_a_route_out_without_an_address_for_the_model_server_is_refused(self) -> None:
+        for address in ("", "llama", "fe80::1"):
+            with self.subTest(address=address):
+                self.engine.network_address.side_effect = None
+                self.engine.network_address.return_value = address
+                with (
+                    contextlib.redirect_stderr(io.StringIO()),
+                    self.assertRaisesRegex(TokenCrateError, "llama container has no IPv4 address on the default"),
+                ):
+                    session.plan(self.settings, self.engine, None, "omp", "", self.scratch.project, egress=True)
+
+    def test_without_a_model_server_a_route_out_asks_for_no_llama_address(self) -> None:
+        settings = env.load(self.scratch.root, self.scratch.environment(LLM_MODEL_SERVER="false"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            launch = session.plan(settings, self.engine, None, "pi", "", self.scratch.project, egress=True)
+        launch.run(self.engine, "tokencrate-agent-000000000000")
+        self.engine.running_llama_id.assert_not_called()
+        self.assertFalse(self.engine.compose.call_args.kwargs["llama_host"])
 
     def test_the_terminal_is_ours_only_in_the_foreground_of_a_terminal(self) -> None:
         with mock.patch.object(sys, "stdin") as stdin, mock.patch.object(sys, "stdout") as stdout:
@@ -555,7 +633,7 @@ class RenderNodeTests(unittest.TestCase):
 
     def test_the_plan_refuses_before_the_pre_flight_and_runs_with_the_node(self) -> None:
         settings = env.load(
-            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k")
+            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
         )
         engine = mock.MagicMock()
         engine.command.return_value.returncode = 0
@@ -584,7 +662,7 @@ class RenderNodeTests(unittest.TestCase):
             self.assertNotIn("shares the AMD GPU", stderr.getvalue())
             settings = env.load(
                 self.scratch.root,
-                self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k", LLM_DEVICE="amd"),
+                self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_DEVICE="amd"),
             )
             with (
                 mock.patch("tokencrate.session.render_node", return_value="/dev/dri/renderD128"),
@@ -615,6 +693,7 @@ class JudgeAddressTests(unittest.TestCase):
         self.engine = mock.MagicMock()
         self.engine.container_ids.return_value = ["judge-id"]
         self.engine.network_address.return_value = "10.89.0.4"
+        llama_on_default_network(self.engine)
         prepared = mock.patch("tokencrate.session.prepare", return_value={})
         prepared.start()
         self.addCleanup(prepared.stop)
@@ -622,7 +701,7 @@ class JudgeAddressTests(unittest.TestCase):
     def judge_arguments(self, *, server: str = "true", features: str = "judge", agent: str = "pi", **options) -> list:
         settings = env.load(
             self.scratch.root,
-            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k", LLM_JUDGE_SERVER=server),
+            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_JUDGE_SERVER=server),
         )
         with contextlib.redirect_stderr(io.StringIO()):
             launch = session.plan(
@@ -642,7 +721,7 @@ class JudgeAddressTests(unittest.TestCase):
     def test_an_egress_start_gets_the_judge_address_on_the_default_network(self) -> None:
         self.assertEqual(self.judge_arguments(egress=True), ["TOKENCRATE_JUDGE_URL=http://10.89.0.4:8080"])
         self.engine.container_ids.assert_called_once_with("judge")
-        self.engine.network_address.assert_called_once_with("judge-id", "default")
+        self.assertEqual(other_addresses(self.engine), [mock.call("judge-id", "default")])
         # A browser UI with the judge feature and a route out is planned the same way.
         ui = mock.Mock(ui=mock.Mock(state=".ui-state"), render_node="")
         ui.name = "pi-web"
@@ -681,13 +760,14 @@ class MemorySessionTests(unittest.TestCase):
     approval for an offline session, and the refusals, against a mocked
     engine (the pre-flight proper is mocked as in LaunchTests)."""
 
-    PROFILE = "qwen3.8-27b-q4-mtp-2x112k"
+    PROFILE = "qwen3.8-27b-q4-mtp-2x128k"
 
     def setUp(self) -> None:
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
         self.engine = mock.MagicMock()
         self.engine.command.return_value.returncode = 0
+        llama_on_default_network(self.engine)
         prepared = mock.patch("tokencrate.session.prepare", return_value={})
         prepared.start()
         self.addCleanup(prepared.stop)
@@ -776,7 +856,7 @@ class MemorySessionTests(unittest.TestCase):
                 self.engine.network_address.reset_mock()
                 cloud = "cloud" in options
                 _settings, launch, run, stderr = self.plan("project", **options)
-                self.engine.network_address.assert_called_once_with("server-id", "memory")
+                self.assertEqual(other_addresses(self.engine), [mock.call("server-id", "memory")])
                 compose = self.engine.compose.call_args.kwargs
                 self.assertTrue(compose["egress"])
                 self.assertTrue(compose["memory_network"])
@@ -873,7 +953,7 @@ class CloudSessionTests(unittest.TestCase):
     which prints the credential variables it sees and the keys file's path
     (from the `-v` of the `run`)."""
 
-    PROFILE = "qwen3.8-27b-q4-mtp-2x112k"
+    PROFILE = "qwen3.8-27b-q4-mtp-2x128k"
 
     def setUp(self) -> None:
         self.scratch = Scratch()
@@ -996,7 +1076,7 @@ class CloudSessionTests(unittest.TestCase):
             )
         self.assertIn(f"this session offers the cloud providers keyed in {self.keys}", output)
         ui_run, forward_run = (line for line in output.splitlines() if " run --detach " in line)
-        self.assertIn("--file compose.agent-egress.yaml --profile ui", ui_run)
+        self.assertIn("--file compose.agent-egress.yaml --file compose.agent-llama.yaml --profile ui", ui_run)
         self.assertRegex(
             ui_run,
             r"run --detach --no-deps -T --name tokencrate-ui-pi-web "
@@ -1009,10 +1089,10 @@ class CloudSessionTests(unittest.TestCase):
         self.assertNotIn("sk-ant-test", output)
 
     def test_the_containment_check_carries_no_key(self) -> None:
-        for flags, egress in (((), ""), (("--egress",), "1")):
+        for flags in ((), ("--egress",)):
             with self.subTest(flags=flags):
                 check = self.succeed("smoke", "--agent", "pi", "--profile", self.PROFILE, *flags)
-                self.assertIn(f"-e TOKENCRATE_EGRESS={egress} ", check)
+                self.assertEqual("compose.agent-egress.yaml" in check, bool(flags))
                 self.assertIn("env_keys= key_file= ", check)
                 self.assertNotIn("TOKENCRATE_CLOUD", check)
         self.expect_failure("--egress applies to smoke --agent", "smoke", "--egress", "--profile", self.PROFILE)

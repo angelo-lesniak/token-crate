@@ -3,6 +3,6 @@
   "private": true,
   "description": "Playwright's test runner and its CLI of the browser feature, pinned by this lockfile; the browser builds are the feature's assets.",
   "dependencies": {
-    "@playwright/test": "1.65.0"
+    "@playwright/test": "1.65.1"
   }
 }

@@ -74,7 +74,7 @@ class CliTests(unittest.TestCase):
         uis = self.succeed("ui", "list", PATH="/usr/bin:/bin")
         self.assertIn("pi-web [4224] - ", uis)
         stack_list = self.succeed("stacks", "list", PATH="/usr/bin:/bin")
-        self.assertIn(": features coding, metrics, guard, roles, web, browser; skill sets game-dev\n", stack_list)
+        self.assertIn(": features coding, refs, metrics, guard, roles, web, browser; skill sets game-dev\n", stack_list)
         self.assertIn("Private stacks go below local/stacks.", stack_list)
 
     def test_help_after_a_command_prints_its_usage(self) -> None:
@@ -125,9 +125,9 @@ class CliTests(unittest.TestCase):
 
     def test_doctor_reads_the_profile_requirements_from_the_profile_file(self) -> None:
         output = self.succeed(
-            "doctor", "--profile", "qwen3.8-27b-q4-mtp-2x112k", CONTAINER_ENGINE="podman", LLM_DEVICE="cpu"
+            "doctor", "--profile", "qwen3.8-27b-q4-mtp-2x128k", CONTAINER_ENGINE="podman", LLM_DEVICE="cpu"
         )
-        self.assertIn("checking host requirements of profile qwen3.8-27b-q4-mtp-2x112k", output)
+        self.assertIn("checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k", output)
         self.assertIn("[ok] devices: llama on cpu; the NVIDIA checks are skipped", output)
         self.assertIn("podman version 6.1.0-fake", output)
         self.assertIn("Doctor completed with 0 failure(s)", output)
@@ -145,7 +145,7 @@ class CliTests(unittest.TestCase):
             listing, rf"gpt-oss-20b-2x128k \[gpt-oss-20b-mxfp4\] needs [0-9]+ GiB GPU memory; {re.escape(wait)} - "
         )
         self.assertRegex(
-            listing, r"qwen3.8-27b-q4-mtp-2x112k \[qwen3.8-27b-ud-q4-k-xl\] needs [0-9]+ GiB GPU memory - "
+            listing, r"qwen3.8-27b-q4-mtp-2x128k \[qwen3.8-27b-ud-q4-k-xl\] needs [0-9]+ GiB GPU memory - "
         )
         validated = self.succeed("profiles", "check", PATH="/usr/bin:/bin")
         self.assertIn(f"gpt-oss-20b-2x128k: {wait}\n", validated)
@@ -304,7 +304,7 @@ class CliTests(unittest.TestCase):
 
     def test_agent_refuses_dangerous_or_unprepared_sessions(self) -> None:
         project = str(self.scratch.project)
-        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x112k")
+        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         # The project rules are tested in tests/test_agents.py; one case here
         # proves the refusal precedes the pre-flight and the engine.
         self.expect_failure(
@@ -312,7 +312,7 @@ class CliTests(unittest.TestCase):
             "agent",
             "pi",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             "/",
         )
@@ -321,7 +321,7 @@ class CliTests(unittest.TestCase):
         self.expect_failure(
             "is not rendered as loadable", "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-128k", "--dir", project
         )
-        self.expect_failure("is not running", "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x112k", "--dir", project)
+        self.expect_failure("is not running", "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project)
         for command in (
             ("agent", "pi", "--dir", project),
             ("ui", "pi-web", "--dir", project),
@@ -333,7 +333,7 @@ class CliTests(unittest.TestCase):
                         "running llama configuration differs",
                         *command,
                         "--profile",
-                        "qwen3.8-27b-q4-mtp-2x112k",
+                        "qwen3.8-27b-q4-mtp-2x128k",
                         FAKE_ENGINE_LLAMA_RUNNING="true",
                         FAKE_ENGINE_CONFIG_SHA256=digest,
                     )
@@ -344,7 +344,7 @@ class CliTests(unittest.TestCase):
             "agent",
             "pi",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
@@ -361,7 +361,7 @@ class CliTests(unittest.TestCase):
             "agent",
             "pi",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             LLM_SKILL_SETS="pocock-core",
@@ -374,7 +374,7 @@ class CliTests(unittest.TestCase):
             "--skills",
             "nothing",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
@@ -389,7 +389,7 @@ class CliTests(unittest.TestCase):
             "--skills",
             "pocock/tdd",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
@@ -401,19 +401,19 @@ class CliTests(unittest.TestCase):
             "agent",
             "pi",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
         )
 
     def test_agent_session_joins_the_internal_network_unless_egress_is_requested(self) -> None:
         project = str(self.scratch.project)
-        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x112k")
+        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         session = self.succeed(
             "agent",
             "omp",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             "--egress",
@@ -431,7 +431,7 @@ class CliTests(unittest.TestCase):
             "agent",
             "pi",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--features",
             "debug",
             "--dir",
@@ -446,7 +446,7 @@ class CliTests(unittest.TestCase):
             "agent",
             "omp",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--features",
             "",
             "--dir",
@@ -458,7 +458,7 @@ class CliTests(unittest.TestCase):
             "agent",
             "pi",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--features",
             "nope",
             "--dir",
@@ -470,10 +470,10 @@ class CliTests(unittest.TestCase):
         self.assertIn("coding - ", listing)
         self.assertIn("odin - ", listing)
         plain = self.succeed(
-            "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x112k", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING="true"
+            "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING="true"
         )
         self.assertNotIn("compose.agent-egress.yaml", plain)
-        self.assertIn("profile=qwen3.8-27b-q4-mtp-2x112k", plain)
+        self.assertIn("profile=qwen3.8-27b-q4-mtp-2x128k", plain)
         self.assertIn(f"home={self.scratch.storage / 'agents' / 'pi' / 'project-'}", plain)
         # The skills the pre-flight resolved are the ones the container links:
         # the value reaches the engine even when no setting names one.
@@ -487,7 +487,7 @@ class CliTests(unittest.TestCase):
             "agent",
             "pi",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
@@ -504,7 +504,7 @@ class CliTests(unittest.TestCase):
             "--skills",
             "wayfinder",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
@@ -522,7 +522,7 @@ class CliTests(unittest.TestCase):
         (fixture / "feature.toml").write_text(
             'schema = 1\ndescription = "x"\ncheck = []\nrequires = ["debug"]\nskills = ["pocock/tdd"]\n'
         )
-        common = ("--profile", "qwen3.8-27b-q4-mtp-2x112k", "--dir", project)
+        common = ("--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project)
         tags = []
         for flags, linked in (
             (
@@ -558,13 +558,13 @@ class CliTests(unittest.TestCase):
 
     def test_a_stack_starts_what_its_flags_start(self) -> None:
         project = str(self.scratch.project)
-        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x112k")
+        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         for manifest in (self.scratch.root / "config" / "skill-sources").glob("*.toml"):
             for skill in tomllib.loads(manifest.read_text())["skill"]:
                 fetched = self.scratch.storage / "skills" / manifest.stem / skill["name"]
                 fetched.mkdir(parents=True)
                 (fetched / "SKILL.md").write_text(f"---\nname: {skill['name']}\n---\n")
-        common = ("--profile", "qwen3.8-27b-q4-mtp-2x112k", "--dir", project)
+        common = ("--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project)
         environment = {
             "FAKE_ENGINE_LLAMA_RUNNING": "true",
             "FAKE_ENGINE_UI": "pi-web",
@@ -580,12 +580,12 @@ class CliTests(unittest.TestCase):
             selections = []
             for flags in (
                 ("--stack", "web-game"),
-                ("--features", "browser,web,roles,metrics,guard,coding", "--skill-sets", "game-dev"),
+                ("--features", "browser,web,roles,refs,metrics,guard,coding", "--skill-sets", "game-dev"),
             ):
                 with self.subTest(command=command, flags=flags), self.scratch.ui_listener():
-                    started = self.succeed(*command, *flags, "--profile", "qwen3.8-27b-q4-mtp-2x112k", **environment)
+                    started = self.succeed(*command, *flags, "--profile", "qwen3.8-27b-q4-mtp-2x128k", **environment)
                 [tag] = re.findall(
-                    rf"Features: browser, coding, guard, metrics, roles, web{shown} "
+                    rf"Features: browser, coding, guard, metrics, refs, roles, web{shown} "
                     r"\(image tag suffix ([0-9a-f]{12})\)",
                     started,
                 )
@@ -626,7 +626,7 @@ class CliTests(unittest.TestCase):
 
     def test_ui_starts_the_ui_detached_behind_the_forwarder(self) -> None:
         project = str(self.scratch.project)
-        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x112k")
+        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         # The manifests' host ports are taken on a developer host; the
         # launches name the scratch port the fake engine and the listener use.
         port = str(self.scratch.ui_port)
@@ -640,7 +640,7 @@ class CliTests(unittest.TestCase):
             "ui",
             "coding",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             **common,
@@ -650,7 +650,7 @@ class CliTests(unittest.TestCase):
             "ui",
             "nope",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             **common,
@@ -665,7 +665,7 @@ class CliTests(unittest.TestCase):
             "ui",
             "pi-web",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
             FAKE_ENGINE_STATE="exited",
@@ -673,13 +673,13 @@ class CliTests(unittest.TestCase):
         )
         with self.scratch.ui_listener():
             started = self.succeed(
-                "ui", "pi-web", "--profile", "qwen3.8-27b-q4-mtp-2x112k", "--dir", project, "--port", port, **common
+                "ui", "pi-web", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, "--port", port, **common
             )
         # The UI is appended to LLM_FEATURES, the image is built for
         # that selection, and the UI and its forwarder start detached under
         # their fixed names in the ui Compose profile; without a flag, never under
         # the egress overlay.
-        self.assertIn("Features: coding, metrics; UI: pi-web (image tag suffix ", started)
+        self.assertIn("Features: coding, metrics, refs; UI: pi-web (image tag suffix ", started)
         self.assertIn("--profile ui --env-file pins.env build agent-ui", started)
         self.assertRegex(
             started,
@@ -706,7 +706,7 @@ class CliTests(unittest.TestCase):
             "ui",
             "pi-web",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--features",
             "pi-web",
             "--dir",
@@ -721,7 +721,7 @@ class CliTests(unittest.TestCase):
                 "ui",
                 "pi-web",
                 "--profile",
-                "qwen3.8-27b-q4-mtp-2x112k",
+                "qwen3.8-27b-q4-mtp-2x128k",
                 "--dir",
                 project,
                 "--port",
@@ -730,7 +730,7 @@ class CliTests(unittest.TestCase):
                 **common,
             )
         ui_run, forward_run = (line for line in egress.splitlines() if " run --detach " in line)
-        self.assertIn("--file compose.agent-egress.yaml --profile ui", ui_run)
+        self.assertIn("--file compose.agent-egress.yaml --file compose.agent-llama.yaml --profile ui", ui_run)
         self.assertNotIn("compose.agent-egress.yaml", forward_run)
         self.assertIn("internet access (egress enabled)", egress)
         # --cloud mounts the keys file on the UI run alone, with the overlay,
@@ -743,7 +743,7 @@ class CliTests(unittest.TestCase):
                 "ui",
                 "pi-web",
                 "--profile",
-                "qwen3.8-27b-q4-mtp-2x112k",
+                "qwen3.8-27b-q4-mtp-2x128k",
                 "--dir",
                 project,
                 "--port",
@@ -753,7 +753,7 @@ class CliTests(unittest.TestCase):
             )
         ui_run, forward_run = (line for line in cloud.splitlines() if " run --detach " in line)
         self.assertIn(f"key_file={keys} ", ui_run)
-        self.assertIn("--file compose.agent-egress.yaml --profile ui", ui_run)
+        self.assertIn("--file compose.agent-egress.yaml --file compose.agent-llama.yaml --profile ui", ui_run)
         self.assertIn("-e TOKENCRATE_CLOUD=1 agent-ui", ui_run)
         self.assertIn("key_file= ", forward_run)
         self.assertNotIn("compose.agent-egress.yaml", forward_run)
@@ -769,7 +769,7 @@ class CliTests(unittest.TestCase):
             ),
             self.succeed("status", **marked),
         )
-        check = self.succeed("smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x112k", "--egress", **marked)
+        check = self.succeed("smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--egress", **marked)
         self.assertIn(
             "-e 'TOKENCRATE_UI_TARGETS=egress:tokencrate-ui-pi-web:8504 tokencrate-ui-forward-pi-web:8080'", check
         )
@@ -804,7 +804,7 @@ class CliTests(unittest.TestCase):
         self.assertRegex(
             check,
             r"-e TOKENCRATE_ENGINE=docker -e TOKENCRATE_AGENTS_GATEWAY= -e TOKENCRATE_UI_TARGETS= "
-            r"-e TOKENCRATE_EGRESS= --name tokencrate-agent-check-[0-9a-f]{12} agent-pi ",
+            r"--name tokencrate-agent-check-[0-9a-f]{12} agent-pi ",
         )
         self.assertIn("profile=qwen3.8-27b-q4-mtp-128k", check)
         # --ui builds that UI into the checked image, so its check lines run;
@@ -853,18 +853,84 @@ class CliTests(unittest.TestCase):
             "--agent",
             "pi",
             "--basic",
-            LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x112k",
+            LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k",
         )
 
+    def test_without_the_model_server_pi_starts_on_the_cloud_and_the_model_commands_are_refused(self) -> None:
+        project = str(self.scratch.project)
+        # A local render stays; the session mounts a list without the local provider.
+        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
+        keys = self.scratch.tmp / "cloud-keys.env"
+        keys.write_text("OPENAI_API_KEY=sk-test\n")
+        keys.chmod(0o600)
+        off = {"LLM_MODEL_SERVER": "false", "LLM_CLOUD_KEYS_FILE": str(keys)}
+        for arguments, message in (
+            (("up",), "up needs the local model server, and LLM_MODEL_SERVER is false; agents start without it"),
+            (("logs",), "logs needs the local model server, and LLM_MODEL_SERVER is false; browser UIs have ui logs"),
+            (("smoke",), "smoke needs the local model server"),
+            (("bench",), "bench needs the local model server"),
+            (("smoke", "--agent", "omp"), "smoke --agent omp needs the local model server"),
+            (("agent", "omp", "--dir", project), "is false; oh-my-pi takes no cloud keys; use agent pi --cloud"),
+            (("agent", "pi", "--dir", project), "so agent pi has no local model; add --cloud for the cloud providers"),
+            (("ui", "pi-web", "--dir", project), "LLM_MODEL_SERVER is false, so ui pi-web has no local model"),
+            (("doctor", "--profile", "qwen3.8-27b-q4-mtp-2x128k"), "--profile names a local profile"),
+            (
+                ("agent", "pi", "--cloud", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project),
+                "--profile names a local profile, and LLM_MODEL_SERVER is false; omit it",
+            ),
+            (
+                ("agent", "pi", "--cloud", "--features", "hindsight", "--memory", "project", "--dir", project),
+                "the hindsight feature needs the memory server",
+            ),
+        ):
+            with self.subTest(arguments=arguments):
+                self.expect_failure(message, *arguments, **off)
+        pi_lists = self.scratch.root / "build" / "agents" / "pi"
+        local = (pi_lists / "models.json").read_text()
+        # A running llama service changes nothing: the session mounts its own list.
+        for running in ("", "true"):
+            with self.subTest(running=running):
+                session = self.succeed(
+                    "agent", "pi", "--cloud", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING=running, **off
+                )
+                self.assertIn("profile= ", session)
+                self.assertIn("model_list=models-cloud-only.json ", session)
+                self.assertIn(f"key_file={keys} ", session)
+                self.assertIn("compose.agent-egress.yaml", session)
+        self.assertEqual(json.loads((pi_lists / "models-cloud-only.json").read_text()), {"providers": {}})
+        self.assertEqual((pi_lists / "models.json").read_text(), local)
+        self.assertEqual(profiles.rendered_model_ids(self.scratch.root / "build"), {"qwen3.8-27b-q4-mtp-2x128k"})
+        # The containment check needs no model and no key.
+        check = self.succeed("smoke", "--agent", "pi", **off)
+        self.assertIn("profile= ", check)
+        self.assertIn("model_list=models-cloud-only.json ", check)
+        self.assertIn("key_file= ", check)
+        self.assertNotIn("compose.agent-egress.yaml", check)
+        # A local start mounts the local list again, with no `up` in between.
+        local_session = self.succeed(
+            "agent",
+            "pi",
+            "--profile",
+            "qwen3.8-27b-q4-mtp-2x128k",
+            "--dir",
+            project,
+            FAKE_ENGINE_LLAMA_RUNNING="true",
+        )
+        self.assertIn("model_list=models.json ", local_session)
+        doctor = self.scratch.run("doctor", **off)
+        self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
+        self.assertIn("[ok] no model service (LLM_MODEL_SERVER=false); the GPU and port checks", doctor.stdout)
+        self.assertNotIn("NVIDIA", doctor.stdout)
+
     def test_relative_storage_paths_resolve_from_the_repository_not_the_caller(self) -> None:
-        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x112k")
+        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         foreign = self.scratch.tmp / "foreign-cwd"
         foreign.mkdir(exist_ok=True)
         output = self.succeed(
             "agent",
             "pi",
             "--profile",
-            "qwen3.8-27b-q4-mtp-2x112k",
+            "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             str(self.scratch.project),
             cwd=foreign,
