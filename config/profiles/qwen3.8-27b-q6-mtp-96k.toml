@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-27B Q6 quality tier: one 96K slot and MTP, with vision"
+description = "Qwen3.8-27B Q6 · 1x96K · MTP vision ~ [32G]"
 weights = "qwen3.8-27b-ud-q6-k-xl"
 
 # The weights are about 7 GiB larger than Q4's, so the slot is 96K where

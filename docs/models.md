@@ -44,6 +44,15 @@ context per slot, in units of 1,024 tokens, with the slot count in
 front when there is more than one: `-128k` is one 128K slot, `-2x128k`
 two 128K slots.
 
+pi's `/model` selector and pi-web's model menu show each profile's
+description, such as
+`Qwen3.8-27B Q4 uncensored · 1x128K · MTP vision ~ [26G]`: the model and its quantization, `uncensored` for
+[abliterated](#uncensored-profiles) weights, the slot count and the
+context per slot, the flags `MTP` (drafting), `vision` (the
+[projector](#vision) loads), and `f16KV` (an unquantized KV cache), a
+status such as `unverified`, and after `~` the `[requires]` memory:
+`[29G]` of GPU memory, `[29G+96G]` with system memory.
+
 | Profile | Context | Slots | `[requires]` | Generation, short / long prompt (tokens/s) | Generation in a full slot (tokens/s) | Use it for |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `qwen3.8-27b-q4-mtp-256k` (default) | 256K | 1 | 32 GiB | ~170 / ~150 | ~50 | a single agent, for the longest sessions, at the model's trained context |
@@ -161,9 +170,7 @@ that carry one. `mmproj` in `[server]` overrides this default:
 The agents' model lists declare image input only for a profile that
 loads the projector, so pi's `read` tool sends an image file (PNG,
 JPEG, GIF, WebP) to the model; with any other profile, pi leaves the
-image out of the request. pi's `/model` selector and pi-web's model menu
-show each profile's description, which ends in `with vision` or
-`text-only`. A profile that loads the projector is skipped
+image out of the request. A profile that loads the projector is skipped
 until the file is downloaded; `weights fetch` downloads it with the
 model file.
 
@@ -357,16 +364,13 @@ card, and its GTT is not counted.
    since the size of the weights is fixed. If their download is
    larger than the card, nothing is left for the cache: add a smaller
    quantization with `weights draft`.
-2. Set `[requires] vram_gib` to the card's size for the first run, and
-   name the memory class in the description, as the shipped ones do;
-   a shipped description ends in `, with vision` or `, text-only`, which
-   a test checks.
+2. Set `[requires] vram_gib` to the card's size for the first run.
 3. Check, start, and measure with the commands of [Add a
    model](#add-a-model), step 3.
 4. Set `vram_gib` to what `nvidia-smi` shows in use on the card after
    `smoke` and, when the profile loads a projector, one chat request with
    an image, plus 1.5 GiB, rounded up to a whole GiB, as the shipped
-   profiles do, and attach the reports to the change. On an AMD GPU,
+   profiles do, write it in the description, and attach the reports to the change. On an AMD GPU,
    read the bytes in use from `mem_info_vram_used` in
    `/sys/class/drm/renderD<N>/device/`, and on an integrated GPU add
    `mem_info_gtt_used`.

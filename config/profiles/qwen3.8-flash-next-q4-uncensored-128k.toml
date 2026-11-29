@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-Flash-Next uncensored (abliterated by orcarouter) Q4: the 96 GB RAM tier, with vision"
+description = "Qwen3.8-Flash-Next Q4 uncensored · 1x128K · vision ~ [29G+96G]"
 weights = "qwen3.8-flash-next-orcarouter-uncensored-q4-k-s"
 
 # qwen3.8-flash-next-q4-128k on the orcarouter file (111.8 GB, the same 4-bit

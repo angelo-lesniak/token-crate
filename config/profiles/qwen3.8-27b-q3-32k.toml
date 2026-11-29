@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-27B at three bits, one 32K slot: the smallest 27B profile, for a 16 GB card, text-only"
+description = "Qwen3.8-27B Q3 · 1x32K ~ [15G]"
 weights = "qwen3.8-27b-ud-q3-k-xl"
 
 # The smallest 27B profile: UD-Q3_K_XL, 13.1 GB against the 17.7 GB of

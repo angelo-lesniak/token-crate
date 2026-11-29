@@ -1,5 +1,5 @@
 schema = 1
-description = "Qwen3.8-27B Q4 with MTP and four 64K slots: four clients share one loaded model, with vision"
+description = "Qwen3.8-27B Q4 · 4x64K · MTP vision ~ [32G]"
 weights = "qwen3.8-27b-ud-q4-k-xl"
 
 # Each slot keeps its own KV cache and drafts on its own.

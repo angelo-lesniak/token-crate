@@ -58,7 +58,7 @@ class CliTests(unittest.TestCase):
         for profile in profiles.load(self.scratch.root / "config", PINNED_BUILD).profiles:
             self.assertIn(f"{profile.name} [{profile.weights}] needs ", profile_list)
         self.assertIn(
-            f"waits for an unreleased llama.cpp build (pinned: {PINNED_BUILD}) - GLM-5.3-Flash uncensored",
+            f"waits for an unreleased llama.cpp build (pinned: {PINNED_BUILD}) - GLM-5.3-Flash Q2 uncensored",
             profile_list,
         )
         sources = self.succeed("skills", "list", PATH="/usr/bin:/bin")

@@ -1,5 +1,5 @@
 schema = 1
-description = "GLM-5.3-Flash UD-Q2_K_XL, experts in system memory: the 96 GB RAM tier, text-only"
+description = "GLM-5.3-Flash Q2 · 1x128K · MTP ~ [30G+96G]"
 weights = "glm-5.3-flash-ud-q2-k-xl"
 
 # The Unsloth guide's settings (https://unsloth.ai/docs/models/glm-5.3-flash)

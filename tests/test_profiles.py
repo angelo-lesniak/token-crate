@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -401,12 +402,38 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual([item.profile.name for item in rendered], SHIPPED_PROFILES)
         self.assertFalse(output.exists())
 
-    def test_a_shipped_description_says_whether_the_profile_takes_images(self):
-        # The agents' model pickers show the description, not the input types.
+    def test_a_shipped_description_follows_the_name_scheme_and_its_profile(self):
+        # pi-web's model menu shows the description alone, so it names the
+        # weights, the slots, the flags, and the memory (models.md#included-profiles).
+        scheme = re.compile(
+            r"(?P<model>\S+) (?P<quant>Q\d|MXFP4)(?P<uncensored> uncensored)? · (?P<slots>\d+)x(?P<context>\d+)K"
+            r"(?: · (?P<flags>[^~]+))? ~ \[(?P<vram>\d+)G(?:\+(?P<ram>\d+)G)?\]"
+        )
+        quantized_kv = {profile.weights for profile in _PROFILES if profile.server["cache_type_k"] != "f16"}
         for profile in _PROFILES:
             with self.subTest(profile=profile.name):
-                ending = ", with vision" if profile.mmproj else ", text-only"
-                self.assertTrue(profile.description.endswith(ending), f"{profile.description!r} must end in {ending!r}")
+                match = scheme.fullmatch(profile.description)
+                self.assertIsNotNone(match, profile.description)
+                self.assertTrue(profile.weights.startswith(match["model"].lower()), profile.weights)
+                self.assertIn(match["quant"].lower(), profile.weights)
+                abliterated = any(word in profile.weights for word in ("abliterated", "uncensored"))
+                self.assertEqual(bool(match["uncensored"]), abliterated)
+                slots = (int(match["slots"]), int(match["context"]) * 1024)
+                self.assertEqual(slots, (profile.parallel, profile.context_per_slot))
+                flags = (match["flags"] or "").split(" ")
+                derived = [
+                    flag
+                    for flag, applies in (
+                        ("MTP", profile.server.get("spec_type") == "draft-mtp"),
+                        ("vision", profile.mmproj),
+                        ("f16KV", profile.server["cache_type_k"] == "f16" and profile.weights in quantized_kv),
+                    )
+                    if applies
+                ]
+                self.assertEqual([flag for flag in flags if flag in ("MTP", "vision", "f16KV")], derived)
+                self.assertLessEqual(set(flags) - set(derived), {"", "iGPU", "test", "unverified"})
+                self.assertEqual(int(match["vram"]), profile.requires["vram_gib"])
+                self.assertEqual(match["ram"] and int(match["ram"]), profile.requires.get("ram_gib"))
 
     def test_load_reads_the_shipped_configuration(self):
         weights_catalog, loaded = _WEIGHTS, _PROFILES
