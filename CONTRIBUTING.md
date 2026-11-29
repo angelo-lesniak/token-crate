@@ -44,9 +44,8 @@ and no model, takes about a minute, and
 tool prints a `SKIPPED:` line and the gate still passes;
 `TOKENCRATE_STATIC_STRICT=1`, as in CI, makes any skip a failure. CI runs
 the gate on a clean checkout, so a check must not depend on local build
-artifacts. CI also lints the Dockerfiles with hadolint. It takes ripgrep,
-which the `refs` tests drive, from ripgrep's release instead of a package
-mirror; `.github/workflows/static.yml` pins both tools and the actions.
+artifacts. CI also lints the Dockerfiles with hadolint;
+`.github/workflows/static.yml` pins it, ripgrep, and the actions.
 
 ```bash
 python3 tests/integration.py
@@ -83,6 +82,8 @@ elsewhere:
 - `docs/agents.md`: how agents load skills, the use of browser UIs, the
   keys-file rules (`cloud-keys.env.example` is only the template), and
   the permission model of an agent container, except its network part.
+- `docs/projects.md`: `work/`, `/project`, the work extension, and
+  models per role.
 - `docs/privacy.md`: the network layout, the forwarder, and their
   limits.
 - `docs/validation.md#status`: the only statement of what is validated;
@@ -326,7 +327,7 @@ against its reason.
   nothing, so the orchestrator writes the tasks. `work/` is Markdown that
   the human reads in a diff and both pi and Claude Code read without a
   tool: with 2 to 4 slots the orchestrator assigns every task, so no
-  atomic claim is needed ([Long projects](docs/agents.md#long-projects)).
+  atomic claim is needed ([Long projects](docs/projects.md)).
   Reconsider if many agents must claim their own tasks at once, which
   favors beads or Backlog.md, or if a planner on a stronger model is the
   common setup.
@@ -340,7 +341,7 @@ against its reason.
   that offline sessions reach would relay them to the internet.
   Reconsider for a search index that needs no route out.
 - **`core` is the default skill set.** It holds only `orchestrating`,
-  which [Long projects](docs/agents.md#long-projects) runs on, so a
+  which [Long projects](docs/projects.md) runs on, so a
   first session pays for one skill description. Reconsider if that
   description costs more context on a 27B model than the skill returns.
 - **Skills are selected per start, and a start fetches what it lacks.**

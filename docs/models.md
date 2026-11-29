@@ -90,10 +90,7 @@ slot holds no more than an empty one. The Qwen profiles for a 32 GB
 card leave at least 1.5 GiB of it free after an image request, beside a
 desktop that holds about 0.6 GiB, and declare as `vram_gib` the memory
 then in use plus 1.5 GiB, rounded up to a whole GiB; each profile's
-comments give its measurement. The profiles of 28 GiB or less keep that
-margin beside the [judge
-service](configuration.md#memory-server-and-judge-service) on the card
-(`LLM_JUDGE_DEVICE=nvidia`).
+comments give its measurement.
 
 The default profile gives a single agent one 256K slot; a second client
 waits for it. A profile with several slots splits `ctx_size` evenly. On
@@ -156,9 +153,8 @@ the notes of [Included weights](#included-weights) name the weights
 that carry one. `mmproj` in `[server]` overrides this default:
 
 - `mmproj = false` keeps a profile text-only and frees the projector's
-  GPU memory. `qwen3.8-27b-q4-mtp-3x56k` sets it, because beside the
-  judge service on the card its slots would leave about 1.3 GiB free with
-  the projector.
+  GPU memory. `qwen3.8-27b-q4-mtp-3x56k` sets it to fit beside the
+  judge service on the card.
 - `mmproj = true` states the default; `profiles check` refuses it for
   weights without a projector.
 
@@ -178,8 +174,7 @@ request with an image too, where the Qwen3.8-27B profiles accepted 70
 to 80 percent of the MTP drafts. The projectors of the Q4, uncensored
 Q4, Q6, and both Flash-Next weights each judged 12 of 12 rendered test
 pages correctly: correct pages and five kinds of fault, such as a
-missing sprite or a wrong colour; from the pages' specifications alone,
-without the image, Qwen3.8-27B called every page correct. MTP drafting
+missing sprite or a wrong colour. MTP drafting
 in the turns after an image turn is not measured; llama-server warns
 that its drafts get no rows for image embeddings.
 

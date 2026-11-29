@@ -32,10 +32,8 @@ the reasoning at; pi lowers it to leave at least 1,024 tokens for the
 answer, so a reply or a compaction summary near the end of the slot
 keeps room for its answer.
 
-A compaction at about 110K tokens on `qwen3.8-27b-q4-mtp-128k` takes
-about a minute: 50 s for the summary, then 10 s before the next
-request's first token, because the shortened conversation shares no
-prefix with the cached one. When compaction becomes frequent, run
+A compaction near the end of a 128K slot takes about a minute. When
+compaction becomes frequent, run
 [`stats`](cli.md#stats): its Profile fit table compares the context of
 each request in your sessions, tool schemas and global context included,
 with the slot of every loadable profile.
@@ -114,9 +112,7 @@ A session starts on the local profile; pick a cloud model with `/model`,
 or start on one with `-- --model <provider>/<model>`. The `roles` feature's
 orchestrator and reviewer run on the session's model, its scout and
 worker on the local profile, unless `work/PROJECT.md` names a model for
-the role ([Long projects](#long-projects)); the reviewers, scouts, and
-workers of an area orchestrator get the same models, not the area
-orchestrator's. A provider is offered as soon as its key variable
+the role ([Long projects](projects.md)). A provider is offered as soon as its key variable
 is set, with the regional and plan variants that read the same
 variable; `HF_TOKEN` in the file enables pi's Hugging Face provider.
 The wrapper does not set up a provider that needs a login or a second
@@ -252,94 +248,6 @@ lasts until the container stops and `hindsight` is inert.
 An instruction planted in a memory reaches later sessions, and with
 `global` other projects. [Networks](privacy.md#networks) says which
 sessions can read and change a bank.
-
-## Long projects
-
-A project larger than one context keeps its state in files under
-`work/` in the project: the goal, one file per task with its
-acceptance criteria, the decisions, and the questions for you. The
-`orchestrating` skill, which the default skill set `core` selects,
-defines the files and the loop. The session delegates each task to a
-`roles` worker, has a reviewer check it, and commits it after a pass.
-
-```bash
-bash bin/tokencrate agent pi --features coding,roles,guard --dir ~/src/my-project
-```
-
-To start a project, type `/project <idea>` in the session, a prompt
-template of the `roles` feature in pi and pi-web. The session asks one
-question at a time, each with its recommendation: the goal, when it is
-done, the scope, the milestones, the verify command, autopilot, and the
-stop conditions. It proposes a flat project, where the session
-dispatches every task, or a layered one with an area orchestrator per
-separable part, writes `work/`, shows you `work/PROJECT.md` with the
-choices you left to it, and runs the project after your approval.
-
-With a `work/` directory, the `roles` feature's work extension:
-
-- shows a status such as `work: 2 ready, 1 doing, 5/12 done, 1 blocker`
-  in pi's footer and pi-web's bottom bar;
-- puts `work/STATE.md` and the ready tasks back into the conversation
-  after every compaction;
-- when `work/PROJECT.md` sets `autopilot: true`, continues a run that
-  ends while tasks are ready or in review, at most five times for each
-  prompt you send and only after a stretch that finished a task;
-- runs each subagent on the model `work/PROJECT.md` names for its task
-  or role, and shows them, such as `models: worker claude-haiku-5-5,
-  reviewer claude-opus-5-5`;
-- blocks a launch of an agent other than the four roles, or with a `cwd`
-  outside the project or in a worktree, and ignores the project's own
-  agent files of those names.
-
-`work/PROJECT.md` names a model per role in its frontmatter
-(`worker-model`, `reviewer-model`, `scout-model`, `orchestrator-model`,
-`milestone-model`), and a task's `model:` line picks one for every child
-of that task. A reasoning model thinks at `high` unless the value ends
-in a level such as `:low`. The `work_models` tool lists the exact ids,
-and `/project` offers them.
-
-A launch may name only a role, `inherit`, your or the launching
-session's model, or a `work/PROJECT.md` value. This guards against
-mistakes, not a hostile project: any role with `bash` can start pi.
-
-A run, its area orchestrators included, keeps the models
-`work/PROJECT.md` named when your prompt started it; a change applies
-from your next prompt, with one message to the session. A `/project`
-run, which writes `work/`, launches on default models.
-
-A cloud model needs a `--cloud` session with its provider's key ([Cloud
-providers](#cloud-providers)) and a provider built into pi, as a child
-loads only its role's extensions. A model without a key or an id pi
-does not know is marked in the status and in one message to the
-session, and its role runs on its default model. [What leaves the
-machine](privacy.md#what-leaves-the-machine) lists what a cloud child
-sends.
-
-Questions the agent cannot decide go to `work/BLOCKERS.md`, each with
-its recommended answer, while the work they do not block continues;
-answer under the entry and send a prompt. The `orchestrator` role runs
-one area of the project as a child that starts its own scouts,
-workers, and reviewers, one level deep. A child that waits for its
-children holds no slot, so on a two-slot profile one area orchestrator at
-a time keeps both slots busy with its children; two at once queue four
-requests on two slots. An orchestrator needs a slot of 64K or more
-([32K slots](troubleshooting.md#pi-compacts-after-almost-every-tool-call-on-a-32k-profile)).
-
-Run a project on a profile with two or more slots. On a one-slot
-profile such as the default, the orchestrator and its children share
-the slot, so each switch between them recomputes a prompt the slot no
-longer holds: in orchestrated Qwen3.8-27B builds of a six- or seven-task
-Godot game, two per profile, these cache misses cost about 290 s per
-build on `qwen3.8-27b-q4-mtp-256k`, about 35 s on
-`qwen3.8-27b-q4-mtp-2x128k`, and about 65 s on
-`qwen3.8-27b-q4-mtp-3x80k`. Every build but one, which ran out of its
-75 minutes, passed all eight hidden checks; two builds per profile do
-not show whether two or three slots work better.
-
-`memory: true` in `work/PROJECT.md`, in a session with the `hindsight`
-feature and `--memory project`, makes the orchestrator keep your preferences
-and feedback in the memory server and ask it before decisions of taste;
-project state stays in the files.
 
 ## MCP servers
 

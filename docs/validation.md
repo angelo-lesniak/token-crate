@@ -83,9 +83,7 @@ No run covers:
 - the stats page's `autoload=false` requests against the running model
   server: that a profile switched away from stays unloaded while the
   live panel samples;
-- advice from the judge in a real session: it advised nothing in the
-  recorded ones, and none failed three times on one target, which the
-  stall check needs before it asks;
+- advice from the judge in a real session;
 - the judge service beside a profile that leaves it no room: a request
   for such a profile while the judge runs;
 - a `--memory` session with `hindsight` and a route out on Docker

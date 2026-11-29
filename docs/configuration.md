@@ -132,10 +132,8 @@ reach each service.
 The judge service runs Kev-4B on `LLM_JUDGE_DEVICE` ([Devices](#devices)),
 `cpu` by default, so that the card's memory goes to the model's
 context. An agent run waits for the judge's answer before it ends: the
-answer to whether a run may end, a prompt of about 3,500 tokens that
-the judge feature caps, takes about 0.3 s on an RTX 5090, 20 s on the
-16 cores of a Ryzen 9 7950X, longer beside a busy CPU, and 60 s on a
-Radeon 610M. The judge feature waits up to 5 s for an answer on
+answer to whether a run may end takes about 0.3 s on an RTX 5090, 20 s
+on the 16 cores of a Ryzen 9 7950X, and 60 s on a Radeon 610M. The judge feature waits up to 5 s for an answer on
 `nvidia`, 60 s on `cpu`, and 180 s on `amd`, skips a check that takes
 longer, and stops asking the judge after three failed requests in a
 row. The model generates as fast with the judge on either device,

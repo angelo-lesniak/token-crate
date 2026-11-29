@@ -32,7 +32,7 @@ hold the pinned versions. What decides a selection:
 | --- | --- |
 | `coding` | Code intelligence ([coding](#coding)), `/plan`, and `/advisor` |
 | `refs` | The references an `rg` or `grep` for a name misses, such as calls through renamed imports, added to its result ([refs](#refs)) |
-| `roles` | Subagents (a scout, a worker, a reviewer, and an area orchestrator) and the state of a long project in `work/`, started with `/project` ([Long projects](agents.md#long-projects)); two children run in parallel on a profile with several slots; a child loads only these selected features: `guard`, `metrics`, `refs`, and the tools its role uses from `coding` (pi-lens), `search`, and `debug` |
+| `roles` | Subagents (a scout, a worker, a reviewer, and an area orchestrator) and the state of a long project in `work/`, started with `/project` ([Long projects](projects.md)); two children run in parallel on a profile with several slots; a child loads only these selected features: `guard`, `metrics`, `refs`, and the tools its role uses from `coding` (pi-lens), `search`, and `debug` |
 | `guard` | Holds on destructive commands, masked credentials, a loop guard the model sees, and a ten-minute limit on a `bash` call that sets no timeout; also in `roles` children |
 | `judge` | Advice from the judge service (`LLM_JUDGE_SERVER=true`) on unverified work, repeated failures, and edits off the task |
 | `todo` | A todo list for multi-step work, shown above the editor |
@@ -242,32 +242,22 @@ feature appends to the result, after a line that starts with `LSP:`, up
 to 20 references that the language server finds on lines the search
 cannot match, such as calls through a renamed import or a re-export, and
 the count of the rest; a search that finds nothing gets them too. In
-three runs of five Qwen3.8-27B sessions each on a 46-file TypeScript
-rename with `coding` and `web`, 14 of the 15 sessions with `refs` listed
-all 15 callers, against 10 of 15 without it, which ranged from one to
-five of five between runs.
+Qwen3.8-27B sessions on a 46-file TypeScript rename, 14 of 15 with
+`refs` listed every caller, against 10 of 15 without it.
 
-The feature handles only a search it can read exactly: one plain or
-whole-word name, printing the matching lines, as the first search of a
-command line, also after a `cd` and commands that only print or list,
-and piped at most into `grep -v <word>`, `head`, or `cat`. A regex,
-several patterns, an option that selects files or lines (`-i`, `-l`,
-`-t`, `--include`, a `-g` glob without `!`), any other pipe, or a
-command substitution keeps the plain result; the header of
+The feature handles only a search for one plain or whole-word name
+that prints the matching lines, piped at most into `grep -v <word>`,
+`head`, or `cat`, and lists only references in the files that search
+covers; any other search keeps its plain result. The header of
 [`search.js`](../config/features/refs/refs/search.js) gives the rules.
-A listed reference lies in a file below the searched paths that `rg`
-reads (not hidden, ignored, excluded by the search, or in
-`node_modules`), also for a `grep` search, and the search's `grep -v`
-and `head` filters apply to the references too.
 
 The servers come from `web` (TypeScript and JavaScript), `dotnet` (C#),
 and any feature that declares a server for pi-lens, such as `odin`. A
-search waits at most 3 s for the server (8 s for C#; under 1 s on a
-46-file TypeScript project) and then keeps its plain result, as does a
-search in files that no selected server reads; a server that missed the
-deadline is not started again in the session. The feature adds no tool
-and no note and changes no file; each search it handled is a `refs`
-entry in the session file, with the outcome.
+search waits at most 3 s for the server (8 s for C#) and then keeps
+its plain result, as does a search in files that no selected server
+reads; a server that missed the deadline is not started again in the
+session. The feature adds no tool and no note; each search it handled
+is a `refs` entry in the session file, with the outcome.
 
 ## Common selections
 
@@ -370,10 +360,8 @@ shipped feature needs beyond that. Manifest keys:
 Write a note as triggers, "when X, run Y", with the exact command or
 tool name: "After editing .vue files, run `vue-tsc --noEmit`." The model
 acts on a trigger more often than on a tool description, but not
-reliably: in nineteen Qwen3.8-27B sessions of a TypeScript rename, none
-called a pi-lens navigation tool or a shell command a note named for
-references, so what a local model must see belongs in a result it
-already reads, as [`refs`](#refs) does. Also state a limit that would
+reliably: what a local model must see belongs in a result it already
+reads, as [`refs`](#refs) does. Also state a limit that would
 cost the model turns to find, such as no display. Leave out versions,
 paths, and descriptions. Keep a shipped note within 300 characters; the
 gate checks the length.

@@ -31,7 +31,7 @@ provider.
 | The memory server's image pull | ghcr.io (the Hindsight API image) | At the first `up` with `LLM_MEMORY_SERVER=true` |
 | `--egress` and `--cloud` sessions and browser UIs | Whatever the agent, the UI, or your commands contact | Only when you ask for it |
 | The `search` feature's tools | `web_search`: Exa's keyless endpoint (`mcp.exa.ai`), or Exa, Brave, Tavily, or Jina with a key from the keys file; `fetch_content`: the page's host, or Firecrawl or Crawl4AI when the keys file sets one up | When the model calls them in an `--egress` or `--cloud` session |
-| The conversation so far: every prompt, file content, and tool output of the session, the turns the local model answered included; with `--memory`, the memory store's notes; with the `roles` feature, what its orchestrator and reviewer read, what a child reads that runs on a cloud model `work/PROJECT.md` names ([Long projects](agents.md#long-projects)), and with `LLM_MODEL_SERVER=false` what every subagent reads | The provider whose model you picked in the agent or `work/PROJECT.md` names, over its own endpoint | Only in a `--cloud` session or browser UI, with each request to that model |
+| The conversation so far: every prompt, file content, and tool output of the session, the turns the local model answered included; with `--memory`, the memory store's notes; with the `roles` feature, what its orchestrator and reviewer read, what a child reads that runs on a cloud model `work/PROJECT.md` names ([Long projects](projects.md)) | The provider whose model you picked in the agent or `work/PROJECT.md` names, over its own endpoint | Only in a `--cloud` session or browser UI, with each request to that model |
 
 Commands not listed above reach only loopback ports or use no network;
 requests to local APIs bypass host HTTP proxy settings.
@@ -146,10 +146,8 @@ network (a [settled decision](../CONTRIBUTING.md#settled-decisions)).
 Browser UIs are not isolated from each other: treat them as trusted
 peers with access to their mounted projects.
 
-An `--egress` or `--cloud` session or UI reaches the model through a
-hosts entry: at its start the wrapper writes the address `llama` has on
-the default network, so the name never goes to the container's
-resolver. When `up` recreates the llama container, its old address can
+An `--egress` or `--cloud` session or UI keeps the address `llama` had
+at its start. When `up` recreates the llama container, that address can
 pass to another container on the default network, which then receives
 the session's conversation; `up` names each running session and UI that
 holds another address than the server's: end it and start it again.
@@ -225,9 +223,7 @@ same is expected through `host.containers.internal`.
 
 pi-warden's taint holds (the `guard` feature) trust loopback, and in a
 session without a route out also the names `llama`, `judge`, and
-`hindsight`, so a request to them is not held. An `--egress` or
-`--cloud` session trusts no name: there a name that is no Compose peer
-on the default network goes to the host's resolver.
+`hindsight`; an `--egress` or `--cloud` session trusts no name.
 
 ### Router API
 
