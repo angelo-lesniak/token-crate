@@ -16,7 +16,7 @@ import time
 import unittest
 from pathlib import Path
 
-from tests.support import SOURCE_ROOT
+from tests.support import SOURCE_ROOT, tool_path
 
 EXTENSION = SOURCE_ROOT / "config" / "features" / "refs" / "refs"
 FAKE_SERVER = SOURCE_ROOT / "tests" / "fixtures" / "fake_language_server.py"
@@ -596,10 +596,9 @@ class AppendTests(unittest.TestCase):
 
     def test_a_missing_server_or_files_without_one_append_nothing(self) -> None:
         (self.bin / "typescript-language-server").unlink()
-        # The handler's PATH is the fake bin alone, with this runner's rg in it,
-        # so no language server installed elsewhere on the runner is found.
-        (self.bin / "rg").symlink_to(shutil.which("rg"))
-        ran = self.run_handler(env={"PATH": str(self.bin)}, calls=2)
+        # The fake bin alone, with this runner's rg, so no language server
+        # installed elsewhere on the runner is found.
+        ran = self.run_handler(env={"PATH": tool_path(self.bin, "rg")}, calls=2)
         self.assertEqual(ran["results"], [None, None])
         # A failure other than a missed deadline leaves the server to the next search.
         errors = [entry["data"]["error"] for entry in ran["entries"]]

@@ -361,7 +361,7 @@ class StatsCommandTests(unittest.TestCase):
 
     def test_stats_needs_no_engine_and_saves_the_report(self) -> None:
         write_transcripts(self.scratch.storage / "agents")
-        result = self.scratch.run("stats", PATH="/usr/bin:/bin")
+        result = self.scratch.run("stats", PATH=self.scratch.tools)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("# TokenCrate stats report", result.stdout)
         self.assertIn("Saved stats report to", result.stdout)
@@ -373,7 +373,7 @@ class StatsCommandTests(unittest.TestCase):
         self.assertIn('id="ecdf-data"', page.read_text(encoding="utf-8"))
 
     def test_stats_refuses_options_arguments_and_an_empty_agents_directory(self) -> None:
-        result = self.scratch.run("stats", PATH="/usr/bin:/bin")
+        result = self.scratch.run("stats", PATH=self.scratch.tools)
         self.assertEqual(result.returncode, 1)
         self.assertIn("no agent transcripts below", result.stderr)
         result = self.scratch.run("stats", "--profile", "x")
@@ -395,7 +395,7 @@ class StatsCommandTests(unittest.TestCase):
 
     def test_stats_filters_by_time_and_agent(self) -> None:
         write_transcripts(self.scratch.storage / "agents")
-        result = self.scratch.run("stats", "--since", "2026-09-21T17:30:00Z", "--agent", "omp", PATH="/usr/bin:/bin")
+        result = self.scratch.run("stats", "--since", "2026-09-21T17:30:00Z", "--agent", "omp", PATH=self.scratch.tools)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
             "- Scope: 1 session, 2 requests, agent omp, since 2026-09-21T17:30:00+00:00",

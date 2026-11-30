@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import SOURCE_ROOT, Scratch
+from tests.support import SOURCE_ROOT, Scratch, tool_path
 from tokencrate import TokenCrateError, agenthome, agents, env, profiles, runtime, session
 from tokencrate.features import Feature
 
@@ -1022,6 +1022,7 @@ class CloudSessionTests(unittest.TestCase):
         # shell forks): the terminal's foreground group is another one, so
         # Compose gets -T and the engine gets /dev/null on stdin instead of
         # the terminal it would read from and stop the job with SIGTTIN.
+        tool_path(Path(self.scratch.tools), "sh", "timeout")
         on_terminal = self.on_a_terminal("sh", "-c", 'timeout 60 "$@"; exit $?', "sh")
         self.assertRegex(
             on_terminal, r"compose stdin=devnull .*run --rm -T --name tokencrate-agent-[0-9a-f]{12} agent-pi pi -p hi"

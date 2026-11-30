@@ -1065,6 +1065,22 @@ class ProjectContractTests(unittest.TestCase):
         names = re.findall(r"^# ([A-Z][A-Z0-9_]*)=", read_text("cloud-keys.env.example"), re.MULTILINE)
         self.assertIn("ANTHROPIC_API_KEY", names)
 
+    def test_no_test_builds_its_path_from_a_system_directory(self) -> None:
+        # A CI runner installs node, rg, and the tested Python outside
+        # /usr/bin and /bin, so a PATH built from them runs another program
+        # there, or none; a test names what it runs with support.tool_path.
+        system_directory = re.compile(r"(?<![\w.-])/(?:usr/)?bin(?![\w/.-])")
+        this_file = Path(__file__).resolve()
+        for path in sorted((PROJECT_ROOT / "tests").rglob("*.py")):
+            if path.resolve() == this_file:
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if "PATH" in line and system_directory.search(line):
+                    self.fail(
+                        f"{path.relative_to(PROJECT_ROOT)}:{number} builds PATH from a system directory; "
+                        "name the tools with tests.support.tool_path"
+                    )
+
     def test_the_documentation_links_resolve_and_index_every_page_and_usage_line(self) -> None:
         pages = {path: path.read_text(encoding="utf-8") for path in markdown_pages()}
         for path, text in pages.items():

@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import http.server
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -37,6 +38,10 @@ memory = {"MemTotal": 64 * 1048576, "MemAvailable": 60 * 1048576}
 with mock.patch.object(doctor, "_meminfo_kb", memory.get):
     sys.exit(cli.main(sys.argv[1:]))
 """
+# What the scratch host runs from PATH besides the fake engines: the shim's
+# bash and dirname, python3, which also runs the fake engines, and the git
+# and uname that skills fetch and doctor run.
+SCRATCH_TOOLS = ("bash", "dirname", "git", "python3", "uname")
 # Where compose.yaml mounts the agent home; the contract test and the
 # integration checks read the container against it.
 HOME_IN_CONTAINER = "/home/agent"
@@ -50,6 +55,23 @@ def home_tmpfs_directories(agent: str) -> set[str]:
     from tokencrate.agenthome import PERSISTENT_DIRECTORIES
 
     return {str(parent) for relative in PERSISTENT_DIRECTORIES[agent] for parent in Path(relative).parents}
+
+
+def tool_path(directory: Path, *tools: str) -> str:
+    """`directory` as a PATH entry, holding a link to each of `tools`: python3
+    is the interpreter running the tests, any other tool the program this
+    process's PATH finds. A test that narrows PATH names what it runs this
+    way, never through /usr/bin or /bin, where a CI runner need not have it
+    (tests/test_project_contracts.py checks)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for tool in tools:
+        target = sys.executable if tool == "python3" else shutil.which(tool)
+        if target is None:
+            raise AssertionError(f"{tool} is not on PATH; the test runs it")
+        link = directory / tool
+        if not link.is_symlink():
+            link.symlink_to(target)
+    return str(directory)
 
 
 def shipped(kind: str) -> list[str]:
@@ -87,6 +109,8 @@ class Scratch:
             (self.storage / name).mkdir(parents=True)
         self.port = str(free_port())
         self.ui_port = free_port()
+        # A PATH with the tools and no container engine.
+        self.tools = tool_path(self.tmp / "tools", *SCRATCH_TOOLS)
 
     @contextlib.contextmanager
     def ui_listener(self):
@@ -108,7 +132,7 @@ class Scratch:
 
     def environment(self, **overrides: str) -> dict[str, str]:
         env = {
-            "PATH": f"{ENGINE_BIN}:/usr/bin:/bin",
+            "PATH": f"{ENGINE_BIN}{os.pathsep}{self.tools}",
             "HOME": str(self.home),
             "PYTHONPATH": str(self.root),
             "PYTHONDONTWRITEBYTECODE": "1",

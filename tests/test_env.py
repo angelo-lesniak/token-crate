@@ -234,11 +234,11 @@ class SettingsTests(unittest.TestCase):
 
     def test_env_file_values_reach_subprocesses_and_quotes_are_stripped(self) -> None:
         self.write_env("GIT_AUTHOR_NAME=\"Ada Lovelace\"\nexport LLM_TMPFS_SIZE='3g'\n# comment\n\n")
-        settings = env.load(self.tmp, {"PATH": "/usr/bin"})
+        settings = env.load(self.tmp, {"PATH": "/opt/tool/bin"})
         subprocess_env = settings.subprocess_env(EXTRA="1")
         self.assertEqual(subprocess_env["GIT_AUTHOR_NAME"], "Ada Lovelace")
         self.assertEqual(subprocess_env["LLM_TMPFS_SIZE"], "3g")
-        self.assertEqual(subprocess_env["PATH"], "/usr/bin")
+        self.assertEqual(subprocess_env["PATH"], "/opt/tool/bin")
         self.assertEqual(subprocess_env["EXTRA"], "1")
 
     def test_malformed_env_line_is_reported_with_its_number(self) -> None:

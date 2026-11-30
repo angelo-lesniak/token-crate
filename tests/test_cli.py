@@ -40,7 +40,7 @@ class CliTests(unittest.TestCase):
 
     def test_help_pins_and_listings_work_without_the_engine(self) -> None:
         self.expect_failure(
-            "--features applies to smoke --agent", "smoke", "--features", "missing", PATH="/usr/bin:/bin"
+            "--features applies to smoke --agent", "smoke", "--features", "missing", PATH=self.scratch.tools
         )
         self.assertIn("Usage:", self.succeed("--help"))
         self.assertIn("Usage:", self.succeed())
@@ -48,39 +48,39 @@ class CliTests(unittest.TestCase):
         pinned = [
             line for line in (SOURCE_ROOT / "pins.env").read_text().splitlines() if line and not line.startswith("#")
         ]
-        self.assertEqual(self.succeed("pins", PATH="/usr/bin:/bin").splitlines(), pinned)
-        weights_catalog = self.succeed("weights", "list", PATH="/usr/bin:/bin")
+        self.assertEqual(self.succeed("pins", PATH=self.scratch.tools).splitlines(), pinned)
+        weights_catalog = self.succeed("weights", "list", PATH=self.scratch.tools)
         self.assertIn("qwen3.8-27b-ud-q4-k-xl", weights_catalog)
         self.assertIn("gpt-oss-20b-mxfp4", weights_catalog)
         # One line per shipped profile: name, weights, requirements, and
         # for a gated one its wait; the values are the profile files' own.
-        profile_list = self.succeed("profiles", "list", PATH="/usr/bin:/bin")
+        profile_list = self.succeed("profiles", "list", PATH=self.scratch.tools)
         for profile in profiles.load(self.scratch.root / "config", PINNED_BUILD).profiles:
             self.assertIn(f"{profile.name} [{profile.weights}] needs ", profile_list)
         self.assertIn(
             f"waits for an unreleased llama.cpp build (pinned: {PINNED_BUILD}) - GLM-5.3-Flash Q2 uncensored",
             profile_list,
         )
-        sources = self.succeed("skills", "list", PATH="/usr/bin:/bin")
+        sources = self.succeed("skills", "list", PATH=self.scratch.tools)
         self.assertIn("pocock - ", sources)
         self.assertIn("  wayfinder [not fetched; requires grilling, domain-modeling", sources)
         self.assertIn("skill-crate - ", sources)
         self.assertIn("local - private skills below", sources)
-        skill_sets = self.succeed("skill-sets", "list", PATH="/usr/bin:/bin")
+        skill_sets = self.succeed("skill-sets", "list", PATH=self.scratch.tools)
         self.assertIn(
             "core - The default selection: orchestrating long projects with subagents: skill-crate/orchestrating",
             skill_sets,
         )
-        uis = self.succeed("ui", "list", PATH="/usr/bin:/bin")
+        uis = self.succeed("ui", "list", PATH=self.scratch.tools)
         self.assertIn("pi-web [4224] - ", uis)
-        stack_list = self.succeed("stacks", "list", PATH="/usr/bin:/bin")
+        stack_list = self.succeed("stacks", "list", PATH=self.scratch.tools)
         self.assertIn(": features coding, refs, metrics, guard, roles, web, browser; skill sets game-dev\n", stack_list)
         self.assertIn("Private stacks go below local/stacks.", stack_list)
 
     def test_help_after_a_command_prints_its_usage(self) -> None:
         for arguments in (("agent", "--help"), ("skills", "fetch", "-h"), ("ui", "pi-web", "-h"), ("weights", "-h")):
             with self.subTest(arguments=arguments):
-                shown = self.succeed(*arguments, PATH="/usr/bin:/bin")
+                shown = self.succeed(*arguments, PATH=self.scratch.tools)
                 self.assertIn(f"bin/tokencrate {arguments[0]}", shown)
         self.assertIn("bin/tokencrate skills fetch <source>", self.succeed("skills", "list", "--help"))
         # After `--`, --help belongs to the agent.
@@ -97,7 +97,7 @@ class CliTests(unittest.TestCase):
                 result = subprocess.run(
                     [sys.executable, "-m", "tokencrate", *command],
                     cwd=self.scratch.root,
-                    env=self.scratch.environment(PATH="/usr/bin:/bin"),
+                    env=self.scratch.environment(PATH=self.scratch.tools),
                     stdout=write_end,
                     stderr=subprocess.PIPE,
                     text=True,
@@ -140,14 +140,14 @@ class CliTests(unittest.TestCase):
 
     def test_a_profile_behind_the_build_gate_is_marked_everywhere_and_never_the_default(self) -> None:
         wait = self.gate_the_gpt_oss_weights()
-        listing = self.succeed("profiles", "list", PATH="/usr/bin:/bin")
+        listing = self.succeed("profiles", "list", PATH=self.scratch.tools)
         self.assertRegex(
             listing, rf"gpt-oss-20b-2x128k \[gpt-oss-20b-mxfp4\] needs [0-9]+ GiB GPU memory; {re.escape(wait)} - "
         )
         self.assertRegex(
             listing, r"qwen3.8-27b-q4-mtp-2x128k \[qwen3.8-27b-ud-q4-k-xl\] needs [0-9]+ GiB GPU memory - "
         )
-        validated = self.succeed("profiles", "check", PATH="/usr/bin:/bin")
+        validated = self.succeed("profiles", "check", PATH=self.scratch.tools)
         self.assertIn(f"gpt-oss-20b-2x128k: {wait}\n", validated)
         self.assertIn(VALIDATED, validated)
         checked = self.succeed("doctor", "--profile", "gpt-oss-20b-2x128k", CONTAINER_ENGINE="podman", LLM_DEVICE="cpu")
@@ -169,7 +169,7 @@ class CliTests(unittest.TestCase):
         self.expect_failure(named, "smoke", "--agent", "pi", "--profile", "gpt-oss-20b-2x128k", **running)
 
     def test_profiles_check_validates_without_an_engine_and_writes_nothing(self) -> None:
-        output = self.succeed("profiles", "check", PATH="/usr/bin:/bin")
+        output = self.succeed("profiles", "check", PATH=self.scratch.tools)
         self.assertIn(VALIDATED, output)
         self.assertFalse((self.scratch.root / "build").exists())
         self.expect_failure("unknown option for profiles check: --check", "profiles", "check", "--check")
@@ -1076,7 +1076,7 @@ class CliTests(unittest.TestCase):
 
     def test_models_status_reports_missing_files_without_the_engine(self) -> None:
         result = self.scratch.run(
-            "weights", "status", "qwen3.8-27b-ud-q4-k-xl", PATH="/usr/bin:/bin", HF_TOKEN="secret-fixture"
+            "weights", "status", "qwen3.8-27b-ud-q4-k-xl", PATH=self.scratch.tools, HF_TOKEN="secret-fixture"
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("Qwen3.8-27B-UD-Q4_K_XL.gguf: missing", result.stdout)

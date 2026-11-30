@@ -196,13 +196,13 @@ class TranscriptsCommandTests(unittest.TestCase):
         agents_dir = self.scratch.storage / "agents"
         write_home(agents_dir, self.scratch.project)
         write_home(agents_dir, Path("/srv/elsewhere"))
-        result = self.scratch.run("transcripts", "--dir", str(self.scratch.project), PATH="/usr/bin:/bin")
+        result = self.scratch.run("transcripts", "--dir", str(self.scratch.project), PATH=self.scratch.tools)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("user: Build the game", result.stdout)
         self.assertNotIn("elsewhere", result.stdout)
 
     def test_transcripts_refuses_bad_options_and_says_when_nothing_is_there(self) -> None:
-        result = self.scratch.run("transcripts", PATH="/usr/bin:/bin")
+        result = self.scratch.run("transcripts", PATH=self.scratch.tools)
         self.assertEqual(result.returncode, 1)
         self.assertIn("no transcripts below", result.stderr)
         result = self.scratch.run("transcripts", "--since", "yesterday")
