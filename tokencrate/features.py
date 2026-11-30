@@ -523,6 +523,17 @@ def asset_lines(asset: Asset) -> list[str]:
     return lines
 
 
+# The registry sometimes answers an attestation request with a body that is
+# not JSON ("OK"). Each attempt revalidates what npm cached, since the
+# endpoint marks its answers cacheable for a year; a package whose signature
+# does not verify fails all three.
+AUDIT_SIGNATURES = (
+    "for attempt in 1 2 3; do npm audit signatures --prefer-online && break; "
+    '[ "$attempt" -lt 3 ] || exit 1; '
+    'echo "npm audit signatures failed; retrying in $((attempt * 30)) s" >&2; sleep $((attempt * 30)); done'
+)
+
+
 def render_feature(entry: Feature) -> str:
     """One feature or UI: variables, packages, and assets (which depend only
     on the manifest text) before the directory copy, so an edit to the
@@ -555,7 +566,7 @@ def render_feature(entry: Feature) -> str:
         lines = list(entry.build)
         if entry.npm:
             omit = " --omit=peer" if entry.npm["omit_peer"] else ""
-            lines[:0] = [f"npm ci --ignore-scripts{omit}", "npm audit signatures", "npm cache clean --force"]
+            lines[:0] = [f"npm ci --ignore-scripts{omit}", AUDIT_SIGNATURES, "npm cache clean --force"]
         # JSON keeps real line breaks inside Bash's script: Dockerfile
         # continuations would let an inline comment swallow later steps.
         command = ["/bin/bash", "-e", "-o", "pipefail", "-c", "\n".join(lines)]

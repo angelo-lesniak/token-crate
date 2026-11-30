@@ -172,9 +172,9 @@ class FeatureTests(unittest.TestCase):
             "COPY config/features/tools /opt/tokencrate/features/tools\n",
             "WORKDIR /opt/tokencrate/features/tools\n",
             # One layer: the build lines can remove what the install brought.
-            'RUN ["/bin/bash", "-e", "-o", "pipefail", "-c", '
-            '"npm ci --ignore-scripts --omit=peer\\nnpm audit signatures\\nnpm cache clean --force\\n'
-            'install -m 0755 wrapper /usr/local/bin/wrapper\\ntool --version"]\n',
+            'RUN ["/bin/bash", "-e", "-o", "pipefail", "-c", "'
+            + json.dumps("npm ci --ignore-scripts --omit=peer\n" + features.AUDIT_SIGNATURES)[1:-1]
+            + '\\nnpm cache clean --force\\ninstall -m 0755 wrapper /usr/local/bin/wrapper\\ntool --version"]\n',
             "WORKDIR /\n",
             f"COPY build/agents/pi/{rendered.tag}/pi-packages.txt /opt/tokencrate/pi-packages.txt\n",
         ]
@@ -232,6 +232,34 @@ class FeatureTests(unittest.TestCase):
                 result = subprocess.run(json.loads(command), capture_output=True, text=True)
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual(result.stdout, output)
+
+    def test_the_signature_audit_revalidates_on_three_attempts_and_fails_after_them(self) -> None:
+        fake = self.root / "fake-bin"
+        fake.mkdir()
+        (fake / "npm").write_text(
+            '#!/bin/bash\ncount=$(( $(<"$COUNT") + 1 )); echo "$count" > "$COUNT"\n'
+            '[ "$*" = "audit signatures --prefer-online" ] && [ "$count" -ge "$PASS_AT" ]\n'
+        )
+        (fake / "sleep").write_text('#!/bin/bash\necho "$1" >> "$SLEPT"\n')
+        for tool in ("npm", "sleep"):
+            (fake / tool).chmod(0o755)
+        bash = shutil.which("bash")
+        for pass_at, status, slept in ((1, 0, ""), (3, 0, "30\n60\n"), (4, 1, "30\n60\n")):
+            with self.subTest(pass_at=pass_at):
+                count, sleeps = self.root / "count", self.root / "slept"
+                count.write_text("0")
+                sleeps.write_text("")
+                environment = {"PATH": str(fake), "COUNT": str(count), "SLEPT": str(sleeps), "PASS_AT": str(pass_at)}
+                result = subprocess.run(
+                    [bash, "-e", "-o", "pipefail", "-c", features.AUDIT_SIGNATURES + "\necho after"],
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(count.read_text(), f"{min(pass_at, 3)}\n")
+                self.assertEqual(sleeps.read_text(), slept)
+                self.assertEqual(result.stdout, "after\n" if status == 0 else "")
 
     def test_render_writes_the_build_files_and_an_empty_selection_is_plain_pi(self) -> None:
         tag = features.render(self.root, self.root / "build", features.select(self.root, ""))
