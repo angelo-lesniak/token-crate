@@ -233,23 +233,40 @@ class FeatureTests(unittest.TestCase):
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual(result.stdout, output)
 
-    def test_the_signature_audit_revalidates_on_three_attempts_and_fails_after_them(self) -> None:
+    def test_the_signature_audit_retries_only_an_unreadable_registry_answer(self) -> None:
         fake = self.root / "fake-bin"
         fake.mkdir()
+        # Each audit fails with $ERROR until attempt $PASS_AT; `cache clean` is counted apart.
         (fake / "npm").write_text(
-            '#!/bin/bash\ncount=$(( $(<"$COUNT") + 1 )); echo "$count" > "$COUNT"\n'
-            '[ "$*" = "audit signatures --prefer-online" ] && [ "$count" -ge "$PASS_AT" ]\n'
+            '#!/bin/bash\n[ "$*" = "cache clean --force" ] && { echo clean >> "$SLEPT"; exit 0; }\n'
+            '[ "$*" = "audit signatures" ] || exit 2\n'
+            'count=$(( $(<"$COUNT") + 1 )); echo "$count" > "$COUNT"\n'
+            '[ "$count" -ge "$PASS_AT" ] && { echo verified; exit 0; }\n'
+            'echo "npm error code $ERROR" >&2; exit 1\n'
         )
         (fake / "sleep").write_text('#!/bin/bash\necho "$1" >> "$SLEPT"\n')
         for tool in ("npm", "sleep"):
             (fake / tool).chmod(0o755)
         bash = shutil.which("bash")
-        for pass_at, status, slept in ((1, 0, ""), (3, 0, "30\n60\n"), (4, 1, "30\n60\n")):
-            with self.subTest(pass_at=pass_at):
+        waits = ["clean\n30\n", "clean\n60\n", "clean\n120\n", "clean\n240\n"]
+        cases = (
+            ("FETCH_ERROR", 1, 0, 1, ""),
+            ("FETCH_ERROR", 3, 0, 3, "".join(waits[:2])),
+            ("FETCH_ERROR", 9, 1, 5, "".join(waits)),
+            ("EINTEGRITYSIGNATURE", 9, 1, 1, ""),
+        )
+        for error, pass_at, status, attempts, slept in cases:
+            with self.subTest(error=error, pass_at=pass_at):
                 count, sleeps = self.root / "count", self.root / "slept"
                 count.write_text("0")
                 sleeps.write_text("")
-                environment = {"PATH": str(fake), "COUNT": str(count), "SLEPT": str(sleeps), "PASS_AT": str(pass_at)}
+                environment = {
+                    "PATH": str(fake),
+                    "COUNT": str(count),
+                    "SLEPT": str(sleeps),
+                    "PASS_AT": str(pass_at),
+                    "ERROR": error,
+                }
                 result = subprocess.run(
                     [bash, "-e", "-o", "pipefail", "-c", features.AUDIT_SIGNATURES + "\necho after"],
                     env=environment,
@@ -257,9 +274,11 @@ class FeatureTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(result.returncode, status, result.stderr)
-                self.assertEqual(count.read_text(), f"{min(pass_at, 3)}\n")
+                self.assertEqual(count.read_text(), f"{attempts}\n")
                 self.assertEqual(sleeps.read_text(), slept)
-                self.assertEqual(result.stdout, "after\n" if status == 0 else "")
+                self.assertEqual(result.stdout, "verified\nafter\n" if status == 0 else "")
+                failures = attempts if status else attempts - 1
+                self.assertEqual(result.stderr.count(f"npm error code {error}"), failures)
 
     def test_render_writes_the_build_files_and_an_empty_selection_is_plain_pi(self) -> None:
         tag = features.render(self.root, self.root / "build", features.select(self.root, ""))

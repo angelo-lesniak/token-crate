@@ -523,15 +523,20 @@ def asset_lines(asset: Asset) -> list[str]:
     return lines
 
 
-# The registry sometimes answers an attestation request with a body that is
-# not JSON ("OK"). Each attempt revalidates what npm cached, since the
-# endpoint marks its answers cacheable for a year; a package whose signature
-# does not verify fails all three.
-AUDIT_SIGNATURES = (
-    "for attempt in 1 2 3; do npm audit signatures --prefer-online && break; "
-    '[ "$attempt" -lt 3 ] || exit 1; '
-    'echo "npm audit signatures failed; retrying in $((attempt * 30)) s" >&2; sleep $((attempt * 30)); done'
-)
+# The registry sometimes answers an attestation request with "OK" instead of
+# JSON, for minutes at a time, and npm stops with FETCH_ERROR before it has
+# verified anything. Only that error is retried, four times
+# over 7.5 minutes, each after clearing npm's cache; a package whose
+# signature does not verify fails at once.
+AUDIT_SIGNATURES = """\
+for attempt in 1 2 3 4 5; do
+  if audit=$(npm audit signatures 2>&1); then printf '%s\\n' "$audit"; break; fi
+  printf '%s\\n' "$audit" >&2
+  [[ $attempt -lt 5 && $audit == *"code FETCH_ERROR"* ]] || exit 1
+  echo "npm audit signatures could not read the registry's answer; retrying in $((15 << attempt)) s" >&2
+  npm cache clean --force
+  sleep $((15 << attempt))
+done"""
 
 
 def render_feature(entry: Feature) -> str:
