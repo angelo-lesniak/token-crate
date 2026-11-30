@@ -41,7 +41,7 @@ DEFAULT_GPU_DEVICE = "nvidia.com/gpu=all"
 # What the driver's reserve and a desktop take of an idle card, rounded up:
 # 1.2 to 1.6 GiB on the RTX 5090.
 IDLE_GPU_MIB = 2048
-# Gateway mode `isolated` (compose.docker.yaml) keeps host services off the
+# Gateway mode `isolated` (compose/docker.yaml) keeps host services off the
 # internal networks; older Engines cannot create such a network.
 DOCKER_MIN_MAJOR = 28
 # The oldest Podman every record in docs/validation.md was measured on
@@ -406,7 +406,7 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
                 f"Docker Engine {engine.server_version} keeps host services off the agents network "
                 f"(gateway mode isolated needs {DOCKER_MIN_MAJOR} or newer)",
                 f"Docker Engine {engine.server_version or 'unknown'} is older than {DOCKER_MIN_MAJOR}; "
-                "the agents network cannot hide the host (compose.docker.yaml needs gateway mode isolated)",
+                "the agents network cannot hide the host (compose/docker.yaml needs gateway mode isolated)",
             )
         )
         return findings

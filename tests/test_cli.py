@@ -438,7 +438,7 @@ class CliTests(unittest.TestCase):
             "--help",
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
-        self.assertIn("compose.agent-egress.yaml", session)
+        self.assertIn("compose/agent-egress.yaml", session)
         self.assertIn("internet access (egress enabled)", session)
         self.assertIn(f"project={project}", session)
         self.assertRegex(session, r"run --rm -T --name tokencrate-agent-[0-9a-f]{12} agent-omp omp --help")
@@ -489,7 +489,7 @@ class CliTests(unittest.TestCase):
         plain = self.succeed(
             "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING="true"
         )
-        self.assertNotIn("compose.agent-egress.yaml", plain)
+        self.assertNotIn("compose/agent-egress.yaml", plain)
         self.assertIn("profile=qwen3.8-27b-q4-mtp-2x128k", plain)
         self.assertIn(f"home={self.scratch.storage / 'agents' / 'pi' / 'project-'}", plain)
         # The skills the pre-flight resolved are the ones the container links:
@@ -707,7 +707,7 @@ class CliTests(unittest.TestCase):
             "tokencrate-ui-forward-pi-web ui-forward",
             started,
         )
-        self.assertNotIn("compose.agent-egress.yaml", started)
+        self.assertNotIn("compose/agent-egress.yaml", started)
         self.assertNotIn("internet access", started)
         self.assertIn(
             f"pi-web is ready at http://127.0.0.1:{self.scratch.ui_port}/?cwd={urllib.parse.quote(project, safe='')} "
@@ -747,8 +747,8 @@ class CliTests(unittest.TestCase):
                 **common,
             )
         ui_run, forward_run = (line for line in egress.splitlines() if " run --detach " in line)
-        self.assertIn("--file compose.agent-egress.yaml --file compose.agent-llama.yaml --profile ui", ui_run)
-        self.assertNotIn("compose.agent-egress.yaml", forward_run)
+        self.assertIn("--file compose/agent-egress.yaml --file compose/agent-llama.yaml --profile ui", ui_run)
+        self.assertNotIn("compose/agent-egress.yaml", forward_run)
         self.assertIn("internet access (egress enabled)", egress)
         # --cloud mounts the keys file on the UI run alone, with the overlay,
         # and the forwarder run gets neither.
@@ -770,10 +770,10 @@ class CliTests(unittest.TestCase):
             )
         ui_run, forward_run = (line for line in cloud.splitlines() if " run --detach " in line)
         self.assertIn(f"key_file={keys} ", ui_run)
-        self.assertIn("--file compose.agent-egress.yaml --file compose.agent-llama.yaml --profile ui", ui_run)
+        self.assertIn("--file compose/agent-egress.yaml --file compose/agent-llama.yaml --profile ui", ui_run)
         self.assertIn("-e TOKENCRATE_CLOUD=1 agent-ui", ui_run)
         self.assertIn("key_file= ", forward_run)
-        self.assertNotIn("compose.agent-egress.yaml", forward_run)
+        self.assertNotIn("compose/agent-egress.yaml", forward_run)
         self.assertNotIn("sk-test", cloud)
         self.assertIn(f"offers the cloud providers keyed in {keys}", cloud)
         # The engine's labels are what status and the check read: an egress
@@ -854,7 +854,7 @@ class CliTests(unittest.TestCase):
             "qwen3.8-27b-q4-mtp-160k",
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
-        self.assertNotIn("compose.agent-egress.yaml", check)
+        self.assertNotIn("compose/agent-egress.yaml", check)
         self.assertNotIn(f"project={self.scratch.root / 'build'}", check)
         self.assertNotIn(f"home={self.scratch.storage / 'agents'}", check)
         self.expect_failure(
@@ -913,7 +913,7 @@ class CliTests(unittest.TestCase):
                 self.assertIn("profile= ", session)
                 self.assertIn("model_list=models-cloud-only.json ", session)
                 self.assertIn(f"key_file={keys} ", session)
-                self.assertIn("compose.agent-egress.yaml", session)
+                self.assertIn("compose/agent-egress.yaml", session)
         self.assertEqual(json.loads((pi_lists / "models-cloud-only.json").read_text()), {"providers": {}})
         self.assertEqual((pi_lists / "models.json").read_text(), local)
         self.assertEqual(profiles.rendered_model_ids(self.scratch.root / "build"), {"qwen3.8-27b-q4-mtp-2x128k"})
@@ -922,7 +922,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("profile= ", check)
         self.assertIn("model_list=models-cloud-only.json ", check)
         self.assertIn("key_file= ", check)
-        self.assertNotIn("compose.agent-egress.yaml", check)
+        self.assertNotIn("compose/agent-egress.yaml", check)
         # A local start mounts the local list again, with no `up` in between.
         local_session = self.succeed(
             "agent",

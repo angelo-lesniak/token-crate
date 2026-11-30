@@ -523,6 +523,22 @@ def asset_lines(asset: Asset) -> list[str]:
     return lines
 
 
+# The registry sometimes answers an attestation request with "OK" instead of
+# JSON, for minutes at a time, and npm stops with FETCH_ERROR before it has
+# verified anything. Only that error is retried, four times
+# over 7.5 minutes, each after clearing npm's cache; a package whose
+# signature does not verify fails at once.
+AUDIT_SIGNATURES = """\
+for attempt in 1 2 3 4 5; do
+  if audit=$(npm audit signatures 2>&1); then printf '%s\\n' "$audit"; break; fi
+  printf '%s\\n' "$audit" >&2
+  [[ $attempt -lt 5 && $audit == *"code FETCH_ERROR"* ]] || exit 1
+  echo "npm audit signatures could not read the registry's answer; retrying in $((15 << attempt)) s" >&2
+  npm cache clean --force
+  sleep $((15 << attempt))
+done"""
+
+
 def render_feature(entry: Feature) -> str:
     """One feature or UI: variables, packages, and assets (which depend only
     on the manifest text) before the directory copy, so an edit to the
@@ -555,7 +571,7 @@ def render_feature(entry: Feature) -> str:
         lines = list(entry.build)
         if entry.npm:
             omit = " --omit=peer" if entry.npm["omit_peer"] else ""
-            lines[:0] = [f"npm ci --ignore-scripts{omit}", "npm audit signatures", "npm cache clean --force"]
+            lines[:0] = [f"npm ci --ignore-scripts{omit}", AUDIT_SIGNATURES, "npm cache clean --force"]
         # JSON keeps real line breaks inside Bash's script: Dockerfile
         # continuations would let an inline comment swallow later steps.
         command = ["/bin/bash", "-e", "-o", "pipefail", "-c", "\n".join(lines)]

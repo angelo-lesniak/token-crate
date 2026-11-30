@@ -261,3 +261,19 @@ redistributing images.
 
 TokenCrate is an unofficial community project. It is not affiliated with the
 llama.cpp, pi, Qwen, OpenAI, NVIDIA, Docker, or Podman projects.
+
+## Other projects
+
+<p align="center">
+  <a href="https://github.com/angelo-lesniak/token-crate"><img src="docs/assets/brand/tokencrate-lockup.svg" width="180" alt="TokenCrate"></a>&nbsp;&nbsp;
+  <a href="https://github.com/angelo-lesniak/skill-crate"><img src="docs/assets/brand/skillcrate-lockup.svg" width="180" alt="SkillCrate"></a>&nbsp;&nbsp;
+  <a href="https://github.com/angelo-lesniak/latent-crate"><img src="docs/assets/brand/latentcrate-lockup.svg" width="180" alt="LatentCrate"></a>
+</p>
+
+- [SkillCrate](https://github.com/angelo-lesniak/skill-crate): Agent
+  Skills for long projects, documentation, games, and interfaces, each
+  built on recorded research; the default skill set `core` loads its
+  orchestrating skill.
+- [LatentCrate](https://github.com/angelo-lesniak/latent-crate): ComfyUI
+  on your local GPU, in a container that does not break when a custom
+  node updates.

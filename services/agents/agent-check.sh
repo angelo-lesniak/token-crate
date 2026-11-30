@@ -136,7 +136,7 @@ done
 
 # On Docker an internal bridge normally keeps a host address (the gateway),
 # through which host services bound to all interfaces are reachable;
-# compose.docker.yaml removes it, so on Docker any gateway at all is a
+# compose/docker.yaml removes it, so on Docker any gateway at all is a
 # failure (a network created without the overlay, or an old Engine). The
 # wrapper passes the gateway the engine reports, because from inside the
 # container the first address of the subnet can belong to a peer. The probe

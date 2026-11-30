@@ -3,7 +3,7 @@
 # one AMD render node the wrapper found by its PCI vendor in sysfs
 # (devices.vendor_render_node), so no other GPU and no other device is
 # passed. A node not everyone may open also needs
-# compose.llama-render-group.yaml.
+# compose/llama-render-group.yaml.
 services:
   llama:
     image: "tokencrate/llama:${LLAMA_CPP_VULKAN_TAG:?pin it in pins.env}"

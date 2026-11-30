@@ -22,7 +22,8 @@ COPIED = (
     "tokencrate",
     "config",
     "services",
-    *sorted(path.name for path in SOURCE_ROOT.glob("compose*.yaml")),
+    "compose.yaml",
+    "compose",
     "pins.env",
     ".env.example",
 )

@@ -205,7 +205,7 @@ an engine upgrade, proves that an egress session cannot reach the UI.
 ### Docker
 
 An ordinary internal bridge keeps a host gateway through which agents
-could reach services bound to all interfaces. `compose.docker.yaml`
+could reach services bound to all interfaces. `compose/docker.yaml`
 therefore creates the internal networks with gateway mode `isolated`
 (Engine 28 or newer).
 

@@ -289,7 +289,7 @@ class EvaluateTests(unittest.TestCase):
                 failures(lines),
                 [
                     f"[fail] Docker Engine {version or 'unknown'} is older than 28; the agents network cannot hide "
-                    "the host (compose.docker.yaml needs gateway mode isolated)"
+                    "the host (compose/docker.yaml needs gateway mode isolated)"
                 ],
             )
 

@@ -84,7 +84,7 @@ def config_digest(settings: Settings) -> str:
 # The dashboard services's services, started by name: `compose up llama`
 # starts llama alone, and a profile flag by itself starts nothing. The GPU
 # exporter has its own profile, added when the llama service runs on nvidia
-# (compose.llama-cuda.yaml gives it the device).
+# (compose/llama-cuda.yaml gives it the device).
 DASHBOARD_SERVICES = ("llama-exporter", "victoriametrics", "grafana")
 DASHBOARD_GPU_SERVICE = "gpu-exporter"
 DASHBOARD_RETENTION = "90 days"
@@ -200,7 +200,7 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
 
 def warn_about_stale_llama_entries(engine: Engine) -> None:
     """Name the running sessions and UIs whose hosts entry for `llama`
-    (compose.agent-llama.yaml) holds another address than the running
+    (compose/agent-llama.yaml) holds another address than the running
     server's, as after `up` recreated it: that address can pass to another
     container on the default network, which would receive their
     conversations. `up` warns and starts anyway, since the sessions belong
@@ -264,7 +264,7 @@ def stop_stack(engine: Engine) -> None:
 def require_isolated_networks(engine: Engine) -> None:
     """The internal networks as the Compose files declare them: internal,
     created by this Compose project, on Docker without a gateway address
-    (compose.docker.yaml), and on rootless Podman with IPv4 forwarding
+    (compose/docker.yaml), and on rootless Podman with IPv4 forwarding
     off on the bridge, which is what keeps a session on another network
     from reaching the containers on it (docs/privacy.md: an internal
     bridge created before forwarding was switched on in the engine's

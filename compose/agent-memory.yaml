@@ -1,4 +1,4 @@
-# Opt-in overlay, after compose.agent-egress.yaml: a pi session with a route
+# Opt-in overlay, after compose/agent-egress.yaml: a pi session with a route
 # out that asked for the memory server (`agent pi --memory` with the
 # hindsight feature). It joins the internal `memory` network besides the default
 # one; the server never joins a network with a route out, because its API
