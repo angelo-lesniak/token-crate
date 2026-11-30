@@ -328,8 +328,10 @@ class AppendTests(unittest.TestCase):
             **(env or {}),
         }
         request = {"command": command, "output": output, "exit": exit, "cwd": str(self.project), **extra}
+        # node by its path on this runner's PATH: a test may narrow the
+        # handler's PATH to hide a language server, and node need not be in it.
         run = subprocess.run(
-            ["node", "--input-type=module", "-e", DRIVER, str(EXTENSION), json.dumps(request)],
+            [shutil.which("node"), "--input-type=module", "-e", DRIVER, str(EXTENSION), json.dumps(request)],
             capture_output=True,
             text=True,
             env=environment,
