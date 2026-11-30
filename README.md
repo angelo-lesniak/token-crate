@@ -90,6 +90,9 @@ downloads a few hundred megabytes and takes several minutes.
   download.
 - [Run a local model](#run-a-local-model): an NVIDIA card with 32 GB, or
   16 to 24 GB with a smaller profile, and a download of about 25 GB.
+- [Run fully orchestrated projects](#run-fully-orchestrated-projects):
+  both of the above, with a cloud model that plans and reviews and the
+  local model that writes the code.
 
 ### Use cloud models only
 
@@ -165,6 +168,42 @@ bash bin/tokencrate agent pi --dir ~/src/my-project
 ```
 
 The agent check must report no failures.
+
+### Run fully orchestrated projects
+
+With the local model running, create the cloud keys file and set a key
+as [Use cloud models only](#use-cloud-models-only) shows, but leave
+`LLM_MODEL_SERVER` on. For commits made in the container, set
+`GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` in `.env` ([Coding agents and
+skills](docs/agents.md#what-the-container-can-and-cannot-do)). Then start
+pi with a stack, here the one for browser games, in a new Git
+repository. The stack's first start builds its own image, with
+Playwright's browsers about 2 GB larger:
+
+```bash
+git init ~/src/my-game
+bash bin/tokencrate agent pi --stack web-game --cloud --dir ~/src/my-game
+```
+
+In the session, pick a cloud model with `/model`, then describe the
+project:
+
+```text
+/project A browser snake game with a high-score table
+```
+
+The session runs on the cloud model and plans the project with you: it
+asks one question at a time, each with its recommendation, writes the
+plan to `work/` in the project, shows `work/PROJECT.md`, and starts after
+your approval. It then delegates each task to a worker on the local
+profile, whose two slots run two workers at once, and has a reviewer on
+the cloud model check it. pi's footer shows the
+progress, such as `work: 2 ready, 1 doing, 5/12 done`, and the models in
+use. The provider receives the session's conversation and what the
+session and the reviewer read ([What leaves the
+machine](docs/privacy.md#what-leaves-the-machine)). [Long
+projects](docs/projects.md) explains the files, a model per role, and
+the questions the agent leaves in `work/BLOCKERS.md`.
 
 ### After the first session
 
