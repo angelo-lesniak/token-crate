@@ -596,7 +596,10 @@ class AppendTests(unittest.TestCase):
 
     def test_a_missing_server_or_files_without_one_append_nothing(self) -> None:
         (self.bin / "typescript-language-server").unlink()
-        ran = self.run_handler(env={"PATH": f"{self.bin}{os.pathsep}/usr/bin:/bin"}, calls=2)
+        # The handler's PATH is the fake bin alone, with this runner's rg in it,
+        # so no language server installed elsewhere on the runner is found.
+        (self.bin / "rg").symlink_to(shutil.which("rg"))
+        ran = self.run_handler(env={"PATH": str(self.bin)}, calls=2)
         self.assertEqual(ran["results"], [None, None])
         # A failure other than a missed deadline leaves the server to the next search.
         errors = [entry["data"]["error"] for entry in ran["entries"]]
