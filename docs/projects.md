@@ -75,9 +75,9 @@ at once queue four requests on two slots. An orchestrator needs a slot
 of 64K or more
 ([32K slots](troubleshooting.md#pi-compacts-after-almost-every-tool-call-on-a-32k-profile)).
 
-Run a project on a profile with two or more slots. On a one-slot
-profile such as the default, the orchestrator and its children share
-the slot, so each switch between them recomputes a prompt the slot no
+Run a project on a profile with two or more slots, such as the default.
+On a one-slot profile, the orchestrator and its children share the
+slot, so each switch between them recomputes a prompt the slot no
 longer holds: about 290 s per build of a six-task project on
 `qwen3.8-27b-q4-mtp-256k`, against about 35 s on
 `qwen3.8-27b-q4-mtp-2x128k`.

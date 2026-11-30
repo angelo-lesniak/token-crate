@@ -44,8 +44,8 @@ build's network access.
 The shipped manifests cover .NET, TypeScript and Vue, Odin, Godot,
 Playwright with Chromium, Firefox, and WebKit, and a virtual display on
 which the agent runs and captures windows, with stacks for web, Odin,
-and Godot games. The default profile runs Qwen3.8-27B with a 256K
-context and vision on a 32 GB card ([Models and profiles](docs/models.md)),
+and Godot games. The default profile runs Qwen3.8-27B with vision in two
+128K slots on a 32 GB card ([Models and profiles](docs/models.md)),
 and the `roles` feature runs a project larger than one context with
 subagents, each on the model you name ([Long projects](docs/projects.md)).
 
@@ -133,7 +133,7 @@ sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
 nvidia-ctk cdi list   # must list nvidia.com/gpu=all
 ```
 
-The default profile needs 32 GiB of GPU memory, a 32 GB card. On a 16 or
+The default profile needs 31 GiB of GPU memory, a 32 GB card. On a 16 or
 24 GB card, set `LLM_DEFAULT_PROFILE=qwen3.8-27b-q3-32k` in `.env` and
 pass `--weights qwen3.8-27b-ud-q3-k-xl` below; that profile is untested
 on a card that small ([Known gaps](docs/validation.md#known-gaps)). Set

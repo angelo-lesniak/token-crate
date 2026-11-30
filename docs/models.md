@@ -55,9 +55,9 @@ status such as `unverified`, and after `~` the `[requires]` memory:
 
 | Profile | Context | Slots | `[requires]` | Generation, short / long prompt (tokens/s) | Generation in a full slot (tokens/s) | Use it for |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `qwen3.8-27b-q4-mtp-256k` (default) | 256K | 1 | 32 GiB | ~170 / ~150 | ~50 | a single agent, for the longest sessions, at the model's trained context |
+| `qwen3.8-27b-q4-mtp-2x128k` (default) | 256K total, 128K per slot | 2 | 31 GiB | ~170 / ~150 | not measured | an agent beside its subagents or another client, such as the built-in chat UI, on one loaded model |
+| `qwen3.8-27b-q4-mtp-256k` | 256K | 1 | 32 GiB | ~170 / ~150 | ~50 | a single agent, for the longest sessions, at the model's trained context |
 | `qwen3.8-27b-q4-mtp-160k` | 160K | 1 | 27 GiB | ~170 / ~150 | ~70 | a single agent beside the judge service on the card |
-| `qwen3.8-27b-q4-mtp-2x128k` | 256K total, 128K per slot | 2 | 31 GiB | ~170 / ~150 | not measured | two clients, such as the built-in chat UI and an agent, on one loaded model |
 | `qwen3.8-27b-q4-mtp-3x80k` | 240K total, 80K per slot | 3 | 31 GiB | ~170 / ~150 | not measured | three clients |
 | `qwen3.8-27b-q4-mtp-4x64k` | 256K total, 64K per slot | 4 | 32 GiB | ~170 / ~150 | not measured | four clients |
 | `qwen3.8-27b-q4-mtp-2x80k` | 160K total, 80K per slot | 2 | 27 GiB | ~170 / ~150 | not measured | two clients beside the judge service on the card |
@@ -102,8 +102,9 @@ comments give its measurement. A desktop that holds more takes from that
 margin: beside one of 0.8 GiB, `qwen3.8-27b-q4-mtp-160k` leaves 1.5 GiB
 free with the judge service on the card.
 
-The default profile gives a single agent one 256K slot; a second client
-waits for it. A profile with several slots splits `ctx_size` evenly. On
+The default profile has two 128K slots, so a subagent or a second client
+runs beside an agent; `qwen3.8-27b-q4-mtp-256k` gives a single agent one
+256K slot, and a second client waits for it. A profile with several slots splits `ctx_size` evenly. On
 the Qwen3.8-27B ones, two, three, and four requests generating at once
 total about 240, 320, and 370 tokens/s. Long prompts are processed one
 after another, and meanwhile the other slots generate only a few
