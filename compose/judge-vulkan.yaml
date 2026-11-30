@@ -1,5 +1,5 @@
 # The judge service on an AMD GPU through Vulkan: as
-# compose.llama-vulkan.yaml does for llama.
+# compose/llama-vulkan.yaml does for llama.
 services:
   judge:
     image: "tokencrate/llama:${LLAMA_CPP_VULKAN_TAG:?pin it in pins.env}"

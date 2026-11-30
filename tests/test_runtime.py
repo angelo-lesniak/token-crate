@@ -721,7 +721,7 @@ class DashboardStartTests(unittest.TestCase):
                 {"compose_profiles": ("dashboard",), "model_overlays": True},
             )
         ]
-        # The exporter reads the CDI device of compose.llama-cuda.yaml.
+        # The exporter reads the CDI device of compose/llama-cuda.yaml.
         self.assertEqual(self.start(LLM_DEVICE="amd"), plain)
         self.assertEqual(self.start(LLM_DEVICE="cpu", LLM_JUDGE_DEVICE="nvidia", LLM_JUDGE_SERVER="true"), plain)
         self.assertEqual(

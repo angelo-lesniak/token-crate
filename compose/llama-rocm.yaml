@@ -1,6 +1,6 @@
 # The llama service on an AMD GPU through ROCm (LLM_DEVICE=amd, with
 # LLM_AMD_BACKEND=rocm or `auto` choosing it): the ROCm image, the AMD
-# render node as in compose.llama-vulkan.yaml, and ROCm's compute node
+# render node as in compose/llama-vulkan.yaml, and ROCm's compute node
 # /dev/kfd, which every ROCm process opens.
 services:
   llama:

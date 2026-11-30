@@ -121,20 +121,20 @@ CONFIGURATION_FILES = {
 # (compose.yaml is the CPU configuration of both), and the group that opens
 # an AMD node.
 MODEL_OVERLAYS = tuple(
-    f"compose.{service}-{kind}.yaml"
+    f"compose/{service}-{kind}.yaml"
     for service in ("llama", JUDGE_SERVICE)
     for kind in ("cuda", "vulkan", "rocm", "render-group")
 )
 COMPOSE_FILES = (
     "compose.yaml",
     *MODEL_OVERLAYS,
-    "compose.podman.yaml",
-    "compose.docker.yaml",
-    "compose.agent-egress.yaml",
-    "compose.agent-llama.yaml",
-    "compose.agent-memory.yaml",
-    "compose.agent-render-node.yaml",
-    "compose.agent-render-group.yaml",
+    "compose/podman.yaml",
+    "compose/docker.yaml",
+    "compose/agent-egress.yaml",
+    "compose/agent-llama.yaml",
+    "compose/agent-memory.yaml",
+    "compose/agent-render-node.yaml",
+    "compose/agent-render-group.yaml",
 )
 # The internal networks: agents and the model; the browser UI, the model, and
 # the forwarder; the dashboard services and the model; the memory server and
@@ -281,7 +281,7 @@ class ProjectContractTests(unittest.TestCase):
                 for index, item in enumerate(node.value):
                     walk(item, relative, (*path, str(index)))
 
-        paths = sorted(PROJECT_ROOT.glob("compose*.yaml"))
+        paths = [PROJECT_ROOT / "compose.yaml", *sorted((PROJECT_ROOT / "compose").glob("*.yaml"))]
         paths.extend(sorted((PROJECT_ROOT / ".github" / "workflows").glob("*.yml")))
         for path in paths:
             node = yaml.compose(path.read_text(encoding="utf-8"))
@@ -320,7 +320,7 @@ class ProjectContractTests(unittest.TestCase):
             ("compose.yaml", "llama", "CPU"),
             ("compose.yaml", JUDGE_SERVICE, "CPU"),
             *(
-                (f"compose.{service}-{backend.lower()}.yaml", service, backend)
+                (f"compose/{service}-{backend.lower()}.yaml", service, backend)
                 for service in ("llama", JUDGE_SERVICE)
                 for backend in ("CUDA", "VULKAN", "ROCM")
             ),
@@ -336,12 +336,12 @@ class ProjectContractTests(unittest.TestCase):
                     self.assertEqual(set(entry["build"]), {"args"}, "an overlay keeps compose.yaml's Dockerfile")
         self.assertEqual(set(env.LLAMA_TAG_KEYS), {"cuda", "vulkan", "rocm", "cpu"})
         # Every overlay the wrapper can name exists and is listed, and no other.
-        shipped = {path.name for path in PROJECT_ROOT.glob("compose.*-*.yaml")} - {
-            name for name in COMPOSE_FILES if name.startswith("compose.agent-")
+        shipped = {f"compose/{path.name}" for path in (PROJECT_ROOT / "compose").glob("*-*.yaml")} - {
+            name for name in COMPOSE_FILES if name.startswith("compose/agent-")
         }
         self.assertEqual(shipped, set(MODEL_OVERLAYS))
-        self.assertIn('f"compose.{service}-{backend}.yaml"', read_text("tokencrate/engine.py"))
-        self.assertIn('f"compose.{service}-render-group.yaml"', read_text("tokencrate/engine.py"))
+        self.assertIn('f"compose/{service}-{backend}.yaml"', read_text("tokencrate/engine.py"))
+        self.assertIn('f"compose/{service}-render-group.yaml"', read_text("tokencrate/engine.py"))
 
     def test_a_gpu_reaches_a_model_service_only_through_its_overlay(self) -> None:
         # NVIDIA's CDI device on the CUDA overlays (and the dashboard's GPU
@@ -354,15 +354,15 @@ class ProjectContractTests(unittest.TestCase):
         }
         for service in ("llama", JUDGE_SERVICE):
             for backend, devices in expected.items():
-                overlay = load_yaml(f"compose.{service}-{backend}.yaml")["services"]
+                overlay = load_yaml(f"compose/{service}-{backend}.yaml")["services"]
                 self.assertEqual(overlay[service]["devices"], devices, f"{service} on {backend}")
-            group = load_yaml(f"compose.{service}-render-group.yaml")["services"]
+            group = load_yaml(f"compose/{service}-render-group.yaml")["services"]
             self.assertEqual(group, {service: {"group_add": ["${TOKENCRATE_AMD_RENDER_GROUP:?set by bin/tokencrate}"]}})
         self.assertEqual(
-            load_yaml("compose.llama-cuda.yaml")["services"]["gpu-exporter"], {"devices": expected["cuda"]}
+            load_yaml("compose/llama-cuda.yaml")["services"]["gpu-exporter"], {"devices": expected["cuda"]}
         )
         for service in ("llama", JUDGE_SERVICE):
-            cuda = load_yaml(f"compose.{service}-cuda.yaml")["services"][service]["environment"]
+            cuda = load_yaml(f"compose/{service}-cuda.yaml")["services"][service]["environment"]
             self.assertEqual(cuda.get("NVIDIA_TF32_OVERRIDE"), "0", f"{service} on CUDA keeps fp32 GEMMs exact")
 
     def test_the_llama_service_publishes_on_loopback_with_read_only_mounts(self) -> None:
@@ -398,7 +398,7 @@ class ProjectContractTests(unittest.TestCase):
             "the llama service must set LLAMA_ARG_OFFLINE=1 so no model server downloads files at start",
         )
         exporter = self.service(compose, "gpu-exporter")
-        self.assertNotIn("devices", exporter, "the GPU exporter's device request belongs in compose.llama-cuda.yaml")
+        self.assertNotIn("devices", exporter, "the GPU exporter's device request belongs in compose/llama-cuda.yaml")
         self.assertEqual(exporter["environment"].get("NVIDIA_VISIBLE_DEVICES"), "void")
 
     def test_the_network_layout_contains_agents_and_publishes_on_loopback_alone(self) -> None:
@@ -479,18 +479,18 @@ class ProjectContractTests(unittest.TestCase):
             )
         # Docker keeps a host address on an internal bridge unless told
         # otherwise; the overlay isolates exactly the internal networks.
-        docker = load_yaml("compose.docker.yaml")
+        docker = load_yaml("compose/docker.yaml")
         self.assertEqual(
             {key for key in docker if not key.startswith("x-")},
             {"networks"},
-            "compose.docker.yaml must set network options and nothing else",
+            "compose/docker.yaml must set network options and nothing else",
         )
-        self.assertEqual(set(docker["networks"]), internal, "compose.docker.yaml must cover the internal networks")
+        self.assertEqual(set(docker["networks"]), internal, "compose/docker.yaml must cover the internal networks")
         for name, network in docker["networks"].items():
             options = (network or {}).get("driver_opts") or {}
             for key in ("com.docker.network.bridge.gateway_mode_ipv4", "com.docker.network.bridge.gateway_mode_ipv6"):
                 self.assertEqual(
-                    options.get(key), "isolated", f"compose.docker.yaml must set {key}: isolated on the {name} network"
+                    options.get(key), "isolated", f"compose/docker.yaml must set {key}: isolated on the {name} network"
                 )
 
     def test_no_service_carries_a_key_or_a_bind_the_contracts_do_not_name(self) -> None:
@@ -515,29 +515,29 @@ class ProjectContractTests(unittest.TestCase):
         overlays = {
             # A backend's image, build arguments, and device, for one model
             # service; NVIDIA's environment; the group of an AMD node.
-            "compose.llama-cuda.yaml": {
+            "compose/llama-cuda.yaml": {
                 "llama": {"image", "build", "devices", "environment"},
                 "gpu-exporter": {"devices"},
             },
-            "compose.judge-cuda.yaml": {JUDGE_SERVICE: {"image", "build", "devices", "environment"}},
+            "compose/judge-cuda.yaml": {JUDGE_SERVICE: {"image", "build", "devices", "environment"}},
             **{
-                f"compose.{service}-{backend}.yaml": {service: {"image", "build", "devices"}}
+                f"compose/{service}-{backend}.yaml": {service: {"image", "build", "devices"}}
                 for service in ("llama", JUDGE_SERVICE)
                 for backend in ("vulkan", "rocm")
             },
             **{
-                f"compose.{service}-render-group.yaml": {service: {"group_add"}} for service in ("llama", JUDGE_SERVICE)
+                f"compose/{service}-render-group.yaml": {service: {"group_add"}} for service in ("llama", JUDGE_SERVICE)
             },
-            "compose.podman.yaml": {name: {"userns_mode"} for name in compose["services"]},
+            "compose/podman.yaml": {name: {"userns_mode"} for name in compose["services"]},
             # The route out, and no judge name with it.
-            "compose.agent-egress.yaml": {
+            "compose/agent-egress.yaml": {
                 "agent-pi": {"networks", "environment"},
                 "agent-omp": {"networks", "environment"},
                 "agent-ui": {"networks", "labels", "environment"},
             },
             # One render node, and the group that opens it; the wrapper names both.
-            "compose.agent-render-node.yaml": {"agent-pi": {"devices"}, "agent-ui": {"devices"}},
-            "compose.agent-render-group.yaml": {"agent-pi": {"group_add"}, "agent-ui": {"group_add"}},
+            "compose/agent-render-node.yaml": {"agent-pi": {"devices"}, "agent-ui": {"devices"}},
+            "compose/agent-render-group.yaml": {"agent-pi": {"group_add"}, "agent-ui": {"group_add"}},
         }
         for relative, expected in overlays.items():
             overlay = load_yaml(relative)
@@ -800,12 +800,12 @@ class ProjectContractTests(unittest.TestCase):
         # The overlay replaces the network list (`!override`, which the
         # loader honours): an egress session is on the default network only,
         # so it shares none with offline sessions and cannot relay for them.
-        egress = load_yaml("compose.agent-egress.yaml").get("services", {})
+        egress = load_yaml("compose/agent-egress.yaml").get("services", {})
         for name in AGENT_SERVICES:
             self.assertEqual(
                 egress.get(name, {}).get("networks"),
                 ["default"],
-                f"compose.agent-egress.yaml must put {name} on the default network only",
+                f"compose/agent-egress.yaml must put {name} on the default network only",
             )
         # A browser UI keeps the ui network for its forwarder and joins the
         # default network first, so on rootless Podman the ui bridge is
@@ -813,7 +813,7 @@ class ProjectContractTests(unittest.TestCase):
         # it for status and the check.
         ui = egress.get("agent-ui", {})
         self.assertEqual(
-            ui.get("networks"), ["default", "ui"], "compose.agent-egress.yaml must add default to the UI, first"
+            ui.get("networks"), ["default", "ui"], "compose/agent-egress.yaml must add default to the UI, first"
         )
         self.assertEqual(ui.get("labels"), {uis.EGRESS_LABEL: "1"}, "the overlay must label an egress UI")
         self.assertNotIn("ui-forward", egress, "the forwarder never gets a route out")
@@ -825,14 +825,14 @@ class ProjectContractTests(unittest.TestCase):
             self.assertEqual(
                 egress.get(name, {}).get("environment"),
                 {"TOKENCRATE_JUDGE_URL": "", "TOKENCRATE_EGRESS": "1"},
-                f"compose.agent-egress.yaml must empty the judge URL and mark the route out for {name}",
+                f"compose/agent-egress.yaml must empty the judge URL and mark the route out for {name}",
             )
         self.assertNotIn("TOKENCRATE_EGRESS", load_yaml("compose.yaml")["x-agent-environment"])
 
     def test_the_llama_overlay_gives_every_online_session_the_model_by_address(self) -> None:
         # Off the internal networks `llama` could resolve outside; a hosts
         # entry keeps the name away from the resolver of the default network.
-        overlay = load_yaml("compose.agent-llama.yaml")
+        overlay = load_yaml("compose/agent-llama.yaml")
         self.assertEqual(set(overlay), {"services"})
         entry = {"extra_hosts": ["llama:${TOKENCRATE_LLAMA_ADDRESS:?set by bin/tokencrate}"]}
         self.assertEqual(overlay["services"], {name: entry for name in (*AGENT_SERVICES, "agent-ui")})
@@ -841,7 +841,7 @@ class ProjectContractTests(unittest.TestCase):
         # The server joins no network with a route out; the session joins the
         # server's internal network, and a hosts entry keeps the name away
         # from the resolver of the default network.
-        overlay = load_yaml("compose.agent-memory.yaml")
+        overlay = load_yaml("compose/agent-memory.yaml")
         self.assertEqual(set(overlay), {"services"})
         self.assertEqual(
             overlay["services"],
@@ -861,13 +861,13 @@ class ProjectContractTests(unittest.TestCase):
         # The wrapper adds the overlay only for a selection that asks for a
         # render node, with the node whose vendor it checked in sysfs; no
         # other Compose file passes a device to an agent or UI container.
-        node = load_yaml("compose.agent-render-node.yaml")["services"]
-        group = load_yaml("compose.agent-render-group.yaml")["services"]
+        node = load_yaml("compose/agent-render-node.yaml")["services"]
+        group = load_yaml("compose/agent-render-group.yaml")["services"]
         for name in ("agent-pi", "agent-ui"):
             self.assertEqual(node[name], {"devices": ["${TOKENCRATE_RENDER_NODE:?set by bin/tokencrate}"]}, name)
             self.assertEqual(group[name], {"group_add": ["${TOKENCRATE_RENDER_GROUP:?set by bin/tokencrate}"]}, name)
         for relative in COMPOSE_FILES:
-            if relative in ("compose.agent-render-node.yaml", "compose.agent-render-group.yaml"):
+            if relative in ("compose/agent-render-node.yaml", "compose/agent-render-group.yaml"):
                 continue
             services = load_yaml(relative).get("services", {})
             for name in (*AGENT_SERVICES, "agent-ui"):
@@ -934,14 +934,14 @@ class ProjectContractTests(unittest.TestCase):
     def test_every_service_runs_as_the_host_user(self) -> None:
         # Podman additionally keeps the id mapping.
         compose = load_yaml("compose.yaml")
-        podman = load_yaml("compose.podman.yaml").get("services", {})
+        podman = load_yaml("compose/podman.yaml").get("services", {})
         for name, service in compose.get("services", {}).items():
             with self.subTest(service=name):
                 user = str(service.get("user", ""))
                 self.assertTrue(user.startswith("${HOST_UID"), f"compose.yaml must set the host user for {name}")
                 self.assertTrue(
                     str(podman.get(name, {}).get("userns_mode", "")).startswith("keep-id:"),
-                    f"compose.podman.yaml must use keep-id for {name}",
+                    f"compose/podman.yaml must use keep-id for {name}",
                 )
 
     def test_the_token_never_reaches_compose(self) -> None:

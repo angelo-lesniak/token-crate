@@ -73,23 +73,23 @@ class EngineTests(unittest.TestCase):
     def test_compose_file_list_follows_gpu_engine_and_egress(self) -> None:
         docker = engine.detect(self.settings(CONTAINER_ENGINE="docker"))
         trace = docker.compose("ps", capture=True).stdout
-        self.assertIn("--file compose.yaml --file compose.docker.yaml --env-file pins.env ps", trace)
+        self.assertIn("--file compose.yaml --file compose/docker.yaml --env-file pins.env ps", trace)
         trace = docker.compose("up", "llama", model_overlays=True, capture=True).stdout
         self.assertIn(
-            "--file compose.yaml --file compose.llama-cuda.yaml --file compose.docker.yaml --env-file pins.env up",
+            "--file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml --env-file pins.env up",
             trace,
         )
-        self.assertNotIn("compose.podman.yaml", trace)
+        self.assertNotIn("compose/podman.yaml", trace)
         podman = engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_DEVICE="cpu"))
         trace = podman.compose("ps", compose_profiles=("agent-pi",), egress=True, capture=True).stdout
         self.assertIn(
-            "--file compose.yaml --file compose.podman.yaml --file compose.agent-egress.yaml "
+            "--file compose.yaml --file compose/podman.yaml --file compose/agent-egress.yaml "
             "--profile agent-pi --env-file pins.env ps",
             trace,
         )
-        self.assertNotIn("compose.llama-", trace)
-        self.assertNotIn("compose.docker.yaml", trace)
-        self.assertNotIn("compose.agent-memory.yaml", trace)
+        self.assertNotIn("compose/llama-", trace)
+        self.assertNotIn("compose/docker.yaml", trace)
+        self.assertNotIn("compose/agent-memory.yaml", trace)
         # The memory overlay comes last: it replaces the networks the egress overlay set.
         trace = podman.compose(
             "ps",
@@ -99,7 +99,7 @@ class EngineTests(unittest.TestCase):
             TOKENCRATE_MEMORY_ADDRESS="10.89.3.2",
             capture=True,
         ).stdout
-        self.assertIn("--file compose.agent-egress.yaml --file compose.agent-memory.yaml --profile agent-pi", trace)
+        self.assertIn("--file compose/agent-egress.yaml --file compose/agent-memory.yaml --profile agent-pi", trace)
 
     def amd_host(self, mode: int = 0o666, kfd: int | None = None, gfx_target_version: int = 100306) -> Path:
         """A sysfs and /dev tree with one AMD render node (renderD128, 226:128)
@@ -169,29 +169,29 @@ class EngineTests(unittest.TestCase):
         node = str(root / "dev/dri/renderD128")
         judge_on_amd = {"LLM_AMD_BACKEND": "vulkan", "LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "amd"}
         for name, overrides, expected in (
-            ("podman", {}, ["compose.llama-cuda.yaml"]),
-            ("docker", {"LLM_JUDGE_SERVER": "true"}, ["compose.llama-cuda.yaml"]),
+            ("podman", {}, ["compose/llama-cuda.yaml"]),
+            ("docker", {"LLM_JUDGE_SERVER": "true"}, ["compose/llama-cuda.yaml"]),
             (
                 "podman",
                 {"LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "nvidia"},
-                ["compose.llama-cuda.yaml", "compose.judge-cuda.yaml"],
+                ["compose/llama-cuda.yaml", "compose/judge-cuda.yaml"],
             ),
             ("docker", {"LLM_DEVICE": "cpu"}, []),
             ("podman", {"LLM_DEVICE": "cpu", "LLM_JUDGE_SERVER": "true"}, []),
             (
                 "podman",
                 {"LLM_DEVICE": "amd", **judge_on_amd},
-                ["compose.llama-vulkan.yaml", "compose.judge-vulkan.yaml"],
+                ["compose/llama-vulkan.yaml", "compose/judge-vulkan.yaml"],
             ),
             (
                 "docker",
                 {"LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "amd", "LLM_JUDGE_SERVER": "true"},
-                ["compose.judge-vulkan.yaml"],
+                ["compose/judge-vulkan.yaml"],
             ),
         ):
             with self.subTest(engine=name, **overrides):
                 files, environment = self.model_compose(name, **overrides)
-                engine_overlay = f"compose.{name}.yaml"
+                engine_overlay = f"compose/{name}.yaml"
                 self.assertEqual(files[: files.index(engine_overlay)], ["compose.yaml", *expected])
                 on_amd = any(file.endswith("vulkan.yaml") for file in expected)
                 self.assertEqual(environment.get("TOKENCRATE_AMD_RENDER_NODE"), node if on_amd else None)
@@ -216,16 +216,16 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(
                     files[1:5],
                     [
-                        "compose.llama-vulkan.yaml",
-                        "compose.judge-vulkan.yaml",
-                        "compose.llama-render-group.yaml",
-                        "compose.judge-render-group.yaml",
+                        "compose/llama-vulkan.yaml",
+                        "compose/judge-vulkan.yaml",
+                        "compose/llama-render-group.yaml",
+                        "compose/judge-render-group.yaml",
                     ],
                 )
                 self.assertEqual(environment["TOKENCRATE_AMD_RENDER_GROUP"], group)
         files, _ = self.model_compose("podman", **{**amd, "LLM_JUDGE_DEVICE": "nvidia"})
         self.assertEqual(
-            files[1:4], ["compose.llama-vulkan.yaml", "compose.judge-cuda.yaml", "compose.llama-render-group.yaml"]
+            files[1:4], ["compose/llama-vulkan.yaml", "compose/judge-cuda.yaml", "compose/llama-render-group.yaml"]
         )
 
     def test_auto_chooses_rocm_only_for_a_supported_gpu_with_a_usable_compute_node(self) -> None:
@@ -237,7 +237,7 @@ class EngineTests(unittest.TestCase):
         ):
             with self.subTest(kfd=kfd, gfx_target_version=version):
                 self.amd_host(kfd=kfd, gfx_target_version=version)
-                self.assertEqual(self.model_compose("podman", **amd)[0][1], f"compose.llama-{backend}.yaml")
+                self.assertEqual(self.model_compose("podman", **amd)[0][1], f"compose/llama-{backend}.yaml")
         # Set explicitly, ROCm is refused without the compute node, and on
         # Docker when it and the render node need different groups.
         self.amd_host(kfd=None)
@@ -245,7 +245,7 @@ class EngineTests(unittest.TestCase):
             self.model_compose("podman", LLM_AMD_BACKEND="rocm", **amd)
         self.amd_host(mode=0o660, kfd=0o660)
         files, environment = self.model_compose("podman", LLM_AMD_BACKEND="rocm", **amd)
-        self.assertEqual(files[1:3], ["compose.llama-rocm.yaml", "compose.llama-render-group.yaml"])
+        self.assertEqual(files[1:3], ["compose/llama-rocm.yaml", "compose/llama-render-group.yaml"])
         self.assertEqual(environment["TOKENCRATE_AMD_RENDER_GROUP"], "keep-groups")
         with self.assertRaisesRegex(TokenCrateError, r"open to different groups \(989, 990\), and Docker adds one"):
             self.model_compose("docker", LLM_AMD_BACKEND="rocm", **amd)
@@ -259,7 +259,7 @@ class EngineTests(unittest.TestCase):
         # session, a status, or `down` works when the GPU is gone.
         selected = engine.detect(self.settings(CONTAINER_ENGINE="docker", LLM_DEVICE="amd", LLM_JUDGE_SERVER="true"))
         trace = selected.compose("config", capture=True).stdout
-        self.assertIn("--file compose.yaml --file compose.docker.yaml --env-file pins.env config", trace)
+        self.assertIn("--file compose.yaml --file compose/docker.yaml --env-file pins.env config", trace)
         result = self.scratch.run("down", LLM_DEVICE="amd", LLM_JUDGE_SERVER="true")
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -287,9 +287,9 @@ class EngineTests(unittest.TestCase):
                     )
                 command, environment = run.call_args.args[:2]
                 files = " ".join(command)
-                self.assertIn("--file compose.agent-render-node.yaml", files)
+                self.assertIn("--file compose/agent-render-node.yaml", files)
                 self.assertEqual(environment["TOKENCRATE_RENDER_NODE"], "/dev/dri/renderD128")
-                self.assertEqual("--file compose.agent-render-group.yaml" in files, bool(group))
+                self.assertEqual("--file compose/agent-render-group.yaml" in files, bool(group))
                 self.assertEqual(environment.get("TOKENCRATE_RENDER_GROUP", ""), group)
         with patch("tokencrate.engine._run") as run:
             run.return_value.returncode = 0

@@ -1,5 +1,5 @@
 # The judge service on an NVIDIA GPU (LLM_JUDGE_DEVICE=nvidia): as
-# compose.llama-cuda.yaml does for llama.
+# compose/llama-cuda.yaml does for llama.
 services:
   judge:
     image: "tokencrate/llama:${LLAMA_CPP_CUDA_TAG:?pin it in pins.env}"

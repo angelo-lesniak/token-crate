@@ -1,4 +1,4 @@
-# The judge service on an AMD GPU through ROCm: as compose.llama-rocm.yaml
+# The judge service on an AMD GPU through ROCm: as compose/llama-rocm.yaml
 # does for llama.
 services:
   judge:

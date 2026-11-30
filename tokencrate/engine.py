@@ -158,7 +158,7 @@ def render_group(engine: str, node: str) -> str:
     return "keep-groups" if engine == "podman" else str(info.st_gid)
 
 
-# The backend overlay of each device (compose.<service>-<backend>.yaml);
+# The backend overlay of each device (compose/<service>-<backend>.yaml);
 # `amd` takes LLM_AMD_BACKEND as devices.amd_backend resolves it, and a
 # model service on `cpu` is compose.yaml itself.
 DEVICE_BACKENDS = {"nvidia": "cuda", "cpu": "cpu"}
@@ -210,10 +210,10 @@ def model_files(engine: str, settings: Settings, model_overlays: bool) -> tuple[
     for service, (device, _key) in services.items():
         backend = backends[device]
         if backend != "cpu":
-            files.append(f"compose.{service}-{backend}.yaml")
+            files.append(f"compose/{service}-{backend}.yaml")
     if group:
         files += [
-            f"compose.{service}-render-group.yaml" for service, (device, _) in services.items() if device == "amd"
+            f"compose/{service}-render-group.yaml" for service, (device, _) in services.items() if device == "amd"
         ]
     return files, variables
 
@@ -267,20 +267,20 @@ class Engine:
         for overlay in overlays:
             files += ["--file", overlay]
         if self.name == "podman":
-            files += ["--file", "compose.podman.yaml"]
+            files += ["--file", "compose/podman.yaml"]
         elif self.name == "docker":
-            files += ["--file", "compose.docker.yaml"]
+            files += ["--file", "compose/docker.yaml"]
         if egress:
-            files += ["--file", "compose.agent-egress.yaml"]
+            files += ["--file", "compose/agent-egress.yaml"]
         if llama_host:
-            files += ["--file", "compose.agent-llama.yaml"]
+            files += ["--file", "compose/agent-llama.yaml"]
         if memory_network:
-            files += ["--file", "compose.agent-memory.yaml"]
+            files += ["--file", "compose/agent-memory.yaml"]
         group = render_group(self.name, render_node) if render_node else ""
         if render_node:
-            files += ["--file", "compose.agent-render-node.yaml"]
+            files += ["--file", "compose/agent-render-node.yaml"]
         if group:
-            files += ["--file", "compose.agent-render-group.yaml"]
+            files += ["--file", "compose/agent-render-group.yaml"]
         for profile in compose_profiles:
             files += ["--profile", profile]
         env = self.settings.subprocess_env(**extra)

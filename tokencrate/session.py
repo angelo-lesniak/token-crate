@@ -140,7 +140,7 @@ def service_address(engine: Engine, service: str, network: str) -> str:
 
 def llama_address(engine: Engine) -> str:
     """The model server's address on the default network, for a session
-    with a route out: compose.agent-llama.yaml makes it the hosts entry of
+    with a route out: compose/agent-llama.yaml makes it the hosts entry of
     the server's name, so no resolver sees the name."""
     address = engine.network_address(engine.running_llama_id(), "default")
     try:
@@ -154,7 +154,7 @@ def llama_address(engine: Engine) -> str:
 
 def memory_address(engine: Engine) -> str:
     """The memory server's address on the memory network, for a session
-    with a route out: compose.agent-memory.yaml makes it the hosts entry
+    with a route out: compose/agent-memory.yaml makes it the hosts entry
     of the server's name, so no resolver sees the name."""
     return service_address(engine, "hindsight", "memory")
 

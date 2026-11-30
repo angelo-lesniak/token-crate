@@ -17,7 +17,7 @@ name: "${COMPOSE_PROJECT_NAME:?exported by bin/tokencrate from .env}"
 
 # Every service: an init process, a read-only root, no capability, no
 # privilege gain, and the host user. A service adds its own process limit,
-# tmpfs, and mounts; compose.podman.yaml adds keep-id.
+# tmpfs, and mounts; compose/podman.yaml adds keep-id.
 x-hardened: &hardened
   init: true
   read_only: true
@@ -27,7 +27,7 @@ x-hardened: &hardened
   user: "${HOST_UID:?set by bin/tokencrate}:${HOST_GID:?set by bin/tokencrate}"
 
 # Shared settings of the interactive coding-agent containers. Agents reach only
-# the model through the internal `agents` network; compose.agent-egress.yaml
+# the model through the internal `agents` network; compose/agent-egress.yaml
 # moves one session to the default network instead when the user asks for
 # it (the model is there too). A browser UI has its own internal network
 # (`ui`), so a terminal agent of any project can neither resolve nor reach a
@@ -164,9 +164,9 @@ x-agent-environment: &agent-environment
 services:
   # The model server, as it runs on the CPU (LLM_DEVICE=cpu). For a GPU the
   # wrapper adds the overlay of the device's backend after this file
-  # (engine.model_files): compose.llama-cuda.yaml for nvidia,
-  # compose.llama-vulkan.yaml or compose.llama-rocm.yaml for amd, each with
-  # its image and device; compose.llama-render-group.yaml adds the group
+  # (engine.model_files): compose/llama-cuda.yaml for nvidia,
+  # compose/llama-vulkan.yaml or compose/llama-rocm.yaml for amd, each with
+  # its image and device; compose/llama-render-group.yaml adds the group
   # that opens an AMD node not everyone may open.
   llama:
     # Every image tag is interpolated from pins.env (--env-file).
@@ -240,7 +240,7 @@ services:
   # llama-server from a llama image, without the router, that serves
   # Kev-4B (weights kev-4b-q4-k-m) for /v1/systemone beside the default
   # profile. As written here it runs on the CPU; for a GPU the wrapper adds
-  # the overlay of LLM_JUDGE_DEVICE's backend (compose.judge-<backend>.yaml)
+  # the overlay of LLM_JUDGE_DEVICE's backend (compose/judge-<backend>.yaml)
   # as it does for llama. It sits on `agents` and `ui`, the networks of the
   # offline sessions and the browser UIs, and on the default network, where
   # sessions and UIs with a route out reach it by address, as they reach
@@ -514,7 +514,7 @@ services:
   # The GPU's own numbers for the dashboard (Compose profile `dashboard-gpu`, which
   # `up` adds to the dashboard services when LLM_DEVICE is nvidia): NVIDIA's
   # dcgm-exporter with its default counters, on the CDI device from
-  # compose.llama-cuda.yaml, as the host user like every service. Its image
+  # compose/llama-cuda.yaml, as the host user like every service. Its image
   # declares root and NVIDIA_VISIBLE_DEVICES=all; neither is needed, and
   # the llama service's `void` keeps CDI the only device source.
   gpu-exporter:
@@ -534,7 +534,7 @@ services:
   # `up` starts when LLM_MEMORY_SERVER is true). It sits on internal
   # networks alone, so it has no route out: `agents` with the model and the
   # offline sessions, and `memory` with the sessions that asked for it and
-  # have a route out (compose.agent-memory.yaml). Its embedding and
+  # have a route out (compose/agent-memory.yaml). Its embedding and
   # reranking models are baked into the image;
   # its embedded PostgreSQL (pg0) keeps the memories under
   # LLM_AGENTS_DIR/hindsight. pg0 needs a passwd entry for its user: the
@@ -576,7 +576,7 @@ networks:
   default:
   # Internal: containers on this network reach each other and no external
   # host. On Docker the bridge gateway would stay reachable, so host services
-  # bound to all interfaces would be visible to an agent; compose.docker.yaml
+  # bound to all interfaces would be visible to an agent; compose/docker.yaml
   # removes the gateway address from every internal network.
   agents:
     internal: true

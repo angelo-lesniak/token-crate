@@ -1,4 +1,4 @@
-# After the judge service's AMD overlay: as compose.llama-render-group.yaml
+# After the judge service's AMD overlay: as compose/llama-render-group.yaml
 # does for llama.
 services:
   judge:

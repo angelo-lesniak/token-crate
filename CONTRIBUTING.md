@@ -23,7 +23,8 @@ Keep behavior in the `tokencrate/` package, which uses only the Python
 standard library and targets Python 3.11 (`ruff.toml`); `bin/tokencrate`
 only launches it. The images' shell and JavaScript live under
 `services/` and `config/features/`. Each module's docstring says what
-it does.
+it does. `compose.yaml` is the base Compose file; `engine.compose` adds
+the overlays under `compose/` for the engine, devices, and agent options.
 
 `session.plan` prepares every agent container start: terminal sessions,
 browser UIs, and the agent check. Add a new start as a caller of `plan`

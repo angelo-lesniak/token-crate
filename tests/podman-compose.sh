@@ -71,38 +71,38 @@ export TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_AMD_RENDER_GROU
 for llama in cuda vulkan rocm cpu; do
   for judge in cuda vulkan rocm cpu; do
     files=(--file compose.yaml)
-    [[ "$llama" == cpu ]] || files+=(--file "compose.llama-$llama.yaml")
-    [[ "$judge" == cpu ]] || files+=(--file "compose.judge-$judge.yaml")
-    render "${files[@]}" --file compose.podman.yaml --profile judge
+    [[ "$llama" == cpu ]] || files+=(--file "compose/llama-$llama.yaml")
+    [[ "$judge" == cpu ]] || files+=(--file "compose/judge-$judge.yaml")
+    render "${files[@]}" --file compose/podman.yaml --profile judge
   done
 done
-render --file compose.yaml --file compose.llama-vulkan.yaml --file compose.judge-rocm.yaml \
-  --file compose.llama-render-group.yaml --file compose.judge-render-group.yaml --file compose.podman.yaml \
+render --file compose.yaml --file compose/llama-vulkan.yaml --file compose/judge-rocm.yaml \
+  --file compose/llama-render-group.yaml --file compose/judge-render-group.yaml --file compose/podman.yaml \
   --profile judge
-render --file compose.yaml --file compose.llama-cuda.yaml --file compose.podman.yaml
-render --file compose.yaml --file compose.llama-cuda.yaml --file compose.podman.yaml \
-  --file compose.agent-egress.yaml --profile agent-pi --profile agent-omp
-TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render --file compose.yaml --file compose.llama-cuda.yaml \
-  --file compose.podman.yaml --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
+render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml
+render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml \
+  --file compose/agent-egress.yaml --profile agent-pi --profile agent-omp
+TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render --file compose.yaml --file compose/llama-cuda.yaml \
+  --file compose/podman.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
   --profile agent-pi --profile agent-omp --profile ui
-render --file compose.yaml --file compose.podman.yaml --profile ui
-render --file compose.yaml --file compose.podman.yaml --profile dashboard
-render --file compose.yaml --file compose.llama-cuda.yaml --file compose.podman.yaml --profile dashboard \
+render --file compose.yaml --file compose/podman.yaml --profile ui
+render --file compose.yaml --file compose/podman.yaml --profile dashboard
+render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml --profile dashboard \
   --profile dashboard-gpu
-render --file compose.yaml --file compose.podman.yaml --profile memory
+render --file compose.yaml --file compose/podman.yaml --profile memory
 TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render --file compose.yaml \
-  --file compose.podman.yaml --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
-  --file compose.agent-memory.yaml --profile agent-pi
+  --file compose/podman.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
+  --file compose/agent-memory.yaml --profile agent-pi
 TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 render --file compose.yaml \
-  --file compose.podman.yaml --file compose.agent-render-node.yaml --profile agent-pi --profile ui
+  --file compose/podman.yaml --file compose/agent-render-node.yaml --profile agent-pi --profile ui
 TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=keep-groups render --file compose.yaml \
-  --file compose.podman.yaml --file compose.agent-render-node.yaml --file compose.agent-render-group.yaml \
+  --file compose/podman.yaml --file compose/agent-render-node.yaml --file compose/agent-render-group.yaml \
   --profile agent-pi --profile ui
 
 # Network placement: agents join only the internal network unless the egress
 # overlay is added; llama joins the published default network and the agents
 # network, with a GPU device only through a device overlay.
-podman_files=(--file compose.yaml --file compose.llama-cuda.yaml --file compose.judge-cuda.yaml --file compose.podman.yaml
+podman_files=(--file compose.yaml --file compose/llama-cuda.yaml --file compose/judge-cuda.yaml --file compose/podman.yaml
   --env-file pins.env)
 # Arguments of the `run` itself (before the service), as `agent --cloud`
 # passes its `-v`; empty unless a check sets them.
@@ -138,7 +138,7 @@ fi
 # everyone may open, adds the caller's groups.
 export TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=keep-groups
 for service in agent-pi agent-ui; do
-  run_logged "$service" "${podman_files[@]}" --file compose.agent-render-node.yaml --profile agent-pi --profile ui
+  run_logged "$service" "${podman_files[@]}" --file compose/agent-render-node.yaml --profile agent-pi --profile ui
   grep -Fq -- '--device /dev/dri/renderD128' "$network_log" \
     || { printf 'podman-compose compatibility: the render-node overlay passed no node to %s\n' "$service" >&2; exit 1; }
   test "$(grep -o -- '--device' "$network_log" | wc -l)" = 1 \
@@ -147,8 +147,8 @@ for service in agent-pi agent-ui; do
     printf 'podman-compose compatibility: %s got a group without the render-group overlay\n' "$service" >&2
     exit 1
   fi
-  run_logged "$service" "${podman_files[@]}" --file compose.agent-render-node.yaml \
-    --file compose.agent-render-group.yaml --profile agent-pi --profile ui
+  run_logged "$service" "${podman_files[@]}" --file compose/agent-render-node.yaml \
+    --file compose/agent-render-group.yaml --profile agent-pi --profile ui
   grep -Fq -- '--group-add keep-groups' "$network_log" \
     || { printf 'podman-compose compatibility: the render-group overlay kept no groups for %s\n' "$service" >&2; exit 1; }
 done
@@ -165,7 +165,7 @@ fi
 
 # The egress overlay replaces the network list (`!override`): the session is
 # on the default network and no longer on the agents network.
-run_logged agent-pi "${podman_files[@]}" --file compose.agent-egress.yaml --profile agent-pi
+run_logged agent-pi "${podman_files[@]}" --file compose/agent-egress.yaml --profile agent-pi
 grep -Fq -- '--network=tokencrate_default' "$network_log" \
   || { printf 'podman-compose compatibility: the egress overlay did not add the default network\n' >&2; exit 1; }
 if grep -Fq -- '--network=tokencrate_agents' "$network_log"; then
@@ -177,7 +177,7 @@ grep -Eq -- '(-e|--env)[ =]TOKENCRATE_JUDGE_URL=( |$)' "$network_log" \
 # With the judge running, the wrapper's `run -e` replaces the empty URL with
 # the judge's address.
 run_args=(-e TOKENCRATE_JUDGE_URL=http://10.89.0.9:8080)
-run_logged agent-pi "${podman_files[@]}" --file compose.agent-egress.yaml --profile agent-pi
+run_logged agent-pi "${podman_files[@]}" --file compose/agent-egress.yaml --profile agent-pi
 run_args=()
 grep -Fq -- 'TOKENCRATE_JUDGE_URL=http://10.89.0.9:8080' "$network_log" \
   || { printf 'podman-compose compatibility: run -e did not pass the judge address\n' >&2; exit 1; }
@@ -190,7 +190,7 @@ fi
 # for each agent service.
 export TOKENCRATE_LLAMA_ADDRESS=10.89.0.3
 for service in agent-pi agent-omp agent-ui; do
-  run_logged "$service" "${podman_files[@]}" --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
+  run_logged "$service" "${podman_files[@]}" --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
     --profile agent-pi --profile agent-omp --profile ui
   grep -Eq -- '--add-host[= ]llama:10\.89\.0\.3' "$network_log" \
     || { printf 'podman-compose compatibility: an egress %s has no hosts entry for llama\n' "$service" >&2; exit 1; }
@@ -202,7 +202,7 @@ unset TOKENCRATE_LLAMA_ADDRESS
 key_file="$TEST_ROOT/cloud-keys"
 printf 'ANTHROPIC_API_KEY=sk-fixture-not-a-key\n' > "$key_file"
 run_args=(-v "$key_file:/etc/tokencrate/cloud-keys:ro")
-run_logged agent-pi "${podman_files[@]}" --file compose.agent-egress.yaml --profile agent-pi
+run_logged agent-pi "${podman_files[@]}" --file compose/agent-egress.yaml --profile agent-pi
 run_args=()
 grep -Fq -- "$key_file:/etc/tokencrate/cloud-keys:ro" "$network_log" \
   || { printf 'podman-compose compatibility: run -v did not bind the key file read-only\n' >&2; exit 1; }
@@ -229,8 +229,8 @@ grep -Fq -- '/home/agent/.pi/agent/sessions' "$network_log" \
 # network and the server's internal one, never the agents network, and the
 # server's name as a hosts entry.
 export TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2
-run_logged agent-pi "${podman_files[@]}" --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
-  --file compose.agent-memory.yaml --profile agent-pi
+run_logged agent-pi "${podman_files[@]}" --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
+  --file compose/agent-memory.yaml --profile agent-pi
 unset TOKENCRATE_LLAMA_ADDRESS TOKENCRATE_MEMORY_ADDRESS
 for network in default memory; do
   grep -Eq -- "--network=tokencrate_$network(:|\$| )" "$network_log" \
@@ -282,7 +282,7 @@ grep -Fq -- '--device' "$network_log" \
   || { printf 'podman-compose compatibility: judge has no GPU device with the CUDA overlay\n' >&2; exit 1; }
 grep -Fq -- '--entrypoint' "$network_log" \
   || { printf 'podman-compose compatibility: judge keeps the router entrypoint\n' >&2; exit 1; }
-run_logged judge --file compose.yaml --file compose.podman.yaml --env-file pins.env --profile judge
+run_logged judge --file compose.yaml --file compose/podman.yaml --env-file pins.env --profile judge
 if grep -Fq -- '--device' "$network_log"; then
   printf 'podman-compose compatibility: judge has a GPU device without a device overlay\n' >&2
   exit 1
@@ -290,8 +290,8 @@ fi
 
 # A model service on amd gets the one render node, ROCm also /dev/kfd, and
 # the group overlay the caller's groups.
-amd_files=(--file compose.yaml --file compose.llama-vulkan.yaml --file compose.judge-rocm.yaml
-  --file compose.llama-render-group.yaml --file compose.podman.yaml --env-file pins.env)
+amd_files=(--file compose.yaml --file compose/llama-vulkan.yaml --file compose/judge-rocm.yaml
+  --file compose/llama-render-group.yaml --file compose/podman.yaml --env-file pins.env)
 run_logged llama "${amd_files[@]}"
 test "$(grep -o -- '--device [^ ]*' "$network_log" | tr '\n' ' ')" = '--device /dev/dri/renderD128 ' \
   || { printf 'podman-compose compatibility: llama on Vulkan does not get the render node alone\n' >&2; exit 1; }
@@ -323,7 +323,7 @@ grep -Fq -- '--device' "$network_log" \
 grep -Fq -- 'keep-id' "$network_log" \
   || { printf 'podman-compose compatibility: llama does not use keep-id\n' >&2; exit 1; }
 
-run_logged llama --file compose.yaml --file compose.podman.yaml --env-file pins.env
+run_logged llama --file compose.yaml --file compose/podman.yaml --env-file pins.env
 if grep -Fq -- '--device' "$network_log"; then
   printf 'podman-compose compatibility: llama has a GPU device without a device overlay\n' >&2
   exit 1
@@ -355,7 +355,7 @@ grep -Fq -- '--device' "$network_log" \
   || { printf 'podman-compose compatibility: gpu-exporter has no GPU device with the CUDA overlay\n' >&2; exit 1; }
 grep -Fq -- '--read-only' "$network_log" \
   || { printf 'podman-compose compatibility: gpu-exporter is not read-only\n' >&2; exit 1; }
-run_logged gpu-exporter --file compose.yaml --file compose.podman.yaml --env-file pins.env --profile dashboard-gpu
+run_logged gpu-exporter --file compose.yaml --file compose/podman.yaml --env-file pins.env --profile dashboard-gpu
 if grep -Fq -- '--device' "$network_log"; then
   printf 'podman-compose compatibility: gpu-exporter has a GPU device without the CUDA overlay\n' >&2
   exit 1
@@ -393,7 +393,7 @@ if grep -Eq -- '--network=tokencrate_(agents|default|ui-publish)' "$network_log"
 fi
 grep -Fq -- '--label io.tokencrate.ui=x' "$network_log" \
   || { printf 'podman-compose compatibility: agent-ui carries no UI label\n' >&2; exit 1; }
-run_logged agent-ui "${podman_files[@]}" --file compose.agent-egress.yaml --profile ui
+run_logged agent-ui "${podman_files[@]}" --file compose/agent-egress.yaml --profile ui
 grep -Eq -- '--network=tokencrate_ui(:|$| )' "$network_log" \
   || { printf 'podman-compose compatibility: an egress UI left the ui network\n' >&2; exit 1; }
 grep -Fq -- '--network=tokencrate_default' "$network_log" \

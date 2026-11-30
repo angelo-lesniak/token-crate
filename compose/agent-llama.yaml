@@ -1,4 +1,4 @@
-# Opt-in overlay, after compose.agent-egress.yaml: a session with a route
+# Opt-in overlay, after compose/agent-egress.yaml: a session with a route
 # out and the local model server. Off the internal networks the bare name
 # `llama` could resolve outside through the host's resolver, and whoever
 # answered would receive the conversation, so the name is a hosts entry

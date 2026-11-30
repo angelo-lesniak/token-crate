@@ -986,13 +986,13 @@ class CloudSessionTests(unittest.TestCase):
             with self.subTest(flags=flags):
                 output = self.succeed(*self.agent(*flags))
                 self.assertIn("env_keys= key_file= ", output)
-                self.assertEqual("compose.agent-egress.yaml" in output, overlay)
+                self.assertEqual("compose/agent-egress.yaml" in output, overlay)
                 self.assertNotIn("TOKENCRATE_CLOUD", output)
                 self.assertNotIn("offers the cloud provider", output)
 
     def test_cloud_mounts_the_keys_file_read_only_names_the_container_and_implies_egress(self) -> None:
         output = self.succeed(*self.agent("--cloud"))
-        self.assertIn("compose.agent-egress.yaml", output)
+        self.assertIn("compose/agent-egress.yaml", output)
         self.assertIn(f"this session offers the cloud providers keyed in {self.keys}", output)
         self.assertIn("every process in the session can read the keys", output)
         # Only the `run` mounts the file, with its own `-v`; the build before
@@ -1077,7 +1077,7 @@ class CloudSessionTests(unittest.TestCase):
             )
         self.assertIn(f"this session offers the cloud providers keyed in {self.keys}", output)
         ui_run, forward_run = (line for line in output.splitlines() if " run --detach " in line)
-        self.assertIn("--file compose.agent-egress.yaml --file compose.agent-llama.yaml --profile ui", ui_run)
+        self.assertIn("--file compose/agent-egress.yaml --file compose/agent-llama.yaml --profile ui", ui_run)
         self.assertRegex(
             ui_run,
             r"run --detach --no-deps -T --name tokencrate-ui-pi-web "
@@ -1086,14 +1086,14 @@ class CloudSessionTests(unittest.TestCase):
         self.assertIn(f"key_file={self.keys} ", ui_run)
         self.assertIn("key_file= ", forward_run)
         self.assertNotIn("TOKENCRATE_CLOUD", forward_run)
-        self.assertNotIn("compose.agent-egress.yaml", forward_run)
+        self.assertNotIn("compose/agent-egress.yaml", forward_run)
         self.assertNotIn("sk-ant-test", output)
 
     def test_the_containment_check_carries_no_key(self) -> None:
         for flags in ((), ("--egress",)):
             with self.subTest(flags=flags):
                 check = self.succeed("smoke", "--agent", "pi", "--profile", self.PROFILE, *flags)
-                self.assertEqual("compose.agent-egress.yaml" in check, bool(flags))
+                self.assertEqual("compose/agent-egress.yaml" in check, bool(flags))
                 self.assertIn("env_keys= key_file= ", check)
                 self.assertNotIn("TOKENCRATE_CLOUD", check)
         self.expect_failure("--egress applies to smoke --agent", "smoke", "--egress", "--profile", self.PROFILE)

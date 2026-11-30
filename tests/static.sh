@@ -152,32 +152,32 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   for llama in cuda vulkan rocm cpu; do
     for judge in cuda vulkan rocm cpu; do
       files=(--file compose.yaml)
-      [[ "$llama" == cpu ]] || files+=(--file "compose.llama-$llama.yaml")
-      [[ "$judge" == cpu ]] || files+=(--file "compose.judge-$judge.yaml")
+      [[ "$llama" == cpu ]] || files+=(--file "compose/llama-$llama.yaml")
+      [[ "$judge" == cpu ]] || files+=(--file "compose/judge-$judge.yaml")
       TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 \
-        render_compose docker "${files[@]}" --file compose.docker.yaml --profile judge
+        render_compose docker "${files[@]}" --file compose/docker.yaml --profile judge
     done
   done
   TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_AMD_RENDER_GROUP=989 render_compose docker \
-    --file compose.yaml --file compose.llama-vulkan.yaml --file compose.judge-rocm.yaml \
-    --file compose.llama-render-group.yaml --file compose.judge-render-group.yaml --file compose.docker.yaml \
+    --file compose.yaml --file compose/llama-vulkan.yaml --file compose/judge-rocm.yaml \
+    --file compose/llama-render-group.yaml --file compose/judge-render-group.yaml --file compose/docker.yaml \
     --profile judge
-  render_compose docker --file compose.yaml --file compose.docker.yaml
-  render_compose docker --file compose.yaml --file compose.llama-cuda.yaml --file compose.docker.yaml \
-    --file compose.agent-egress.yaml --profile agent-pi --profile agent-omp
-  TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render_compose docker --file compose.yaml --file compose.llama-cuda.yaml \
-    --file compose.docker.yaml --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
+  render_compose docker --file compose.yaml --file compose/docker.yaml
+  render_compose docker --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml \
+    --file compose/agent-egress.yaml --profile agent-pi --profile agent-omp
+  TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render_compose docker --file compose.yaml --file compose/llama-cuda.yaml \
+    --file compose/docker.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
     --profile agent-pi --profile agent-omp --profile ui
-  render_compose docker --file compose.yaml --file compose.docker.yaml --profile ui
-  render_compose docker --file compose.yaml --file compose.docker.yaml --profile dashboard
-  render_compose docker --file compose.yaml --file compose.llama-cuda.yaml --file compose.docker.yaml \
+  render_compose docker --file compose.yaml --file compose/docker.yaml --profile ui
+  render_compose docker --file compose.yaml --file compose/docker.yaml --profile dashboard
+  render_compose docker --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml \
     --profile dashboard --profile dashboard-gpu
-  render_compose docker --file compose.yaml --file compose.docker.yaml --profile memory
+  render_compose docker --file compose.yaml --file compose/docker.yaml --profile memory
   TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render_compose docker --file compose.yaml \
-    --file compose.docker.yaml --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
-    --file compose.agent-memory.yaml --profile agent-pi --profile memory
+    --file compose/docker.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
+    --file compose/agent-memory.yaml --profile agent-pi --profile memory
   TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=989 render_compose docker --file compose.yaml \
-    --file compose.docker.yaml --file compose.agent-render-node.yaml --file compose.agent-render-group.yaml \
+    --file compose/docker.yaml --file compose/agent-render-node.yaml --file compose/agent-render-group.yaml \
     --profile agent-pi --profile ui
 fi
 
