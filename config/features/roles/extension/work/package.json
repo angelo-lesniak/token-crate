@@ -1,0 +1,6 @@
+{
+  "name": "tokencrate-work",
+  "private": true,
+  "type": "module",
+  "description": "Keeps an orchestrating session on the project state in work/: a status, the state steered back after compaction, a bounded nudge to continue, subagent workflows held in the foreground, and each role on the model PROJECT.md names."
+}

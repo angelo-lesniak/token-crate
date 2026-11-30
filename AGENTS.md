@@ -13,7 +13,8 @@ patched around.
 Keep documentation grounded in code, and never explain what a module
 does when reading it shows that. The main sources here are the usage
 text for syntax, `.env.example` for settings and defaults, `pins.env`
-for pins, and the manifests for set contents. A page links to the source
+for pins, and the manifests for what features, UIs, weights,
+profiles, and skill sources contain. A page links to the source
 instead of restating it. A page holds the glue no single file shows: what
 a user needs first, and where the deep dive is.
 

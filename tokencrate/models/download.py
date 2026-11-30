@@ -1,4 +1,4 @@
-"""Download the selected model sets into the library and report what is ready."""
+"""Download the selected weights into the library and report what is ready."""
 
 from __future__ import annotations
 
@@ -23,23 +23,23 @@ from .library import (
     staged_paths,
     write_stamp,
 )
-from .manifest import ModelSet, merged_files
+from .manifest import Weights, merged_files
 
 CHUNK_SIZE = 8 * 1024 * 1024
 
 
-def print_notices(selected: list[ModelSet]) -> None:
+def print_notices(selected: list[Weights]) -> None:
     print("Review and accept the model licenses before downloading:")
     seen: set[tuple[str, str]] = set()
-    for model_set in selected:
-        for license_entry in model_set.licenses:
+    for weights in selected:
+        for license_entry in weights.licenses:
             key = (license_entry.name, license_entry.url)
             if key not in seen:
                 print(f"  {license_entry.name}: {license_entry.url}")
                 seen.add(key)
     print("Pinned model cards:")
-    for model_set in selected:
-        print(f"  {model_set.name}: {model_set.model_card}")
+    for weights in selected:
+        print(f"  {weights.name}: {weights.model_card}")
 
 
 def download(pending: PendingFile, token: str | None) -> Path:
@@ -96,18 +96,18 @@ def download(pending: PendingFile, token: str | None) -> Path:
     except (OSError, http.client.HTTPException) as error:
         raise TokenCrateError(
             f"download of {model_file.destination} stopped after {received} of {model_file.size} bytes ({error}); "
-            "run models fetch again to resume"
+            "run weights fetch again to resume"
         ) from error
     if received < model_file.size:
         raise TokenCrateError(
             f"download of {model_file.destination} stopped after {received} of {model_file.size} bytes; "
-            "run models fetch again to resume"
+            "run weights fetch again to resume"
         )
     os.replace(part, staged)
     return staged
 
 
-def fetch(selected: list[ModelSet], models_root: Path, token: str | None) -> None:
+def fetch(selected: list[Weights], models_root: Path, token: str | None) -> None:
     roots = (models_root.resolve(),)
     files = merged_files(selected)
     print_notices(selected)
@@ -170,10 +170,10 @@ def fetch(selected: list[ModelSet], models_root: Path, token: str | None) -> Non
             write_stamp(destination, model_file.sha256)
         remove_staging_directory(staging, staging_root)
         print(f"installed: {model_file.destination}")
-    print("Selected model sets are ready. Render presets and restart with: bash bin/tokencrate up")
+    print("Selected weights are ready. Render profiles and restart with: bash bin/tokencrate up")
 
 
-def status(selected: list[ModelSet], models_root: Path, *, verify: bool = False) -> int:
+def status(selected: list[Weights], models_root: Path, *, verify: bool = False) -> int:
     roots = (models_root.resolve(),)
     files = merged_files(selected)
     located = [(destination_path(models_root, model_file.destination, roots), model_file) for model_file in files]

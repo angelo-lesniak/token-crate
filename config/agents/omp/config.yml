@@ -1,10 +1,10 @@
 # Static oh-my-pi settings. The entrypoint writes them into the agent home
-# with modelRoles.default for the selected preset, and names this file in
+# with modelRoles.default for the selected profile, and names this file in
 # PI_CONFIG_FILES, whose values outrank the home copy and the project.
 autolearn:
   enabled: false
 # Start at the highest thinking level; the generated model list clamps it to
-# what the preset accepts (xhigh on Qwen presets, high on gpt-oss).
+# what the profile accepts (xhigh on Qwen profiles, high on gpt-oss).
 defaultThinkingLevel: xhigh
 # The shell of the bash tool. A key set here cannot be changed in-app.
 shellPath: /bin/bash
@@ -13,8 +13,8 @@ shellPath: /bin/bash
 # start: it would open at every interactive session and can reach no
 # provider from here. The model comes from the generated list instead.
 # The startup version check asks the npm registry for the latest omp; omp
-# skips it only when this key is off, whatever PI_OFFLINE,
-# PI_SKIP_VERSION_CHECK, or PI_TELEMETRY say.
+# skips it only when this key is off, whatever PI_OFFLINE or
+# PI_SKIP_VERSION_CHECK say.
 startup:
   setupWizard: false
   checkUpdate: false

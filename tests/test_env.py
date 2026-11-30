@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import SOURCE_ROOT
-from tokencrate import TokenCrateError, agentsets, env, skills
+from tokencrate import TokenCrateError, env, features, skills
 from tokencrate.env import PIN_KEYS
 
 
@@ -27,10 +27,10 @@ class SettingsTests(unittest.TestCase):
         (self.tmp / ".env").chmod(0o600)
 
     def test_shell_environment_wins_over_env_file_which_wins_over_defaults(self) -> None:
-        self.write_env("LLM_PORT=4210\nLLM_DEFAULT_PRESET=from-file\n")
+        self.write_env("LLM_PORT=4210\nLLM_DEFAULT_PROFILE=from-file\n")
         settings = env.load(self.tmp, {"LLM_PORT": "4300"})
         self.assertEqual(settings.port, "4300")
-        self.assertEqual(settings.default_preset, "from-file")
+        self.assertEqual(settings.default_profile, "from-file")
         self.assertEqual(settings.service_url, "http://127.0.0.1:4300")
         self.assertEqual(settings.project_name, "tokencrate")
 
@@ -38,30 +38,32 @@ class SettingsTests(unittest.TestCase):
         # Deleting a line from .env changes nothing: the value comes from
         # .env.example, and a checkout without that file is refused.
         settings = env.load(self.tmp, {})
-        self.assertEqual(settings.default_preset, "qwen3.8-27b-q4-mtp-128k")
-        self.assertEqual(settings.get("LLM_SKILL_SETS"), "pocock-core,skill-crate")
+        self.assertEqual(settings.default_profile, "qwen3.8-27b-q4-mtp-2x128k")
+        self.assertEqual(settings.get("LLM_SKILL_SETS"), "core")
         self.assertEqual(settings.get("CONTAINER_ENGINE"), "")
-        self.assertTrue(settings.gpu)
+        self.assertEqual((settings.device, settings.judge_device, settings.amd_backend), ("nvidia", "cpu", "auto"))
         self.assertNotIn("HF_TOKEN", settings.defaults)
         (self.tmp / ".env.example").unlink()
         with self.assertRaisesRegex(TokenCrateError, "no settings reference"):
             env.load(self.tmp, {})
 
-    def test_the_default_preset_and_agent_sets_are_shipped_files(self) -> None:
+    def test_the_default_profile_and_features_are_shipped_files(self) -> None:
         settings = env.load(self.tmp, {})
-        preset = SOURCE_ROOT / "config" / "presets" / f"{settings.default_preset}.toml"
-        self.assertTrue(preset.is_file(), f".env.example must default LLM_DEFAULT_PRESET to a shipped preset: {preset}")
-        for entry in agentsets.select(SOURCE_ROOT, settings.get("LLM_AGENT_SETS")):
-            self.assertEqual(entry.directory.parent, SOURCE_ROOT / "config" / "agent-sets", entry.source)
+        profile = SOURCE_ROOT / "config" / "profiles" / f"{settings.default_profile}.toml"
+        self.assertTrue(
+            profile.is_file(), f".env.example must default LLM_DEFAULT_PROFILE to a shipped profile: {profile}"
+        )
+        for entry in features.select(SOURCE_ROOT, settings.get("LLM_FEATURES")):
+            self.assertEqual(entry.directory.parent, SOURCE_ROOT / "config" / "features", entry.source)
 
     def test_every_wrapper_default_reaches_subprocesses_with_its_effective_value(self) -> None:
         # An omitted line means the same to the wrapper and to Compose: the
         # effective value is exported, so no Compose fallback applies (otherwise
-        # an omitted LLM_SKILL_SETS would make pre-flight require the default
-        # sets while the container mounts none).
+        # an omitted LLM_SKILL_SETS would make the pre-flight resolve the default
+        # set while Compose saw another value).
         self.write_env("LLM_PORT=4210\n")
         subprocess_env = env.load(self.tmp, {}).subprocess_env()
-        self.assertEqual(subprocess_env["LLM_SKILL_SETS"], "pocock-core,skill-crate")
+        self.assertEqual(subprocess_env["LLM_SKILL_SETS"], "core")
         self.assertEqual(subprocess_env["LLM_PORT"], "4210")
         for key, default in env.parse_env_file(SOURCE_ROOT / ".env.example").items():
             if key not in env.PATH_KEYS and key != "LLM_PORT":
@@ -77,13 +79,13 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(subprocess_env["HOST_GID"], str(os.getgid()))
 
     def test_relative_storage_paths_are_anchored_to_the_repository_root(self) -> None:
-        self.write_env("LLM_MODELS_DIR=./data/models\nLLM_AGENTS_DIR=data/agents\nLLM_SKILLS_DIR=/abs/skills\n")
+        self.write_env("LLM_WEIGHTS_DIR=./data/weights\nLLM_AGENTS_DIR=data/agents\nLLM_SKILLS_DIR=/abs/skills\n")
         settings = env.load(self.tmp, {})
-        self.assertEqual(settings.models_dir, self.tmp / "data" / "models")
+        self.assertEqual(settings.weights_dir, self.tmp / "data" / "weights")
         self.assertEqual(settings.agents_dir, self.tmp / "data" / "agents")
         self.assertEqual(settings.skills_dir, Path("/abs/skills"))
         self.assertEqual(settings.local_skills_dir, self.tmp / "local" / "skills")
-        self.assertEqual(settings.subprocess_env()["LLM_MODELS_DIR"], str(self.tmp / "data" / "models"))
+        self.assertEqual(settings.subprocess_env()["LLM_WEIGHTS_DIR"], str(self.tmp / "data" / "weights"))
 
     def test_the_token_is_captured_and_never_reaches_a_subprocess_environment(self) -> None:
         # Read from the file or the shell into `hf_token`, and out of
@@ -137,8 +139,8 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(key=key):
                 with self.assertRaisesRegex(TokenCrateError, f"^{key} must not be empty; omit the line to take"):
                     env.load(self.tmp, {key: ""})
-        self.write_env("LLM_MODELS_DIR=\n")
-        with self.assertRaisesRegex(TokenCrateError, r"^LLM_MODELS_DIR must not be empty; .*\(\./data/models\)$"):
+        self.write_env("LLM_WEIGHTS_DIR=\n")
+        with self.assertRaisesRegex(TokenCrateError, r"^LLM_WEIGHTS_DIR must not be empty; .*\(\./data/weights\)$"):
             env.load(self.tmp, {})
 
     def test_a_port_is_used_as_written_so_it_has_no_leading_zero(self) -> None:
@@ -166,34 +168,77 @@ class SettingsTests(unittest.TestCase):
     def test_pins_cannot_be_overridden_from_the_shell_or_env_file(self) -> None:
         self.write_env("PI_VERSION=from-file\n")
         with contextlib.redirect_stderr(io.StringIO()):
-            settings = env.load(self.tmp, {"LLAMA_CPP_TAG": "from-shell"})
+            settings = env.load(self.tmp, {"LLAMA_CPP_CPU_TAG": "from-shell"})
         subprocess_env = settings.subprocess_env()
         for key in PIN_KEYS:
             self.assertNotIn(key, subprocess_env)
 
-    def test_the_pinned_llama_build_is_the_tag_suffix(self) -> None:
-        self.assertEqual(env.pinned_llama_build({"LLAMA_CPP_TAG": "server-cuda13-b10920"}), 10920)
-        # The shipped tag must carry a build number; the number itself moves
-        # with every upgrade.
-        shipped = env.load_pins(SOURCE_ROOT / "pins.env")["LLAMA_CPP_TAG"]
-        self.assertGreater(env.pinned_llama_build({"LLAMA_CPP_TAG": shipped}), 0)
+    def test_the_pinned_llama_build_is_the_one_tag_suffix_of_every_backend(self) -> None:
+        tags = {
+            "LLAMA_CPP_CUDA_TAG": "server-cuda13-b10920",
+            "LLAMA_CPP_VULKAN_TAG": "server-vulkan-b10920",
+            "LLAMA_CPP_ROCM_TAG": "server-rocm-b10920",
+            "LLAMA_CPP_CPU_TAG": "server-b10920",
+        }
+        self.assertEqual(env.pinned_llama_build(tags), 10920)
+        # The shipped tags must carry one build number; the number itself
+        # moves with every upgrade.
+        shipped = env.load_pins(SOURCE_ROOT / "pins.env")
+        self.assertGreater(env.pinned_llama_build(shipped), 0)
         for tag in ("server-cuda13", "server-cuda13-b0", "b10920-cuda13", ""):
-            with self.assertRaisesRegex(TokenCrateError, "must end in the llama.cpp build number"):
-                env.pinned_llama_build({"LLAMA_CPP_TAG": tag})
+            with self.assertRaisesRegex(TokenCrateError, "LLAMA_CPP_CUDA_TAG must end in the llama.cpp build number"):
+                env.pinned_llama_build({**tags, "LLAMA_CPP_CUDA_TAG": tag})
+        with self.assertRaisesRegex(TokenCrateError, "LLAMA_CPP_ROCM_TAG must end in the llama.cpp build number"):
+            env.pinned_llama_build({key: value for key, value in tags.items() if key != "LLAMA_CPP_ROCM_TAG"})
+        with self.assertRaisesRegex(
+            TokenCrateError,
+            "^the llama.cpp pins must name one build: LLAMA_CPP_CUDA_TAG b10920, LLAMA_CPP_VULKAN_TAG b10921, "
+            "LLAMA_CPP_ROCM_TAG b10920, LLAMA_CPP_CPU_TAG b10920$",
+        ):
+            env.pinned_llama_build({**tags, "LLAMA_CPP_VULKAN_TAG": "server-vulkan-b10921"})
         # load_pins refuses a tag without the suffix, so the renderer's
         # comparison and the Dockerfile's assertion read the same number.
-        pins = (SOURCE_ROOT / "pins.env").read_text().replace(shipped, "server-cuda13-latest")
+        cpu = shipped["LLAMA_CPP_CPU_TAG"]
+        pins = (SOURCE_ROOT / "pins.env").read_text().replace(f"={cpu}\n", "=server-latest\n")
         (self.tmp / "pins.env").write_text(pins)
-        with self.assertRaisesRegex(TokenCrateError, "must end in the llama.cpp build number"):
+        with self.assertRaisesRegex(TokenCrateError, "LLAMA_CPP_CPU_TAG must end in the llama.cpp build number"):
             env.load_pins(self.tmp / "pins.env")
+
+    def test_the_devices_take_their_choices_and_the_judge_stays_on_the_cpu(self) -> None:
+        settings = env.load(self.tmp, {"LLM_DEVICE": "amd", "LLM_AMD_BACKEND": "vulkan"})
+        self.assertEqual((settings.device, settings.judge_device, settings.amd_backend), ("amd", "cpu", "vulkan"))
+        settings = env.load(self.tmp, {"LLM_DEVICE": "nvidia", "LLM_JUDGE_DEVICE": "amd"})
+        self.assertEqual((settings.device, settings.judge_device), ("nvidia", "amd"))
+        # The judge counts only when its service is on.
+        self.assertTrue(settings.uses("nvidia"))
+        self.assertFalse(settings.uses("cpu"))
+        self.assertTrue(env.load(self.tmp, {"LLM_JUDGE_SERVER": "true"}).uses("cpu"))
+        for key, value, choices in (
+            ("LLM_DEVICE", "gpu", "'nvidia', 'amd', 'cpu'"),
+            ("LLM_DEVICE", "", "'nvidia', 'amd', 'cpu'"),
+            ("LLM_JUDGE_DEVICE", "NVIDIA", "'nvidia', 'amd', 'cpu'"),
+            ("LLM_JUDGE_DEVICE", "", "'nvidia', 'amd', 'cpu'"),
+            ("LLM_AMD_BACKEND", "hip", "'auto', 'vulkan', 'rocm'"),
+        ):
+            with self.subTest(key=key, value=value):
+                with self.assertRaisesRegex(TokenCrateError, f"^{key} must be one of {choices}, not '{value}'$"):
+                    env.load(self.tmp, {key: value})
+
+    def test_llm_gpu_is_refused_with_its_replacement(self) -> None:
+        message = r"^LLM_GPU was replaced by LLM_DEVICE \(LLM_GPU=false is LLM_DEVICE=cpu\)$"
+        with self.assertRaisesRegex(TokenCrateError, message):
+            env.load(self.tmp, {"LLM_GPU": "false"})
+        self.write_env("LLM_GPU=true\n")
+        with self.assertRaisesRegex(TokenCrateError, message):
+            env.load(self.tmp, {})
 
     def test_env_file_values_reach_subprocesses_and_quotes_are_stripped(self) -> None:
         self.write_env("GIT_AUTHOR_NAME=\"Ada Lovelace\"\nexport LLM_TMPFS_SIZE='3g'\n# comment\n\n")
-        settings = env.load(self.tmp, {"PATH": "/usr/bin"})
+        settings = env.load(self.tmp, {"PATH": "/opt/tool/bin"})
         subprocess_env = settings.subprocess_env(EXTRA="1")
         self.assertEqual(subprocess_env["GIT_AUTHOR_NAME"], "Ada Lovelace")
         self.assertEqual(subprocess_env["LLM_TMPFS_SIZE"], "3g")
-        self.assertEqual(subprocess_env["PATH"], "/usr/bin")
+        self.assertEqual(subprocess_env["PATH"], "/opt/tool/bin")
         self.assertEqual(subprocess_env["EXTRA"], "1")
 
     def test_malformed_env_line_is_reported_with_its_number(self) -> None:
@@ -221,7 +266,6 @@ class SettingsTests(unittest.TestCase):
 
     def test_the_wrappers_switches_accept_eight_words_and_refuse_the_rest(self) -> None:
         for word, expected in (("1", True), ("YES", True), (" on ", True), ("0", False), ("No", False), ("off", False)):
-            self.assertEqual(env.load(self.tmp, {"LLM_GPU": word}).gpu, expected, word)
             self.assertEqual(env.load(self.tmp, {"LLM_DASHBOARD": word}).dashboard, expected, word)
             self.assertEqual(env.load(self.tmp, {"LLM_MEMORY_SERVER": word}).memory_server, expected, word)
             self.assertEqual(env.load(self.tmp, {"LLM_JUDGE_SERVER": word}).judge_server, expected, word)
@@ -233,12 +277,27 @@ class SettingsTests(unittest.TestCase):
         # Compose-only switches stay text: nothing parses them here.
         self.assertEqual(env.load(self.tmp, {"RESTART_POLICY": "ture"}).get("RESTART_POLICY"), "ture")
 
+    def test_without_the_model_server_the_services_that_read_it_are_refused(self) -> None:
+        self.assertTrue(env.load(self.tmp, {}).model_server)
+        settings = env.load(self.tmp, {"LLM_MODEL_SERVER": "false"})
+        self.assertFalse(settings.model_server)
+        # No llama service runs on LLM_DEVICE, so doctor probes no GPU for it.
+        self.assertFalse(settings.uses(settings.device))
+        for key in ("LLM_JUDGE_SERVER", "LLM_MEMORY_SERVER", "LLM_DASHBOARD"):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(
+                    TokenCrateError,
+                    f"^{key}=true needs the local model server, and LLM_MODEL_SERVER is false; "
+                    f"set {key}=false or LLM_MODEL_SERVER=true$",
+                ):
+                    env.load(self.tmp, {"LLM_MODEL_SERVER": "false", key: "true"})
+
     def test_the_storage_map_names_every_path_the_rules_apply_to(self) -> None:
         settings = env.load(self.tmp, {"LLM_CLOUD_KEYS_FILE": "/keys/cloud.env"})
         by_label = {place.label: place for place in settings.storage}
         self.assertEqual(
             {place.key for place in settings.storage if place.key},
-            {"LLM_MODELS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE"},
+            {"LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE"},
         )
         # What agent containers mount must not contain the checkout, is
         # protected from projects and from the keys file, and is what
@@ -247,7 +306,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(
             [place.label for place in mounted if place.writable],
             [
-                "the models directory",
+                "the weights directory",
                 "the agents directory",
                 "the skills directory",
             ],
@@ -264,7 +323,8 @@ class SettingsTests(unittest.TestCase):
         self.assertTrue(by_label["the cloud keys file"].refuses_projects)
         for label in (
             "the shipped configuration",
-            "the private agent sets",
+            "the private features",
+            "the private UIs",
             "the services directory",
             "the rendered pi images",
         ):
@@ -278,7 +338,8 @@ class SettingsTests(unittest.TestCase):
             {
                 Path(),
                 Path("config"),
-                Path("local/agent-sets"),
+                Path("local/features"),
+                Path("local/uis"),
                 Path("services"),
                 Path("build/agents/pi"),
                 Path("reports"),
@@ -309,7 +370,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_values_that_expect_shell_expansion_are_refused(self) -> None:
         for value in ("$HOME/models", "~/models", "4208 # the port"):
-            self.write_env(f"LLM_MODELS_DIR={value}\n")
+            self.write_env(f"LLM_WEIGHTS_DIR={value}\n")
             with self.assertRaisesRegex(TokenCrateError, "used literally"):
                 env.load(self.tmp, {})
         self.write_env('GIT_AUTHOR_NAME="Ada # Lovelace"\n')

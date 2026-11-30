@@ -9,15 +9,18 @@ on the date.
 
 | Procedure | GPU host, rootless Podman | Virtual machine, rootless Podman | Virtual machine, Docker Engine |
 | --- | --- | --- | --- |
-| [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-11-22 in strict mode | does not apply |
-| [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_GPU=true` | 2026-11-22 | 2026-11-09, Engine 29.9.2 with Docker Compose 5.6.1 |
-| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-13 and 2026-11-14, scripted part, for every preset the pinned build loads except the Qwen3.8-27B ones with several slots, and 2026-11-22 `smoke` and `bench` for those (driver 615.78.08, Podman 6.1.4); 2026-11-09 for its hands-on checks | does not apply | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-11-19 for `coding`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `roles,guard,memory,hindsight,metrics`, and oh-my-pi, for `coding,guard,judge` with the judge service, with and without `--egress`, and for `coding` with pi-web running, with and without `--egress`; 2026-11-22 for `coding`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `roles,guard,memory,hindsight,metrics`, and `coding,guard,judge` with the judge service, with and without `--egress`; 2026-11-14 for `coding,metrics` and `coding,web` | 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, `coding,guard,judge,todo,mcp,search`, `roles,memory,hindsight,metrics`, `coding,pi-web`, and oh-my-pi, without the judge and memory services; 2026-11-22 for `coding,guard,judge,roles,todo`, and, with the memory server, for `roles,guard,memory,hindsight,metrics`, `hindsight,search` with and without `--egress`, and oh-my-pi with and without `--egress` | 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,dotnet,web,browser`, `coding,debug,odin`, and oh-my-pi |
-| [Agent home check](#agent-home-check) | 2026-11-09 | 2026-11-22 | 2026-11-09 |
-| [Cross-project containment check](#cross-project-containment-check) | 2026-11-09, with a browser UI running and with an `--egress` UI | 2026-11-22, with an `--egress` and a `--cloud` UI and with online `--memory` sessions | 2026-09-20, with a `--cloud` UI, Engine 29.8.1 |
-| [Independent-client check](#independent-client-check) | 2026-11-09 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
-| [Cloud check](#cloud-check) | 2026-11-09, a free OpenRouter model through `agent pi --cloud` | 2026-11-22, placeholder key | 2026-09-20, `ui --cloud` with a placeholder key only, Engine 29.8.1 |
-| [Dashboard and stats check](#dashboard-and-stats-check) | 2026-11-09, with the GPU exporter, except Grafana's access checks (step 2) | 2026-11-22, on the CPU fixture preset, without an agent turn | not run |
+| [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-11-29 in strict mode | does not apply |
+| [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia` | 2026-11-22 | 2026-11-09, Engine 29.9.2 with Docker Compose 5.6.1 |
+| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-29 (driver 620.73.04, Podman 6.1.4): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, and `gpt-oss-20b-mxfp4` weights and the commit check; for every Qwen3.8-27B profile but `qwen3.8-27b-q3-32k`, an image request (refused by `qwen3.8-27b-q4-mtp-3x56k`) and `bench --long` with the GPU memory after each, also beside the judge service for the profiles sized for it, and a prompt that fills the default profile's slot; 2026-11-09 the built-in chat UI and the sessions across `down` and `up` | does not apply | does not apply |
+| [AMD iGPU (Vulkan)](#amd-device-check) | 2026-11-27 on a Radeon 610M (gfx1036): `doctor`, `up`, `smoke`, and `bench --long` for `gpt-oss-20b-igpu-32k`, and the judge service on `amd` beside the Qwen3.8-27B Q4 weights in one 128K slot on `nvidia`; also those on the 610M, with MTP drafts accepted and a correct answer to an image request | does not apply | does not apply |
+| [ROCm: build and start without a device](#amd-device-check) | 2026-11-27, with `doctor` and `up` refusing `LLM_AMD_BACKEND=rocm` on the Radeon 610M | does not apply (no room for the image) | does not apply |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-11-29 for every feature but `igpu`, the `godot-game` stack, oh-my-pi, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web started offline, with `--egress`, and with `--cloud`, also with `LLM_MODEL_SERVER=false`; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view`; 2026-11-23 beside the memory server and with `--egress` for `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi | 2026-11-22 for `coding,guard,judge,roles,todo`, and beside the memory server for `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi, the last two also with `--egress`; 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,odin`, and `coding,guard,judge,todo,mcp,search` | 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,odin`, and oh-my-pi |
+| [Agent home check](#agent-home-check) | 2026-11-23 | 2026-11-22 | 2026-11-09 |
+| [Cross-project containment check](#cross-project-containment-check) | 2026-11-29, with pi-web started offline, with `--egress`, and with `--cloud`, also with `LLM_MODEL_SERVER=false`; 2026-11-23 with online `--memory` sessions | 2026-11-22, with an `--egress` and a `--cloud` UI and with online `--memory` sessions | 2026-09-20, with a `--cloud` UI, Engine 29.8.1 |
+| [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
+| [Cloud check](#cloud-check) | 2026-11-29, Anthropic through `agent pi --cloud`: the orchestrator, workers, and task reviewers on `qwen3.8-27b-q4-mtp-2x128k`, the milestone review on the `milestone-model` | 2026-11-29, Anthropic: the orchestrator, workers, and reviewers each on the model `work/PROJECT.md` names | 2026-09-20, `ui --cloud` with a placeholder key only, Engine 29.8.1 |
+| [Cloud-only check](#cloud-only-check) | 2026-11-29 | 2026-11-29, with a real Anthropic key | not run |
+| [Dashboard and stats check](#dashboard-and-stats-check) | 2026-11-23 scripted, with the GPU exporter; 2026-11-09 for the rendered dashboard and the live panel during an agent turn | 2026-11-22, on the CPU fixture profile, without an agent turn | not run |
 
 Each run used the pins of its date.
 
@@ -26,13 +29,19 @@ Each run used the pins of its date.
 No run covers:
 
 - Windows 11 with WSL2 (`doctor` treats it as Linux on x86-64);
+- `amd` on a GPU other than the Radeon 610M, and ROCm with a GPU: no
+  run had one of `ROCM_GFX_TARGETS`, and on the 610M (gfx1036) a ROCm
+  model load exits ([Devices](configuration.md#devices));
 - Docker Engine with a GPU, or Docker Engine 28, the oldest `doctor`
   accepts (the runs used 29.7.2 and newer);
 - on Docker Engine: the UI daemon's bind address, a `--cloud` terminal
   session and the removal of its container on `SIGTERM`, the llama API's
-  CORS setting, the dashboard profile, and the memory server;
+  CORS setting, the dashboard services, and the memory server;
 - `glm-5.3-flash-q2-uncensored-64k`, which waits behind the
-  [build gate](models.md#build-gate);
+  [build gate](models.md#build-gate), and on the pinned llama.cpp build
+  `qwen3.8-27b-q3-32k`, `glm-5.3-flash-q2-128k`, and the Flash-Next
+  profiles;
+- MTP drafting in the turns after an image turn;
 - a 16 GB card: `gpt-oss-20b-32k` and `qwen3.8-27b-q3-32k` were
   measured on a 32 GB card;
 - an internal bridge that forwards: no recorded start met one, so the
@@ -40,36 +49,47 @@ No run covers:
   creates the model's non-internal network first on every host
   ([Rootless Podman](privacy.md#rootless-podman) names the per-host
   check);
+- the `llama` hosts entry of an `--egress` or `--cloud` session
+  ([Networks](privacy.md#networks)) while the model server is down;
 - an `--egress` session reaching host services through
   `host.containers.internal` on rootless Podman;
-- the effort pi sends on gpt-oss, whose presets do not declare pi's
+- the effort pi sends on gpt-oss, whose profiles do not declare pi's
   seeded `xhigh`;
 - oh-my-pi's language-server, subagent, and MCP features;
 - pi's project trust: that `defaultProjectTrust: ask` keeps a project's
   `.pi/` resources from loading until the prompt is accepted;
-- the dashboard profile over weeks (the 90-day retention, Grafana's
+- the dashboard services over weeks (the 90-day retention, Grafana's
   growth on its tmpfs);
 - a cloud answer through pi's interactive model picker or a pi-web
   session, a paid provider, and the reported cost: every
   recorded cloud answer came from a scripted prompt on a free model;
-- these [router
+- the [router
   observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on)
-  on the pinned build: readiness, `POST /tokenize` without a model, a
-  `/metrics` request loading a preset, and the preset-file rules;
+  on the pinned build, beyond the profile swaps and the requests with a
+  model that `smoke` and `bench` make; and on any build: readiness,
+  `POST /tokenize` without a model, a `/metrics` request loading a
+  profile, and the profile-file rules;
 - a reverse proxy in front of the loopback ports;
-- the loop guard's thresholds in real sessions, the `mcp` set with a
-  server, and `roles` on a live cloud provider;
-- pi-web started with `--egress` on the GPU host, and pi-web on Docker
-  Engine and with `--cloud`;
-- how well Kev-4B's verdicts fit agent work;
-- a `--memory` session with `hindsight` and a route out on the GPU host
-  and on Docker Engine;
+- the loop guard's thresholds and the `bash` time limit of `guard` in
+  real sessions, the `mcp` feature with a server, and `roles` on a live
+  cloud provider;
+- pi-web on Docker Engine;
+- `display view` on Docker Engine, and stopped with Ctrl-C at a
+  terminal (the runs sent SIGTERM);
+- the `igpu` feature on Docker Engine, beside `odin`, on an AMD GPU
+  other than the Radeon 610M, with a render node that only its group may
+  open (the measured one is open to everyone), and on a host with
+  several AMD render nodes, which a start refuses;
+- the stats page's `autoload=false` requests against the running model
+  server: that a profile switched away from stays unloaded while the
+  live panel samples;
+- advice from the judge in a real session;
+- the judge service beside a profile that leaves it no room: a request
+  for such a profile while the judge runs;
+- a `--memory` session with `hindsight` and a route out on Docker
+  Engine;
 - the memory server over real sessions: what it extracts, and its
-  requests competing with the session for a one-slot preset;
-- on the Qwen3.8-27B presets with several slots: agent sessions, and a
-  long prompt's return from the cache in system memory after more or
-  longer requests than two of 50K;
-- pi's `edit` tool on agent work with the Qwen presets;
+  requests competing with the session for a one-slot profile;
 - answer quality, refusals included: what three bits cost the 27B on
   agent work, and plain pi against the `coding` bundle on the same
   tasks.
@@ -80,8 +100,9 @@ No run covers:
 96 GB of system memory, rootless Podman with `crun`, and no Node.js.
 **The virtual machine** is Arch Linux with no GPU, 32 GB of RAM,
 rootless Podman with `crun`, Docker Engine, and Node.js. Unless a
-procedure or Status cell names others, runs used
-`LLM_AGENT_SETS=coding` and the default settings otherwise.
+procedure or Status cell names others, a run used the default settings
+of its tree's `.env.example`, `LLM_FEATURES` included
+(`coding,refs,metrics` in the runs of 2026-11-29).
 
 ## Procedure
 
@@ -96,31 +117,78 @@ On the NVIDIA host under test, with the pins under test in `pins.env`:
 
 ```bash
 bash bin/tokencrate doctor
-bash bin/tokencrate up --model-sets qwen3.8-27b-ud-q4-k-xl
+bash bin/tokencrate up --weights qwen3.8-27b-ud-q4-k-xl
 bash bin/tokencrate status
 bash bin/tokencrate smoke
-bash bin/tokencrate bench --presets qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-128k
+bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-160k
 ```
 
-Then `smoke --preset` and `bench --presets` for every other shipped preset
+Then `smoke --profile` and `bench --profiles` for every other shipped profile
 the host can load, and these hands-on checks:
 
-- In the built-in chat UI, send a message to the default preset and
-  confirm the answer and its reasoning block; select another preset and
+- In the built-in chat UI, send a message to the default profile and
+  confirm the answer and its reasoning block; select another profile and
   confirm the swap in `status`.
 - Confirm in `nvidia-smi` that llama-server holds GPU memory and that the
   bench report's generation speed rounds to the estimate in the
-  [preset table](models.md#included-presets).
+  [profile table](models.md#included-profiles).
 - With `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` set in `.env`, ask
   `bash bin/tokencrate agent pi --dir <project>` for a one-line change
   in a small project, and confirm the file changes and a commit
   succeeds.
-- Run `bash bin/tokencrate smoke --agent pi` for each `--sets` selection
-  you ship or use, and `bash bin/tokencrate smoke --agent omp`.
+- Run `bash bin/tokencrate smoke --agent pi` for each `--features` selection
+  you ship or use, `bash bin/tokencrate smoke --agent pi --ui pi-web`, and
+  `bash bin/tokencrate smoke --agent omp`.
 - Run `down` and `up`, and confirm the agent sessions under
   `LLM_AGENTS_DIR/pi/` are still present.
 
 Repeat with `CONTAINER_ENGINE=docker` when the Docker path changed.
+
+### AMD device check
+
+On a host with an AMD GPU, with `LLM_DEVICE=amd` and
+`LLM_DEFAULT_PROFILE=gpt-oss-20b-igpu-32k` (an integrated GPU) or a
+profile that fits the card:
+
+```bash
+bash bin/tokencrate doctor
+bash bin/tokencrate up
+bash bin/tokencrate smoke
+bash bin/tokencrate bench --profiles gpt-oss-20b-igpu-32k --long
+```
+
+`doctor` names the AMD GPU, the backend, and why; `smoke` passes; and
+`mem_info_vram_used` and `mem_info_gtt_used` below
+`/sys/class/drm/renderD<N>/device/` show the model's memory. Then the
+judge service on `amd` beside the model server on `nvidia`, where the
+agent check reports that the judge service answers:
+
+```bash
+export LLM_DEVICE=nvidia LLM_JUDGE_SERVER=true LLM_JUDGE_DEVICE=amd
+bash bin/tokencrate doctor
+bash bin/tokencrate up
+bash bin/tokencrate smoke --agent pi --features coding,guard,judge
+```
+
+For ROCm on a GPU of `ROCM_GFX_TARGETS`, run the first commands with
+`LLM_AMD_BACKEND=rocm`. On any other GPU `doctor` fails with `the ROCm
+image is not built for gfx…`; build the image from the
+`LLAMA_CPP_ROCM_*` pins instead, start its `llama-server` without a
+device on the judge's weights, and confirm that it logs `no
+ROCm-capable device is detected` and that `/health` answers
+`{"status":"ok"}`, which it does only after the model has loaded on the
+CPU:
+
+```bash
+podman build -f services/llama/Dockerfile -t tokencrate/llama:<LLAMA_CPP_ROCM_TAG> \
+  --build-arg LLAMA_CPP_TAG=<LLAMA_CPP_ROCM_TAG> --build-arg LLAMA_CPP_DIGEST=<LLAMA_CPP_ROCM_DIGEST> .
+podman run --rm -d --name rocm-cpu -v <LLM_WEIGHTS_DIR>:/models:ro -p 127.0.0.1:4299:8080 \
+  --entrypoint /app/llama-server tokencrate/llama:<LLAMA_CPP_ROCM_TAG> \
+  --host 0.0.0.0 --port 8080 -c 4096 -m /models/ggml-org/Kev-4B-GGUF/Kev-4B-Q4_K_M.gguf
+podman logs rocm-cpu
+curl -s http://127.0.0.1:4299/health
+podman stop rocm-cpu
+```
 
 ### Agent home check
 
@@ -144,14 +212,14 @@ forwarder, or model.
 Run on both engines after a change to the Compose networks, the
 forwarder, or the agent check. Create a scratch project `<project-a>`
 below the home directory; `smoke --agent` uses a scratch project of its
-own as the other project. Copy `tests/fixtures/model-sets/ci-small.toml`
-into `config/model-sets/` and `tests/fixtures/presets/ci-small.toml`
-into `config/presets/`, and set `LLM_DEFAULT_PRESET=ci-small` (and
-`LLM_GPU=false` without a GPU); with a shipped model set loaded instead,
-skip these fixture steps and pass `--preset <id>` to every `ui` and
+own as the other project. Copy `tests/fixtures/weights/ci-small.toml`
+into `config/weights/` and `tests/fixtures/profiles/ci-small.toml`
+into `config/profiles/`, and set `LLM_DEFAULT_PROFILE=ci-small` (and
+`LLM_DEVICE=cpu` without a GPU); with shipped weights loaded instead,
+skip these fixture steps and pass `--profile <id>` to every `ui` and
 `smoke --agent` command below.
 
-1. `bash bin/tokencrate up --model-sets ci-small`, then
+1. `bash bin/tokencrate up --weights ci-small`, then
    `bash bin/tokencrate ui pi-web --dir <project-a>`.
 2. `bash bin/tokencrate smoke --agent pi`: the UI container and its
    forwarder unreachable by name and address; on Docker, no gateway
@@ -182,7 +250,7 @@ sidebar state across a stop and restart.
 
 For browser and terminal-screen acceptance, follow the [three-client
 workflow](agents.md#use-three-clients-with-one-model) with separate
-conversations: confirm the effective preset in each client, and record
+conversations: confirm the effective profile in each client, and record
 the assistant responses and the router and model-process identities
 before and after.
 
@@ -215,14 +283,30 @@ directory and write `local/cloud-keys.env` with one placeholder key
 5. `bash bin/tokencrate ui stop`, `bash bin/tokencrate down`, and remove
    the keys file.
 
+### Cloud-only check
+
+Run after a change to what [`LLM_MODEL_SERVER=false`](agents.md#without-a-local-model)
+refuses or starts, with it set and the keys file of the cloud check,
+after `bash bin/tokencrate down`:
+
+1. `bash bin/tokencrate doctor`: the GPU and port checks skipped, and
+   0 failures.
+2. Each command [CLI reference](cli.md) lists as refused, and `agent pi`
+   and `ui pi-web` without `--cloud`: a refusal, and no container.
+3. `bash bin/tokencrate ui pi-web --cloud --dir <project-a>`, then
+   `smoke --agent pi` and `smoke --agent pi --egress`: 0 failures and
+   every UI address `not reachable`; `ui stop`.
+4. `bash bin/tokencrate agent pi --cloud --dir <project-a> -- --list-models`:
+   the keyed provider's models and no `tokencrate` profile.
+
 ### Dashboard and stats check
 
-Run after a change to the dashboard profile, the exporter, or the `stats`
-modules, with `LLM_DASHBOARD=true` (and `LLM_GPU=true` on the NVIDIA
+Run after a change to the dashboard services, the exporter, or the `stats`
+modules, with `LLM_DASHBOARD=true` (and `LLM_DEVICE=nvidia` on the NVIDIA
 host):
 
-1. `bash bin/tokencrate up`, then `status`: it lists the profile's
-   containers.
+1. `bash bin/tokencrate up`, then `status`: it lists the dashboard
+   services' containers.
 2. In Grafana at the address `up` printed: the dashboard renders, an
    anonymous `POST /api/dashboards/db` answers 403, and a foreign `Host`
    is redirected to `127.0.0.1`.
@@ -231,8 +315,8 @@ host):
    `DCGM_FI_DEV_FB_USED_BYTES`.
 4. `bash bin/tokencrate stats --serve` during an agent turn: the live
    panel fills, and `/live` answers 403 for a foreign `Host`.
-5. `bash bin/tokencrate down` also removes the profile's containers and
-   networks.
+5. `bash bin/tokencrate down` also removes the dashboard services'
+   containers and networks.
 
 ### Record a run
 
@@ -242,8 +326,8 @@ outside the repository, named by purpose and UTC time. Afterwards:
 - Put the run's date in the [Status](#status) table for each procedure
   that passed, with the engine or driver version when it changed; a
   procedure the run failed or did not repeat keeps its old date.
-- Change a generation estimate in the [preset
-  table](models.md#included-presets) when the run's speed rounds to
+- Change a generation estimate in the [profile
+  table](models.md#included-profiles) when the run's speed rounds to
   another value.
 - Remove the [known gaps](#known-gaps) the run closed and add the ones
   it opened.

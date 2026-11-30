@@ -1,16 +1,17 @@
-// The model server's counters for the dashboard profile, on the pinned Node
+// The model server's counters for the dashboard services, on the pinned Node
 // image without a build. VictoriaMetrics scrapes this process; this process
-// asks the router which preset is loaded (GET /models) every POLL_MS and
-// reads the counters of a preset only when two consecutive polls reported
-// it loaded: a request for `/metrics?model=` routes to the preset and would
-// load one that just unloaded, so a scraper that names presets blindly
-// would swap models. What it serves is the last scraped `llamacpp:` lines
-// whose value is a finite number, labelled with the preset, plus three
-// lines of its own; a line with another name, a text value, or a label
-// other than `position` is dropped, so nothing but numbers and the
-// preset's name leaves the router. A read of the counters that fails or
-// runs long keeps the last good lines, and `tokencrate_scrape_age_seconds`
-// says how old they are.
+// asks the router which profile is loaded (GET /models) every POLL_MS and
+// reads that profile's counters with `/metrics?model=<profile>&autoload=false`.
+// In router mode a request that names a model loads it unless it says
+// `autoload=false`; with it the router answers 400 for a profile that is
+// not running and never starts one, so a profile that unloads between the
+// two requests stays unloaded and only that read fails. What it serves is
+// the last scraped `llamacpp:` lines whose value is a finite number,
+// labelled with the profile, plus three lines of its own; a line with
+// another name, a text value, or a label other than `position` is dropped,
+// so nothing but numbers and the profile's name leaves the router. A read
+// of the counters that fails or runs long keeps the last good lines, and
+// `tokencrate_scrape_age_seconds` says how old they are.
 //
 // The same process is Grafana's way to the store: the query gate on
 // QUERY_PORT forwards only the Prometheus read paths to VictoriaMetrics,
@@ -26,15 +27,15 @@ const POLL_MS = Math.max(1000, Number(process.env.POLL_MS) || 5000);
 const PORT = Number(process.env.PORT) || 9100;
 const QUERY_PORT = Number(process.env.QUERY_PORT) || 9101;
 const MODELS_TIMEOUT_MS = 2000;
-// llama-server answers /metrics between decode steps; a busy 27B slot set
-// can hold one for seconds.
+// llama-server answers /metrics between decode steps; a 27B profile with
+// busy slots can hold one for seconds.
 const METRICS_TIMEOUT_MS = 15000;
 // A panel's query over the dashboard's window is answered in milliseconds,
 // so a store that takes longer is stuck; the gate gives up inside Grafana's
 // own 30 s data-proxy timeout, so the panel reads the gate's answer.
 const QUERY_TIMEOUT_MS = 15000;
 const BODY_LIMIT = 1024 * 1024;
-const PRESET_RE = /^[a-z0-9][a-z0-9.-]*$/;
+const PROFILE_RE = /^[a-z0-9][a-z0-9.-]*$/;
 const LINE_RE = /^(llamacpp:[a-z_]+)(?:\{position="(\d+)"\})? (-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)$/;
 // What Grafana's Prometheus plugin reads; everything else is refused.
 const READ_PATHS = new Set([
@@ -48,9 +49,8 @@ const READ_PATHS = new Set([
 ]);
 const LABEL_VALUES_RE = /^\/api\/v1\/label\/[A-Za-z_][A-Za-z0-9_]*\/values$/;
 
-let loaded = null; // the preset the last poll reported loaded
 let polling = false;
-let served = { up: 0, preset: null, lines: [], at: 0 };
+let served = { up: 0, profile: null, lines: [], at: 0 };
 
 async function get(path, timeoutMs) {
   const controller = new AbortController();
@@ -65,7 +65,7 @@ async function get(path, timeoutMs) {
   }
 }
 
-function loadedPreset(body) {
+function loadedProfile(body) {
   let payload;
   try {
     payload = JSON.parse(body);
@@ -74,19 +74,19 @@ function loadedPreset(body) {
   }
   const models = payload && Array.isArray(payload.data) ? payload.data : [];
   const names = models
-    .filter((m) => m && typeof m.id === "string" && PRESET_RE.test(m.id) && m.status && m.status.value === "loaded")
+    .filter((m) => m && typeof m.id === "string" && PROFILE_RE.test(m.id) && m.status && m.status.value === "loaded")
     .map((m) => m.id)
     .sort();
   return names.length ? names[0] : null;
 }
 
-function keep(body, preset) {
+function keep(body, profile) {
   const lines = [];
   for (const line of body.split("\n")) {
     const match = LINE_RE.exec(line.trim());
     if (match && Number.isFinite(Number(match[3]))) {
       const position = match[2] === undefined ? "" : `,position="${match[2]}"`;
-      lines.push(`${match[1]}{preset="${preset}"${position}} ${match[3]}`);
+      lines.push(`${match[1]}{profile="${profile}"${position}} ${match[3]}`);
     }
   }
   return lines;
@@ -99,24 +99,23 @@ async function poll() {
   polling = true;
   try {
     const models = await get("/models", MODELS_TIMEOUT_MS);
-    const preset = models === null ? null : loadedPreset(models);
-    const settled = preset !== null && preset === loaded;
-    loaded = preset;
     const up = models === null ? 0 : 1;
-    if (!settled) {
+    const profile = models === null ? null : loadedProfile(models);
+    if (profile === null) {
       // Nothing read: no lines, and no age for them.
-      served = { up, preset: null, lines: [], at: 0 };
+      served = { up, profile: null, lines: [], at: 0 };
       return;
     }
-    const metrics = await get(`/metrics?model=${encodeURIComponent(preset)}`, METRICS_TIMEOUT_MS);
+    const metrics = await get(`/metrics?model=${encodeURIComponent(profile)}&autoload=false`, METRICS_TIMEOUT_MS);
     if (metrics === null) {
-      // The preset is loaded either way; keep the lines read last for the
-      // same preset, whose age then grows.
-      const same = served.preset === preset;
-      served = { up, preset, lines: same ? served.lines : [], at: same ? served.at : 0 };
+      // A busy profile, or one that unloaded since /models answered, which
+      // the next poll then reports; keep the lines read last for the same
+      // profile, whose age grows.
+      const same = served.profile === profile;
+      served = { up, profile, lines: same ? served.lines : [], at: same ? served.at : 0 };
       return;
     }
-    served = { up, preset, lines: keep(metrics, preset), at: Date.now() };
+    served = { up, profile, lines: keep(metrics, profile), at: Date.now() };
   } finally {
     polling = false;
   }
@@ -125,7 +124,7 @@ async function poll() {
 function render() {
   const own = [
     `tokencrate_router_up ${served.up}`,
-    served.preset ? `tokencrate_preset_loaded{preset="${served.preset}"} 1` : "tokencrate_preset_loaded 0",
+    served.profile ? `tokencrate_profile_loaded{profile="${served.profile}"} 1` : "tokencrate_profile_loaded 0",
   ];
   if (served.at) {
     own.push(`tokencrate_scrape_age_seconds ${((Date.now() - served.at) / 1000).toFixed(1)}`);

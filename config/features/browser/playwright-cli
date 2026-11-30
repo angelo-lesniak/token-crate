@@ -1,0 +1,4 @@
+#!/bin/sh
+# The command the playwright-cli skill names; @playwright/test ships the
+# same CLI as `playwright cli`, on the browser builds the image holds.
+exec /opt/tokencrate/features/browser/node_modules/.bin/playwright cli "$@"

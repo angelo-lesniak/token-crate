@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import http.server
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -21,15 +22,26 @@ COPIED = (
     "tokencrate",
     "config",
     "services",
-    "compose.yaml",
-    "compose.gpu.yaml",
-    "compose.podman.yaml",
-    "compose.docker.yaml",
-    "compose.agent-egress.yaml",
-    "compose.agent-memory.yaml",
+    *sorted(path.name for path in SOURCE_ROOT.glob("compose*.yaml")),
     "pins.env",
     ".env.example",
 )
+# The package the way `-m tokencrate` runs it, on a scratch host with 64 GiB
+# of system memory, 60 GiB of it available, whatever the machine running the
+# tests has: doctor reads /proc/meminfo itself, so no fake on PATH answers
+# for it the way tests/fixtures/engine-bin/nvidia-smi does for the GPU.
+SCRATCH_HOST = """\
+import sys
+from unittest import mock
+from tokencrate import cli, doctor
+memory = {"MemTotal": 64 * 1048576, "MemAvailable": 60 * 1048576}
+with mock.patch.object(doctor, "_meminfo_kb", memory.get):
+    sys.exit(cli.main(sys.argv[1:]))
+"""
+# What the scratch host runs from PATH besides the fake engines: the shim's
+# bash and dirname, python3, which also runs the fake engines, and the git
+# and uname that skills fetch and doctor run.
+SCRATCH_TOOLS = ("bash", "dirname", "git", "python3", "uname")
 # Where compose.yaml mounts the agent home; the contract test and the
 # integration checks read the container against it.
 HOME_IN_CONTAINER = "/home/agent"
@@ -43,6 +55,23 @@ def home_tmpfs_directories(agent: str) -> set[str]:
     from tokencrate.agenthome import PERSISTENT_DIRECTORIES
 
     return {str(parent) for relative in PERSISTENT_DIRECTORIES[agent] for parent in Path(relative).parents}
+
+
+def tool_path(directory: Path, *tools: str) -> str:
+    """`directory` as a PATH entry, holding a link to each of `tools`: python3
+    is the interpreter running the tests, any other tool the program this
+    process's PATH finds. A test that narrows PATH names what it runs this
+    way, never through /usr/bin or /bin, where a CI runner need not have it
+    (tests/test_project_contracts.py checks)."""
+    directory.mkdir(parents=True, exist_ok=True)
+    for tool in tools:
+        target = sys.executable if tool == "python3" else shutil.which(tool)
+        if target is None:
+            raise AssertionError(f"{tool} is not on PATH; the test runs it")
+        link = directory / tool
+        if not link.is_symlink():
+            link.symlink_to(target)
+    return str(directory)
 
 
 def shipped(kind: str) -> list[str]:
@@ -76,10 +105,12 @@ class Scratch:
         self.project = self.home / "src" / "project"
         self.project.mkdir(parents=True)
         self.storage = self.tmp / "storage"
-        for name in ("models", "agents", "skills", "local-skills"):
+        for name in ("weights", "agents", "skills", "local-skills"):
             (self.storage / name).mkdir(parents=True)
         self.port = str(free_port())
         self.ui_port = free_port()
+        # A PATH with the tools and no container engine.
+        self.tools = tool_path(self.tmp / "tools", *SCRATCH_TOOLS)
 
     @contextlib.contextmanager
     def ui_listener(self):
@@ -101,27 +132,28 @@ class Scratch:
 
     def environment(self, **overrides: str) -> dict[str, str]:
         env = {
-            "PATH": f"{ENGINE_BIN}:/usr/bin:/bin",
+            "PATH": f"{ENGINE_BIN}{os.pathsep}{self.tools}",
             "HOME": str(self.home),
             "PYTHONPATH": str(self.root),
             "PYTHONDONTWRITEBYTECODE": "1",
             "CONTAINER_ENGINE": "docker",
-            "LLM_MODELS_DIR": str(self.storage / "models"),
+            "LLM_WEIGHTS_DIR": str(self.storage / "weights"),
             "LLM_AGENTS_DIR": str(self.storage / "agents"),
             "LLM_SKILLS_DIR": str(self.storage / "skills"),
             "LLM_LOCAL_SKILLS_DIR": str(self.storage / "local-skills"),
             "LLM_SKILL_SETS": "",
-            "LLM_DEFAULT_PRESET": "",
-            "LLM_GPU": "true",
+            "LLM_DEFAULT_PROFILE": "",
+            "LLM_DEVICE": "nvidia",
             "LLM_PORT": self.port,
         }
         env.update(overrides)
         return {key: value for key, value in env.items() if value is not None}
 
     def run(self, *arguments: str, cwd: Path | None = None, **overrides: str) -> subprocess.CompletedProcess:
-        """Run the package the way the shim does and capture both streams."""
+        """Run the package the way the shim does, on the scratch host, and
+        capture both streams."""
         return subprocess.run(
-            [sys.executable, "-m", "tokencrate", *arguments],
+            [sys.executable, "-c", SCRATCH_HOST, *arguments],
             cwd=cwd or self.root,
             env=self.environment(**overrides),
             capture_output=True,
@@ -139,16 +171,16 @@ class Scratch:
             check=False,
         )
 
-    def render_fixture(self, *preset_ids: str) -> None:
-        """Pretend a render happened: an INI section and a pi model entry per preset."""
+    def render_fixture(self, *profile_ids: str) -> None:
+        """Pretend a render happened: an INI section and a pi model entry per profile."""
         path = self.root / "build" / "models.ini"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            "[*]\njinja = true\n" + "".join(f"\n[{name}]\nmodel = /models/{name}.gguf\n" for name in preset_ids)
+            "[*]\njinja = true\n" + "".join(f"\n[{name}]\nmodel = /models/{name}.gguf\n" for name in profile_ids)
         )
-        # The wrapper reads the loadable presets and their slots back from
+        # The wrapper reads the loadable profiles and their slots back from
         # the pi model list, not from the INI.
         pi_list = self.root / "build" / "agents" / "pi" / "models.json"
         pi_list.parent.mkdir(parents=True, exist_ok=True)
-        models = [{"id": name, "contextWindow": 32768} for name in preset_ids]
+        models = [{"id": name, "contextWindow": 32768} for name in profile_ids]
         pi_list.write_text(json.dumps({"providers": {"tokencrate": {"models": models}}}))

@@ -1,0 +1,105 @@
+schema = 1
+description = "Seventeen engineering and productivity skills from mattpocock/skills (MIT)"
+repository = "https://github.com/mattpocock/skills"
+commit = "bbadaa631c37af594e5a05c9cefacd9956136b18"
+license = "MIT"
+
+# Pinned at main, 2026-11-28. Refresh with:
+#   bash bin/tokencrate skills status pocock
+# and recompute the digests for a new commit as CONTRIBUTING.md describes.
+#
+# `requires` names the skills a skill calls by name; selecting the skill
+# selects them too. setup-matt-pocock-skills is where code-review, to-spec,
+# triage, and wayfinder send the user when no issue tracker is configured.
+
+[[skill]]
+name = "tdd"
+path = "skills/engineering/tdd"
+sha256 = "e20fe3d4c8d4a4a4ef8cac87a58495875a762f56d083fb6f37b0704d96e25037"
+requires = ["codebase-design"]
+
+[[skill]]
+name = "code-review"
+path = "skills/engineering/code-review"
+sha256 = "238274d26268d63882a8ea12e3ec440b5ec19140592556f0b8c85a9502a7ea9b"
+requires = ["setup-matt-pocock-skills"]
+
+[[skill]]
+name = "diagnosing-bugs"
+path = "skills/engineering/diagnosing-bugs"
+sha256 = "c010735d689e2a7c315f69335a74ff9464a5320a34179198806bb2b59efad63c"
+
+[[skill]]
+name = "implement"
+path = "skills/engineering/implement"
+sha256 = "a9edfd1d30a747bd3b05938334a2871a4c3a49642610f0dedfe604f7133d4478"
+
+[[skill]]
+name = "research"
+path = "skills/engineering/research"
+sha256 = "11a7a052a022b062bbb96d099bd1c1231bfa2dc97e866f018842f1f40d90ee8a"
+
+[[skill]]
+name = "triage"
+path = "skills/engineering/triage"
+sha256 = "61f0b3815e91929f6b1615736df826d305962cc7140b6b9e2d3f26e1ee18c5a7"
+requires = ["grilling", "domain-modeling", "setup-matt-pocock-skills"]
+
+[[skill]]
+name = "to-spec"
+path = "skills/engineering/to-spec"
+sha256 = "ec943f4623423aed3650b1b652d1c23ac0bc5be0645399a6da63ec0e46149325"
+requires = ["setup-matt-pocock-skills"]
+
+[[skill]]
+name = "wayfinder"
+path = "skills/engineering/wayfinder"
+sha256 = "751596ec54f35a7f5c57d684f40f07cb4476e8ef12759f29dc3fe193b143ca8b"
+requires = ["grilling", "domain-modeling", "prototype", "research", "setup-matt-pocock-skills"]
+
+[[skill]]
+name = "domain-modeling"
+path = "skills/engineering/domain-modeling"
+sha256 = "11344df85955eb80b55113adb71aab3bbfc41a7e07a5eb46d8abf2a7a2ee32b2"
+
+[[skill]]
+name = "codebase-design"
+path = "skills/engineering/codebase-design"
+sha256 = "c630c423797e30c40fb552cb46eec03c0551de9a9350ec31db8e3ea635c03660"
+
+[[skill]]
+name = "improve-codebase-architecture"
+path = "skills/engineering/improve-codebase-architecture"
+sha256 = "c16bd7629780da17d40d0bfb1844c259c828aef8cbc1c3366664857b3225471c"
+requires = ["grilling", "domain-modeling", "codebase-design"]
+
+[[skill]]
+name = "prototype"
+path = "skills/engineering/prototype"
+sha256 = "ac55c2593bb78f57e5b8c4c895e004df3480dd49ab3f7e74428af5f790093e5c"
+
+[[skill]]
+name = "setup-matt-pocock-skills"
+path = "skills/engineering/setup-matt-pocock-skills"
+sha256 = "8288adab71b9d784441754fc59c273ac2e367973ff4e49a54207288a3da2ba81"
+
+[[skill]]
+name = "writing-for-agents"
+path = "skills/productivity/writing-for-agents"
+sha256 = "0ca116bc2f2db7f63e0bad1d7f979d97e51a0f55c530d381a73a200bf9151ca7"
+
+[[skill]]
+name = "grill-me"
+path = "skills/productivity/grill-me"
+sha256 = "388a9fd67b3b68841fd0a0f896833c35794f9a09db1b77101d7ae0406c36b817"
+requires = ["grilling"]
+
+[[skill]]
+name = "grilling"
+path = "skills/productivity/grilling"
+sha256 = "6ccb8d69e69a7ae699c228f8304f1fc27befba9cbf602b8d08a4df7734b16e6c"
+
+[[skill]]
+name = "handoff"
+path = "skills/productivity/handoff"
+sha256 = "502f43b98c6571f224fb52be2dbe64c6ec67485e41e623545044d1a760dd3743"

@@ -41,7 +41,7 @@ class SharedRuleTests(unittest.TestCase):
             with self.assertRaisesRegex(TokenCrateError, "x: description must be one non-empty line"):
                 names.description({"description": value}, "x")
         self.assertEqual(names.relative_path("skills/demo-1.0+a@b", "path", "x"), "skills/demo-1.0+a@b")
-        for value in ("/abs", "../up", "a/../b", ".", "a b", "a#b", "a/", "", None):
+        for value in ("/abs", "../up", "a/../b", ".", "a b", "a#b", "a/", "-a", "", None):
             with self.assertRaisesRegex(TokenCrateError, "x: path must be a relative path"):
                 names.relative_path(value, "path", "x")
 

@@ -1,0 +1,39 @@
+schema = 1
+description = "Qwen3.8-27B Q4 · 3x56K · MTP ~ [27G]"
+weights = "qwen3.8-27b-ud-q4-k-xl"
+
+# Each slot keeps its own KV cache and drafts on its own.
+# Text-only (mmproj = false): the projector and its image buffer hold
+# 1.25 GiB (qwen3.8-27b-q4-mtp-256k after an image request against the same
+# slot without the projector), which would leave about 1.3 GiB free here.
+# With llama.cpp b12826 on an RTX 5090 beside a desktop and the judge
+# service, 28.9 GiB of the card are in use after a bench (29,549 MiB at
+# most) and 2.5 GiB are free; the judge service holds 4.2 GiB of it, so
+# the profile and the desktop hold 24.7 GiB. Three 64K slots left 1,584
+# MiB, barely above the 1.5 GiB margin.
+[server]
+# Total context; each slot gets ctx_size / parallel.
+ctx_size = 172032
+n_predict = 32768
+parallel = 3
+gpu_layers = 99
+flash_attn = "auto"
+cache_type_k = "q8_0"
+cache_type_v = "q8_0"
+spec_type = "draft-mtp"
+spec_draft_n_max = 3
+ctx_checkpoints = 16
+mmproj = false
+reasoning_effort = "xhigh"
+reasoning_efforts = ["low", "medium", "xhigh"]
+
+[sampling]
+# Qwen's recommended thinking-mode sampling.
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+presence_penalty = 0.0
+
+[requires]
+vram_gib = 27

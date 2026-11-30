@@ -1,0 +1,32 @@
+schema = 1
+description = "gpt-oss-20b MXFP4 · 2x128K ~ [23G]"
+weights = "gpt-oss-20b-mxfp4"
+
+# Each slot at the model's trained context (131,072 tokens). Half of the
+# 24 layers attend over a 128-token window, so the cache of the other 12
+# grows by about 1.5 GiB per 64K in f16.
+[server]
+ctx_size = 262144
+n_predict = 32768
+parallel = 2
+gpu_layers = 99
+flash_attn = "auto"
+cache_type_k = "f16"
+cache_type_v = "f16"
+batch_size = 2048
+ubatch_size = 2048
+# medium keeps this profile fast for clients that send no effort; the agents
+# send their own thinking level (high at their default). The harmony template
+# has no thinking switch.
+reasoning_effort = "medium"
+reasoning_efforts = ["low", "medium", "high"]
+thinking_toggle = false
+
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+min_p = 0.0
+
+[requires]
+vram_gib = 23

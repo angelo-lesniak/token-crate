@@ -1,0 +1,5 @@
+# After the judge service's AMD overlay: as compose.llama-render-group.yaml
+# does for llama.
+services:
+  judge:
+    group_add: ["${TOKENCRATE_AMD_RENDER_GROUP:?set by bin/tokencrate}"]

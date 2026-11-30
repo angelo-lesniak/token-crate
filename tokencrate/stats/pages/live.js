@@ -3,7 +3,7 @@
   // The live panel of the served stats page: built here, so a saved page
   // (which has no live script) carries none of it. The panel polls the
   // server's /live endpoint, whose samples hold numbers and the loaded
-  // preset's name only, and draws two charts over the window the ring
+  // profile's name only, and draws two charts over the window the ring
   // holds; the server passes its pace and that window on the script tag.
   var script = document.currentScript;
   var meta = document.querySelector("p.meta");
@@ -220,13 +220,13 @@
     var kind = !last.up ? "down" : typeof last.model !== "string" ? "idle" : "up";
     setState(kind);
     var refreshed = " \u00b7 refreshed " + clockLabel(last.t, true);
-    if (kind === "down") { state.textContent = "model server not reachable at " + api + " (is the stack up?)" + refreshed; }
-    else if (kind === "idle") { state.textContent = "no preset loaded" + refreshed; }
+    if (kind === "down") { state.textContent = "model server not reachable at " + api + " (run: bash bin/tokencrate up)" + refreshed; }
+    else if (kind === "idle") { state.textContent = "no profile loaded" + refreshed; }
     else if (!last.scraped) { state.textContent = last.model + " loaded, first sample" + refreshed; }
     else { state.textContent = last.model + " loaded" + refreshed; }
     // Why a tile has no number: the reason is the state, then the
-    // sampler's own rules (a rate needs two scrapes of one preset).
-    var why = kind === "down" ? "server unreachable" : kind === "idle" ? "no preset loaded"
+    // sampler's own rules (a rate needs two scrapes of one profile).
+    var why = kind === "down" ? "server unreachable" : kind === "idle" ? "no profile loaded"
       : !last.scraped ? "first sample" : "";
     var busy = (last.processing || 0) + (last.deferred || 0) > 0;
     // A request shows as occupancy, or, when it fell between two scrapes,
@@ -242,8 +242,8 @@
       else if (rate === 0) { show(name, "0.0", busy ? "in progress, counted at the end" : "idle"); }
       else { show(name, number(rate, 1), ""); }
     });
-    // The share of drafted tokens the MTP preset accepted since its load;
-    // a preset without a draft model has none. The GPU tiles show what the
+    // The share of drafted tokens the MTP profile accepted since its load;
+    // a profile without a draft model has none. The GPU tiles show what the
     // host's nvidia-smi reported beside the scrape, when it has one.
     if (typeof last.acceptance === "number") { show("acceptance", Math.round(100 * last.acceptance) + "%", ""); }
     else { show("acceptance", "–", why || "no draft model"); }
@@ -256,7 +256,7 @@
       empty.textContent = "no requests since " + clockLabel(x[0], true);
       empty.hidden = !quiet;
     });
-    stripItem("state", "", typeof last.model === "string" ? last.model : kind === "down" ? "unreachable" : "no preset");
+    stripItem("state", "", typeof last.model === "string" ? last.model : kind === "down" ? "unreachable" : "no profile");
     stripItem("busy", "processing / queued", number(last.processing, 0) + " / " + number(last.deferred, 0), processing);
     stripItem("generated", "generated tok/s", number(last.generation_rate, 1), generated);
     if (gpu) { stripItem("memory", "GPU MiB", number(last.gpu_memory_mib, 0), memory); }

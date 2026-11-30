@@ -1,11 +1,13 @@
 # CLI reference
 
 Run commands as `bash bin/tokencrate <command> ...`; `bash bin/tokencrate
-help` prints the usage. The syntax blocks below show every command and
-flag. Use the wrapper rather than direct Compose calls, which skip
-TokenCrate's checks and generated configuration. "The model server" on
+help` prints the usage of every command, and `bash bin/tokencrate
+<command> --help` (or `-h`) that of one command and its subcommands.
+The syntax blocks below show every command and flag. Use the wrapper
+rather than direct Compose calls, which skip TokenCrate's checks and
+generated configuration. "The model server" on
 this page is llama-server in router mode, which routes each request to a
-preset by its `model` field.
+profile by its `model` field.
 
 General rules:
 
@@ -13,23 +15,30 @@ General rules:
   [README](../README.md#start-here) lists host tools and engine
   requirements. [Privacy and containment](privacy.md#what-leaves-the-machine)
   lists commands that use the network.
-- While a stack runs, every command uses the engine `up` recorded
+- Between `up` and `down`, every command uses the engine `up` recorded
   ([When a change takes effect](configuration.md#when-a-change-takes-effect)).
-- `--preset <id>` selects a preset instead of `LLM_DEFAULT_PRESET` for
-  `doctor`, `smoke`, `agent`, and `ui`; `bench --presets <ids>` takes a
+- `--profile <id>` selects a profile instead of `LLM_DEFAULT_PROFILE` for
+  `doctor`, `smoke`, `agent`, and `ui`; `bench --profiles <ids>` takes a
   list. `smoke`, `bench`, `agent`, and `ui` refuse when neither names a
-  preset.
+  profile.
+- With `LLM_MODEL_SERVER=false` ([Without a local
+  model](agents.md#without-a-local-model)), `up`, `logs`, `smoke`,
+  `bench`, `agent omp`, `smoke --agent omp`, and `--profile` are
+  refused, `agent pi` and `ui` need `--cloud`, `smoke --agent pi` probes
+  no model endpoint, and `doctor` skips the GPU and port checks of the
+  model server.
 - Every flag that takes a value is refused when given twice. A list
-  (`--sets`, `--model-sets`, `--presets`) is comma-separated and parsed
-  like the list settings in [The `.env` file](configuration.md#the-env-file).
-- The commands that change the stack (`up`, `down`, `ui`, and
+  (`--features`, `--skills`, `--skill-sets`, `--weights`, `--profiles`)
+  is comma-separated and parsed like the list settings in [The `.env`
+  file](configuration.md#the-env-file).
+- The commands that start or stop containers (`up`, `down`, `ui`, and
   `smoke --agent`) take one lock per checkout and Compose project,
   `build/locks/<COMPOSE_PROJECT_NAME>.lock`; a waiting command names the
   holder. A terminal `agent` session never takes it: its pre-flight
-  checks refuse on their own when the stack moves. Do not delete
-  `build/locks/`: the lock is an `flock` on the open file, so a command
-  that starts after the deletion takes a new lock and changes the stack
-  while the holder still does.
+  checks refuse on their own when the running containers change. Do not
+  delete `build/locks/`: the lock is an `flock` on the open file, so a
+  command that starts after the deletion takes a new lock and starts or
+  stops containers while the holder still does.
 
 ## init
 
@@ -46,69 +55,75 @@ file](configuration.md#the-env-file). The cloud keys file is not created
 ## doctor
 
 ```text
-bin/tokencrate doctor [--preset id]
+bin/tokencrate doctor [--profile id]
 ```
 
 Checks the host and prints one `[ok]`, `[warn]`, or `[fail]` line per
 check. `up` runs the same checks before it downloads anything and stops
 on a `[fail]` line; a `[warn]` line is something `up` can start without,
-such as a preset waiting behind the [build gate](models.md#build-gate).
-The preset checks compare the host with the `[requires]` of the
-[preset](models.md) file, so nothing needs to be rendered or downloaded
-first; with no preset selected they are skipped. System memory is
+such as a profile waiting behind the [build gate](models.md#build-gate).
+The profile checks compare the host with the `[requires]` of the
+[profile](models.md) file, so nothing needs to be rendered or downloaded
+first; with no profile selected they are skipped. System memory is
 compared with `ram_gib` with 5 percent of slack for what the firmware
 and kernel reserve (a 96 GB machine reports about 93 GiB).
 
 ```bash
-bash bin/tokencrate doctor --preset qwen3.8-27b-q4-mtp-128k
+bash bin/tokencrate doctor --profile qwen3.8-27b-q4-mtp-160k
 ```
 
 ## up
 
 ```text
-bin/tokencrate up [--model-sets names] [--timeout seconds]
+bin/tokencrate up [--weights names] [--timeout seconds]
 ```
 
 In order:
 
-1. Runs the checks of [`doctor`](#doctor) for `LLM_DEFAULT_PRESET` and
+1. Runs the checks of [`doctor`](#doctor) for `LLM_DEFAULT_PROFILE` and
    stops on a `[fail]` line.
 2. Refuses, before downloading, an existing internal network that
    breaks the [internal-network rule](privacy.md#internal-networks).
-3. Downloads and verifies only the model sets named with `--model-sets`.
-   Plain `up` downloads nothing, and the default preset's files must be
+3. Downloads and verifies only the weights named with `--weights`.
+   Plain `up` downloads nothing, and the default profile's files must be
    present or startup fails.
-4. Renders every preset whose files are present into `build/`: the
-   router preset file `models.ini` and the agent model lists. A preset
+4. Renders every profile whose files are present into `build/`: the
+   llama.cpp preset file `models.ini` and the agent model lists. A profile
    behind the [build gate](models.md#build-gate) is left out.
 5. Builds the runtime image when it is missing or its inputs changed.
 6. Under the lock, starts the llama container and records the engine in
    `build/stack.json`. Compose recreates the container only when the
-   rendered preset file or service configuration changed.
-7. Waits for the router to answer and for `LLM_DEFAULT_PRESET` to be
-   ready. On a model server that was already running, if another preset
+   rendered `models.ini` or service configuration changed.
+7. Waits for the router to answer and for `LLM_DEFAULT_PROFILE` to be
+   ready. On a model server that was already running, if another profile
    occupies the slot, `up` reports it and leaves the default to load on
-   first request. The wait fails if the container exits or disappears (a
-   `down` meanwhile, since the build and the wait run without the lock),
-   the preset's llama-server process exits while loading, or the timeout
+   first request; with `LLM_JUDGE_SERVER=true` and the judge on the
+   model server's GPU, it loads the default in that profile's place,
+   because `doctor` checked the room for the judge beside the default
+   only. The wait fails if the container exits or disappears (a `down`
+   meanwhile, since the build and the wait run without the lock), the
+   profile's llama-server process exits while loading, or the timeout
    expires.
 8. With `LLM_DASHBOARD=true`, starts the
-   [dashboard](configuration.md#dashboard) profile (pulling its pinned
+   [dashboard](configuration.md#dashboard) services (pulling their pinned
    images on the first start).
 9. Starts the [memory server and the judge
    service](configuration.md#memory-server-and-judge-service) that
    `LLM_MEMORY_SERVER` and `LLM_JUDGE_SERVER` switch on, and waits until
    the judge answers. That wait fails if the judge container stops (as
-   when Kev-4B does not fit beside the default preset) or the timeout
+   when Kev-4B does not fit beside the default profile) or the timeout
    expires.
+10. Names each running `--egress` or `--cloud` session and UI that
+    holds another address for `llama` than the running server's
+    ([Networks](privacy.md#networks) says why to restart it).
 
 | Flag | Meaning |
 | --- | --- |
-| `--model-sets <names>` | Download and verify these model sets first |
-| `--timeout <seconds>` | Maximum time to wait for readiness; default `600`. On expiry the container keeps loading; `status` shows the preset once it is loaded, and a second `up` keeps the container |
+| `--weights <names>` | Download and verify these weights first |
+| `--timeout <seconds>` | Maximum time to wait for readiness; default `600`. On expiry the container keeps loading; `status` shows the profile once it is loaded, and a second `up` keeps the container |
 
 ```bash
-bash bin/tokencrate up --model-sets qwen3.8-27b-ud-q4-k-xl
+bash bin/tokencrate up --weights qwen3.8-27b-ud-q4-k-xl
 bash bin/tokencrate up
 ```
 
@@ -136,7 +151,7 @@ bin/tokencrate status
 Shows all containers of the selected Compose project, each browser UI
 with its forwarder, address, mounted project, and any `egress` or
 `cloud` flag, and, while the model server runs, the state the router
-reports for each rendered preset. It works without valid pins or
+reports for each rendered profile. It works without valid pins or
 rendered files and does not wait for a start or stop in progress.
 
 ## logs
@@ -146,20 +161,20 @@ bin/tokencrate logs
 ```
 
 Follows the llama container logs, including the output of every
-llama-server process the router starts for a preset (prefixed with the
+llama-server process the router starts for a profile (prefixed with the
 process's port), until interrupted.
 
 ## smoke
 
 ```text
-bin/tokencrate smoke [--preset id] [--basic]
-bin/tokencrate smoke --agent <pi|omp> [--preset id] [--sets names (pi only)] [--egress]
+bin/tokencrate smoke [--profile id] [--basic]
+bin/tokencrate smoke --agent <pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] [--skills names] [--skill-sets names] [--egress]
 ```
 
 **Model checks:** without `--agent`, runs the API probes of
-[`probe.py`](../tokencrate/probe.py) for one preset against the published
+[`probe.py`](../tokencrate/probe.py) for one profile against the published
 port, prints the report, and writes it to `reports/smoke-<timestamp>.md`.
-The first chat completion loads the preset, which can take minutes for a
+The first chat completion loads the profile, which can take minutes for a
 large model. `--basic` skips the checks that need a capable model, so
 that a tiny model can still check the transport and template.
 
@@ -171,15 +186,19 @@ reachable browser UI, and on Docker no gateway address, plus the user,
 home, project, skills, and read-only root filesystem
 ([`agent-check.sh`](../services/agents/agent-check.sh) defines the
 checks). It saves no report, and it proves that the routes are absent,
-not what the reachable model does. For pi, `--sets` overrides
-`LLM_AGENT_SETS`, and each selected set's `check` lines ([Agent
-sets](agent-sets.md#write-a-set)) add one line per set. UI isolation is
-tested only while a browser UI runs.
+not what the reachable model does. For pi, `--features` overrides
+`LLM_FEATURES`, and each selected feature's `check` lines ([Write a
+feature](features.md#write-a-feature)) add one line per feature.
+`--ui <name>` builds that [UI](features.md#uis) into the checked image
+too, so its `check` lines run; the container is still a terminal
+agent's. `--skills`, `--skill-sets`, and `--stack` select as for
+[`agent`](#agent).
+UI isolation is tested only while a browser UI runs.
 
 `--egress` runs the same check with the route out that `agent --egress`
 and `agent --cloud` add: a default route is required, whether the
 internet answers is not probed, a reachable browser UI is still a
-failure, and the set checks are skipped. The check never carries a
+failure, and the feature checks are skipped. The check never carries a
 provider key.
 
 ```bash
@@ -191,19 +210,19 @@ bash bin/tokencrate smoke --agent pi --egress
 ## bench
 
 ```text
-bin/tokencrate bench [--presets ids] [--iterations n] [--long]
+bin/tokencrate bench [--profiles ids] [--iterations n] [--long]
 ```
 
-Measures prompt-processing and generation tokens per second per preset
+Measures prompt-processing and generation tokens per second per profile
 from llama-server's `timings`, averaged over `--iterations` requests
 (default 3); `--long` adds a run with a long prompt. Without
-`--presets`, the default preset is measured. Presets are loaded in turn,
-so measuring several presets swaps models. The report is printed and
+`--profiles`, the default profile is measured. Profiles are loaded in turn,
+so measuring several profiles swaps models. The report is printed and
 written to `reports/bench-<timestamp>.md`, with the per-iteration
 measurements in `reports/bench-<timestamp>.json`.
 
 ```bash
-bash bin/tokencrate bench --presets qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-128k
+bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mtp-160k
 ```
 
 ## stats
@@ -214,8 +233,8 @@ bin/tokencrate stats --serve [--port port] [--since when] [--agent <pi|omp>]
 ```
 
 Summarizes the retained transcripts below `LLM_AGENTS_DIR` ([storage
-layout](configuration.md#storage-layout)), so it works with the stack
-down; each transcript with at least one model answer counts as one
+layout](configuration.md#storage-layout)), so it works with no
+container running; each transcript with at least one model answer counts as one
 session. `smoke --agent` adds nothing, and deleting a project's
 directories removes it from the report. The command reads usage numbers
 and metadata only, never message content; the report carries no
@@ -224,11 +243,11 @@ conversation text, session names, or project paths
 
 The report is printed and written to `reports/stats-<timestamp>.md` and,
 as a self-contained page that loads nothing external,
-`reports/stats-<timestamp>.html`. Its first table judges every preset
+`reports/stats-<timestamp>.html`. Its first table judges every profile
 [`up`](#up) rendered against the context of every request in the
-report, so it also judges a preset you have not run yet; the report's
+report, so it also judges a profile you have not run yet; the report's
 Definitions list defines each measure. pi records request timings only
-when the [`metrics` agent set](agent-sets.md#shipped-sets), part of the
+when the [`metrics` feature](features.md#shipped-features), part of the
 default selection, is loaded.
 
 `--since <when>` keeps the sessions whose last message is at or after a
@@ -240,13 +259,13 @@ sessions. With `--serve`, the cutoff is fixed when the server starts.
 `--serve` serves the page at `http://127.0.0.1:4210/` (`--port` selects
 another [port](configuration.md#ports)), re-reading the transcripts
 every 60 seconds, and saves nothing. The served page adds a verdict on
-the loaded preset and a live panel of the model server's requests and
-token rates over the last ten minutes, with GPU tiles when `LLM_GPU` is
-true and `nvidia-smi` is on the host's `PATH`. The rates follow counters
+the loaded profile and a live panel of the model server's requests and
+token rates over the last ten minutes, with GPU tiles when a model
+service runs on `nvidia` and `nvidia-smi` is on the host's `PATH`. The rates follow counters
 that llama.cpp advances when a request completes, so a long answer
 shows as one burst at its end. The panel polls only while a page is
-open, with the [dashboard](configuration.md#dashboard)'s two-poll rule,
-so a poll never loads a preset. The server binds loopback only and
+open and, as the [dashboard](configuration.md#dashboard) does, never
+loads a profile. The server binds loopback only and
 answers only requests whose `Host` header names its own address;
 anything local that can open the port can read the report's numbers and
 the live samples. It runs in the foreground until Ctrl-C;
@@ -257,18 +276,63 @@ bash bin/tokencrate stats --serve
 bash bin/tokencrate stats --since 7d --agent pi
 ```
 
+## transcripts
+
+```text
+bin/tokencrate transcripts [--dir path] [--agent <pi|omp>] [--since when] [--follow]
+```
+
+Prints the retained transcripts below `LLM_AGENTS_DIR` one line per
+event, so you can see turn by turn what an agent session did or is
+doing: the first line of each prompt and answer, each tool call with its
+main argument (a path, command, or pattern), failed tool calls,
+compactions, changes of model and thinking level, and each answer's
+context, output tokens, and stop reason. A subagent's transcript follows
+its session, labeled `child <id>`. Unlike [`stats`](#stats), the output
+contains conversation text and project paths; nothing is saved, and it
+works with no container running. Each field is cut to one line of at
+most 160 characters, and control and format characters print as spaces,
+so transcript text cannot change the terminal.
+
+`--dir` selects the project directory that `agent` or `ui` ran in, also
+a deleted one; without it, every project is shown. `--agent` keeps one
+agent's transcripts. `--since` keeps the transcripts written to at or
+after the cutoff, given as for [`stats --since`](#stats).
+
+`--follow` keeps printing what the agents write until Ctrl-C. A
+transcript that exists when it starts is printed from its end, or whole
+when `--since` selects it; one that appears later is printed whole.
+
+```bash
+bash bin/tokencrate transcripts --dir ~/src/my-project --since 2h
+bash bin/tokencrate transcripts --follow --since 30m
+```
+
 ## agent
 
 ```text
-bin/tokencrate agent <pi|omp> [--preset id] [--sets names] [--dir path] [--egress] [--cloud] [--memory project|global] [-- args]
+bin/tokencrate agent <pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress] [--cloud] [--memory project|global] [-- args]
 ```
 
 Opens a coding agent in a container with the project directory mounted
 read-write at the same absolute path it has on the host. For pi,
-`--sets` overrides `LLM_AGENT_SETS` for this session (an empty string
-selects plain pi); each combination of sets has its own image, built
-before its first session ([Agent sets](agent-sets.md)). oh-my-pi rejects
-the flag. The project defaults to the current directory; `--dir` selects
+`--features` overrides `LLM_FEATURES` for this session (an empty string
+selects plain pi), and a feature brings the features it requires; each
+feature selection has its own image, built before its first session
+([Features](features.md)). oh-my-pi rejects the flag.
+
+`--skills` and `--skill-sets` replace `LLM_SKILL_SETS` and `LLM_SKILLS`
+for this session when either is given; the skills its features name
+load either way, so `--skills ''` loads only those and what they
+require. A skill is named `<skill>`, or `<source>/<skill>` when the bare
+name is in several sources. [Skills](agents.md#skills) says what a
+start selects and when it fetches.
+
+`--stack <name>` selects a [stack](features.md#stacks) for one launch in
+place of `--features`, `--skill-sets`, and `--skills`; it is refused with
+any of them and for `omp`.
+
+The project defaults to the current directory; `--dir` selects
 another. After symbolic links are resolved, the project directory must:
 
 - lie below your home directory or an `LLM_PROJECT_ROOTS` entry, without
@@ -293,19 +357,19 @@ contents sent to a cloud model leave this machine and that every process
 in the session can read the keys. `--cloud` refuses a file that is
 missing, not a regular file, not private to your user, carries `:` or
 `,` in its path, or lies inside the project, a storage directory,
-`config/`, `local/agent-sets/`, `services/`, or `build/agents/pi/`, which
+`config/`, `local/features/`, `services/`, or `build/agents/pi/`, which
 containers mount or image builds read. The entrypoint then refuses a
 line it cannot use, naming it; [Cloud
 providers](agents.md#cloud-providers) states the line rule. `--egress`
 alone hands the container no key.
 
-`--memory project|global` needs the `memory` or `hindsight` set
+`--memory project|global` needs the `memory` or `hindsight` feature
 ([Memory between sessions](agents.md#memory-between-sessions)). Both
-sets work with `--egress` and `--cloud` too. The `hindsight` set needs
-`LLM_MEMORY_SERVER=true` and a running server, and `LLM_DEFAULT_PRESET`,
-which the server extracts with: another `--preset` is refused. With a
-route out the command warns that the session [can send every bank off
-the machine](privacy.md#networks).
+features work with `--egress` and `--cloud` too. The `hindsight`
+feature needs `LLM_MEMORY_SERVER=true` and a running server, and
+`LLM_DEFAULT_PROFILE`, which the server extracts with: another
+`--profile` is refused. With a route out the command warns that the
+session [can send every bank off the machine](privacy.md#networks).
 
 The session container is named `tokencrate-agent-<id>`. A hang-up or
 `SIGTERM` to the wrapper stops it; a `SIGKILL` leaves it running with the
@@ -313,12 +377,13 @@ keys it exported, until `down` or the agent exits.
 
 The command refuses to start unless:
 
-- the last `up` added the preset to the router, which it does when the
-  preset's model files are downloaded and the pinned llama.cpp build can
+- the last `up` added the profile to the router, which it does when the
+  profile's model files are downloaded and the pinned llama.cpp build can
   load them;
 - the model server runs the configuration the last `up` rendered; after
   a failed `up`, fix its error and run `up` again;
-- every skill set in `LLM_SKILL_SETS` is known, fetched, and complete;
+- the skill selection resolves, and every selected skill is fetched or
+  its fetch succeeds ([Skills](agents.md#skills) gives the rules);
 - the internal networks satisfy the [internal-network
   rule](privacy.md#internal-networks).
 
@@ -333,34 +398,40 @@ and cannot touch.
 
 ```bash
 bash bin/tokencrate agent pi --dir ~/src/my-project
-bash bin/tokencrate agent omp --preset qwen3.8-27b-q4-mtp-128k --egress --dir ~/src/my-project
+bash bin/tokencrate agent omp --profile qwen3.8-27b-q4-mtp-160k --egress --dir ~/src/my-project
 bash bin/tokencrate agent pi --dir ~/src/my-project -- -p "Summarize this repository"
+bash bin/tokencrate agent pi --stack web-game --dir ~/src/my-game
 ```
 
-## agent-sets
+## features
 
 ```text
-bin/tokencrate agent-sets list
+bin/tokencrate features list
 ```
 
-Prints every agent set under `config/agent-sets` and `local/agent-sets`
-with its description, marks the UI sets, and prints the current
-`LLM_AGENT_SETS`. [Agent sets](agent-sets.md) says what a set is and how
-to write one.
+Prints every feature under `config/features` and `local/features`
+with its description and, in brackets, the features it requires and the
+skills it names, then the current `LLM_FEATURES`.
+[Features](features.md) says what a feature is and how to write one.
 
 ## ui
 
 ```text
-bin/tokencrate ui <set> [--preset id] [--sets names] [--dir path] [--port port] [--egress] [--cloud]
-bin/tokencrate ui stop [<set>]
-bin/tokencrate ui logs [<set>]
+bin/tokencrate ui <name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--port port] [--egress] [--cloud]
+bin/tokencrate ui list
+bin/tokencrate ui stop [<name>]
+bin/tokencrate ui logs [<name>]
 ```
 
-`ui <set>` starts one instance of that UI set in the background and
-prints its loopback address. The set must declare a `[ui]` manifest. The
-image contains `LLM_AGENT_SETS`, or `--sets` for this launch, plus the
-named UI set. The project directory, `--preset`, and pre-flight checks
-are those of [`agent`](#agent). A launch does not remember options from
+`ui list` prints each [UI](features.md#uis) under `config/uis` and
+`local/uis` with its default host port and description.
+
+`ui <name>` starts one instance of that UI in the background and
+prints its loopback address; a feature name is refused. The image
+contains `LLM_FEATURES`, or `--features` or `--stack` for this launch, plus the
+named UI. The project directory, `--profile`, the skill selection
+(`--skills`, `--skill-sets`), `--stack`, and pre-flight checks are those of
+[`agent`](#agent). A launch does not remember options from
 an earlier one and replaces only the named UI; other UIs and the model
 server keep running. A terminal session and a UI can use one project
 ([the three-client
@@ -372,23 +443,23 @@ An occupied port is accepted only when the named UI's own forwarder
 holds it. Rootless Podman cannot publish a port below
 `net.ipv4.ip_unprivileged_port_start` (normally `1024`).
 
-The UI container is named `tokencrate-ui-<set>` and its forwarder
-`tokencrate-ui-forward-<set>`, so two Compose projects on one engine
-cannot run the same UI set at once; the second launch is refused before
+The UI container is named `tokencrate-ui-<name>` and its forwarder
+`tokencrate-ui-forward-<name>`, so two Compose projects on one engine
+cannot run the same UI at once; the second launch is refused before
 it changes anything. The command waits up to 90 seconds for the
 forwarder to answer HTTP, which does not prove that the assistant
 answers. A failed build leaves the previous UI intact; a failed start
-leaves the UI in place for `ui logs <set>`, a retry, or `ui stop <set>`.
+leaves the UI in place for `ui logs <name>`, a retry, or `ui stop <name>`.
 
-`ui stop <set>` removes that UI and its forwarder; plain `ui stop`
+`ui stop <name>` removes that UI and its forwarder; plain `ui stop`
 removes every UI. Neither removes the model server, the networks, or
-saved sessions and UI state. `ui logs <set>` follows the UI daemon
+saved sessions and UI state. `ui logs <name>` follows the UI daemon
 output; plain `ui logs` selects the only UI present.
 
 `--egress` and `--cloud` grant the UI container the access described for
 [`agent`](#agent); the forwarder receives neither internet access nor
-keys. The UI holds its access until `ui stop <set>`, `down`, or a launch
-of the set without the flag. [Cloud providers](agents.md#cloud-providers)
+keys. The UI holds its access until `ui stop <name>`, `down`, or a launch
+of the UI without the flag. [Cloud providers](agents.md#cloud-providers)
 explains who can use the keys while the UI runs; [Egress](privacy.md#egress)
 explains its network access.
 
@@ -398,83 +469,143 @@ bash bin/tokencrate ui pi-web --cloud --dir ~/src/my-project
 bash bin/tokencrate ui stop pi-web
 ```
 
-## models
+## display
 
 ```text
-bin/tokencrate models list
-bin/tokencrate models fetch <set> [<set> ...] | all
-bin/tokencrate models status [--verify] <set> [<set> ...] | all
-bin/tokencrate models draft hf:<owner>/<repo>:<file.gguf>
+bin/tokencrate display view [--container name] [--display :n] [--port port]
+```
+
+Serves a view-only copy of the virtual display of a running pi session
+or browser UI with the [`display` feature](features.md#display) to a
+VNC viewer on the host. The viewer connects to `127.0.0.1:4212` (`--port`
+selects another [port](configuration.md#ports)); its keys, pointer, and
+clipboard do not reach the display, and the display's clipboard does not
+reach the viewer. [Display viewer](privacy.md#display-viewer) says who
+else can watch. The command runs in the foreground until Ctrl-C and
+serves one viewer at a time.
+
+Each connection shows the newest display of `tokencrate-display run`,
+or display `:<n>` with `--display`; `run` prints the number. When that
+display stops, the viewer is disconnected. With no such display, the
+connection closes and the command prints the container's reason. With
+several sessions or UIs running, `--container` names one (`status`
+lists them as `tokencrate-agent-<id>` and `tokencrate-ui-<name>`).
+
+```bash
+bash bin/tokencrate display view
+vncviewer -AcceptClipboard=0 127.0.0.1::4212   # TigerVNC; any VNC viewer works
+```
+
+## weights
+
+```text
+bin/tokencrate weights list
+bin/tokencrate weights fetch <name> [<name> ...] | all
+bin/tokencrate weights status [--verify] <name> [<name> ...] | all
+bin/tokencrate weights draft hf:<owner>/<repo>:<file.gguf>
 ```
 
 `fetch` prints the licenses and model cards, then downloads and verifies
-every pending file of the named sets into `LLM_MODELS_DIR`; shared files
-are downloaded once. `all` selects every shipped set, including sets
-behind the [build gate](models.md#build-gate).
+every pending file of the named weights into `LLM_WEIGHTS_DIR`; shared
+files are downloaded once. `all` selects all shipped weights, including
+those behind the [build gate](models.md#build-gate).
 
 `status` runs the same verification without network access and prints
 one state per file. A file is read in full once, and its checksum match
 is recorded in a `<file>.tokencrate-verified` stamp beside it; later
-runs of `status`, `fetch`, and `up --model-sets` trust the stamp while
+runs of `status`, `fetch`, and `up --weights` trust the stamp while
 the file's size and modification time are unchanged. `status --verify`
 re-reads every present file and rewrites the stamps.
 
 `draft` prints a manifest for one Hugging Face GGUF file, pinned to the
 repository's current commit, with `TODO` markers for the fields the Hub
-does not provide. For a split GGUF, name the first shard (`00001`); the
-draft includes the remaining shards.
+does not provide. It also reads the file's header (at most its first
+32 MiB) and sets `mtp` from it, with comments that name the architecture
+and say when no chat template is embedded; when the header cannot be
+read, the draft says why and sets `mtp = false`. For a split GGUF, name
+the first shard (`00001`); the draft includes the remaining shards and
+reads the header of the first only.
 
 ```bash
-bash bin/tokencrate models fetch qwen3.8-27b-ud-q4-k-xl
-bash bin/tokencrate models status --verify all
-bash bin/tokencrate models draft hf:unsloth/Qwen3.8-27B-GGUF:Qwen3.8-27B-UD-Q6_K_XL.gguf   # prints a manifest draft
+bash bin/tokencrate weights fetch qwen3.8-27b-ud-q4-k-xl
+bash bin/tokencrate weights status --verify all
+bash bin/tokencrate weights draft hf:unsloth/Qwen3.8-27B-GGUF:Qwen3.8-27B-UD-Q6_K_XL.gguf   # prints a manifest draft
 ```
 
 [Hugging Face access and
 storage](models.md#hugging-face-access-and-storage) covers the token,
 download resume, and free-space check; [Manifest
-keys](models.md#manifest-keys) lists the keys of a model set.
+keys](models.md#manifest-keys) lists the keys of a weights manifest.
 
-## presets
+## profiles
 
 ```text
-bin/tokencrate presets list
-bin/tokencrate presets check
+bin/tokencrate profiles list
+bin/tokencrate profiles check
 ```
 
-`list` prints each preset's model set, memory requirements, description,
+`list` prints each profile's weights, memory requirements, description,
 and any newer llama.cpp build it needs ([Build gate](models.md#build-gate)).
-`check` validates every preset and model-set manifest without writing
-anything or inspecting model files; run it after editing a preset.
+`check` validates every profile and weights manifest without writing
+anything or inspecting model files; run it after editing a profile.
 
 ```bash
-bash bin/tokencrate presets check
+bash bin/tokencrate profiles check
 ```
 
 ## skills
 
 ```text
 bin/tokencrate skills list
-bin/tokencrate skills fetch <set> [<set> ...] | all
-bin/tokencrate skills status <set> [<set> ...] | all
+bin/tokencrate skills fetch <source> [<source> ...] | all
+bin/tokencrate skills status <source> [<source> ...] | all
 ```
 
-A skill set is a group of [skills](agents.md#skills), each pinned to an
-upstream commit in `config/skill-sets/<set>.toml`; agents load the
-fetched sets that `LLM_SKILL_SETS` names.
+[Skills](agents.md#skills) says what a skill source is; the source
+`local`, your private skills, is never fetched.
 
-`fetch` downloads each skill of the named sets into
-`LLM_SKILLS_DIR/<set>/<skill>` and checks its tree digest and the
-frontmatter of its `SKILL.md`. It then deletes every other skill
-directory in the set's folder, so a skill you put there yourself is lost
-on the next fetch. Keep your own skills in `LLM_LOCAL_SKILLS_DIR`, which
-`fetch` never touches. `status` checks, without network access, that the
-fetched files still match their pinned digests.
+`list` prints, without network access, each source with its skills,
+their state (`ready`, `not at its pin`, or `not fetched`), and what each
+requires, then the private skills and the selection settings.
+
+`fetch` downloads every skill of the named sources that is not `ready`
+into `LLM_SKILLS_DIR/<source>/<skill>`, from the Git hosts in
+`config/skill-sources/allowed-git-hosts.txt`, and checks its tree digest
+and the frontmatter of its `SKILL.md`. It then deletes every other skill
+directory in the source's folder, so a skill you put there yourself is
+lost on the next fetch. An [`agent`](#agent) start fetches the missing
+skills it selects by itself; run `fetch` to move fetched skills to a
+changed pin. `status` checks, without network access, that the fetched
+files match their pinned digests, and exits with status 1 otherwise.
 
 ```bash
-bash bin/tokencrate skills fetch pocock-core skill-crate
+bash bin/tokencrate skills list
+bash bin/tokencrate skills fetch pocock skill-crate
 bash bin/tokencrate skills status all
 ```
+
+## skill-sets
+
+```text
+bin/tokencrate skill-sets list
+```
+
+Prints every skill set under `config/skill-sets` and `local/skill-sets`
+(marked `[local]`) with its description and its skills as
+`<source>/<skill>`, then the selection settings. `LLM_SKILL_SETS` and
+`--skill-sets` select sets ([`agent`](#agent)). A set name in both
+directories is refused.
+
+## stacks
+
+```text
+bin/tokencrate stacks list
+```
+
+Prints every [stack](features.md#stacks) under `config/stacks` and
+`local/stacks` (marked `[local]`) with its description, its features,
+and its skill sets and skills. `--stack` selects one for a pi start
+([`agent`](#agent)). A stack name in both directories is refused.
 
 ## pins
 
@@ -485,14 +616,16 @@ bin/tokencrate pins check [component|all]
 
 With no arguments, prints the non-comment lines of `pins.env`.
 
-`pins check` prints, per pin, the current value and the latest eligible
-upstream version, for one component or all of them (the default). A
-component is named by its key without `_TAG` or `_VERSION`, in lower
-case with hyphens (`LLAMA_CPP_TAG` is `llama-cpp`). For llama-cpp, the
-output also links the releases between the two builds and lists model
-sets waiting for a newer build. For pi, it names the pi the newest pi-web
-pins, which `PI_VERSION` must equal. When an update is available, the output
-ends with `KEY=VALUE` lines to paste into `pins.env`, an image's tag and
+`pins check` prints, per component, the current value and the latest
+eligible upstream version, for one component or all of them (the
+default). A component is named by its key without `_TAG` or `_VERSION`,
+in lower case with hyphens (`NODE_TAG` is `node`). The four llama.cpp
+image pins are one component, `llama-cpp`, which resolves to the newest
+build GHCR has an image of for every backend; its output also links the
+releases between the two builds and lists the weights waiting for a
+newer build. For pi, it names the pi the newest pi-web pins, which
+`PI_VERSION` must equal. When an update is available, the output ends
+with `KEY=VALUE` lines to paste into `pins.env`, an image's tag and
 digest together; the command writes nothing. A pin whose source cannot
 be read is marked `lookup failed`, and the command exits with status 1.
 

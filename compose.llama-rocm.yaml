@@ -1,0 +1,12 @@
+# The llama service on an AMD GPU through ROCm (LLM_DEVICE=amd, with
+# LLM_AMD_BACKEND=rocm or `auto` choosing it): the ROCm image, the AMD
+# render node as in compose.llama-vulkan.yaml, and ROCm's compute node
+# /dev/kfd, which every ROCm process opens.
+services:
+  llama:
+    image: "tokencrate/llama:${LLAMA_CPP_ROCM_TAG:?pin it in pins.env}"
+    build:
+      args:
+        LLAMA_CPP_TAG: "${LLAMA_CPP_ROCM_TAG:?pin it in pins.env}"
+        LLAMA_CPP_DIGEST: "${LLAMA_CPP_ROCM_DIGEST:?pin it in pins.env}"
+    devices: ["/dev/kfd", "${TOKENCRATE_AMD_RENDER_NODE:?set by bin/tokencrate}"]

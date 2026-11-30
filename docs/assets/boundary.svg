@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" role="img" aria-label="The coding agent runs in a locked-down container on your Linux host: it mounts one project directory read-write and reaches the local model over an internal network, and nothing leaves for the internet unless you open a route for one session with --egress or --cloud; pinned downloads arrive separately through the tokencrate command.">
+  <style>
+    text  { font: 400 12px 'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; fill: #1a1d21; }
+    .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; }
+    .h    { font-weight: 600; font-size: 13px; }
+    .sub  { fill: #59616a; }
+    .line { stroke: #1a1d21; fill: none; stroke-width: 1.5; }
+    .thin { stroke: #8a929b; fill: none; stroke-width: 1.25; }
+    .wall { stroke: #1a1d21; fill: none; stroke-width: 5; stroke-linecap: butt; }
+    .head { fill: #1a1d21; }
+    .gate { stroke: #b4570a; fill: none; stroke-width: 2; stroke-dasharray: 5 4; }
+    .bar  { stroke-width: 3; stroke-dasharray: 4 3; }
+    .gate-head { fill: #b4570a; }
+    .gate-text { fill: #b4570a; font-weight: 600; font-size: 13px; }
+    @media (prefers-color-scheme: dark) {
+      text  { fill: #f4f6f7; }
+      .sub  { fill: #9da5ae; }
+      .line, .wall { stroke: #f4f6f7; }
+      .thin { stroke: #6e7781; }
+      .head { fill: #f4f6f7; }
+      .gate { stroke: #f5a93b; }
+      .gate-head, .gate-text { fill: #f5a93b; }
+    }
+  </style>
+
+  <!-- Host: thin outline on three sides; the right side is the wall -->
+  <g id="host">
+    <path class="thin" d="M470 10 H18 a8 8 0 0 0 -8 8 V342 a8 8 0 0 0 8 8 H470"/>
+    <text class="h" x="26" y="32">Your Linux host</text>
+  </g>
+
+  <!-- Wall between host and internet: solid, with three openings -->
+  <g id="wall">
+    <path class="wall" d="M470 10 V58 M470 82 V134 M470 158 V192 M470 216 V350"/>
+    <text class="h" x="486" y="32">Internet</text>
+  </g>
+
+  <!-- Pinned inputs: the tokencrate command's own path in, not the agent's -->
+  <g id="pinned-inputs">
+    <rect class="thin" x="26" y="42" width="376" height="56" rx="6"/>
+    <text class="h" x="38" y="61">Pinned inputs, fetched by the tokencrate command</text>
+    <text class="sub" x="38" y="76">base images · model weights · skills —</text>
+    <text class="sub" x="38" y="90">pinned by version and digest, checked on download</text>
+    <path class="line" d="M530 70 H410"/>
+    <path class="head" d="M402 70 l10 -5 v10 z"/>
+  </g>
+
+  <!-- Agent container: the centre -->
+  <g id="agent-container">
+    <rect class="line" x="26" y="118" width="376" height="112" rx="8" stroke-width="2"/>
+    <text class="h" x="38" y="141" font-size="15">Agent container</text>
+    <text x="38" y="164"><tspan class="mono" font-weight="700">pi</tspan> + features: toolchains, language servers,</text>
+    <text x="38" y="180">debuggers, browsers</text>
+    <text class="sub" x="38" y="214">read-only root · temporary home · no capabilities</text>
+  </g>
+
+  <!-- Gates: closed by default (dashed), opened per session by a flag -->
+  <g id="gate-egress">
+    <path class="gate bar" d="M470 135 V157"/>
+    <path class="gate" d="M402 146 H458 M482 146 H506"/>
+    <path class="gate-head" d="M516 146 l-10 -5 v10 z"/>
+    <text class="gate-text mono" x="524" y="150">--egress</text>
+    <text x="486" y="172">a route out for</text>
+    <text x="486" y="187">this session</text>
+  </g>
+  <g id="gate-cloud">
+    <path class="gate bar" d="M470 193 V215"/>
+    <path class="gate" d="M402 204 H458 M482 204 H506"/>
+    <path class="gate-head" d="M516 204 l-10 -5 v10 z"/>
+    <text class="gate-text mono" x="524" y="208">--cloud</text>
+    <text x="486" y="230">a route out plus</text>
+    <text x="486" y="245">your keys file,</text>
+    <text x="486" y="260">for cloud models</text>
+  </g>
+
+  <!-- Your project: the one host directory mounted read-write -->
+  <g id="project">
+    <path class="line" d="M70 240 V266"/>
+    <path class="head" d="M70 231 l-5 10 h10 z M70 275 l-5 -10 h10 z"/>
+    <text x="82" y="257">read-write</text>
+    <rect class="line" x="26" y="276" width="186" height="60" rx="6"/>
+    <text class="h" x="38" y="296">Your project</text>
+    <text class="sub" x="38" y="312">the one directory of yours</text>
+    <text class="sub" x="38" y="327">mounted in the container</text>
+  </g>
+
+  <!-- Local model: optional, reached over an internal network -->
+  <g id="local-model">
+    <path class="line" d="M252 231 V275"/>
+    <circle class="head" cx="252" cy="231" r="3.5"/>
+    <circle class="head" cx="252" cy="275" r="3.5"/>
+    <text x="264" y="250">internal network,</text>
+    <text x="264" y="265">no route out</text>
+    <rect class="line" x="228" y="276" width="224" height="60" rx="6"/>
+    <text class="h" x="240" y="296">Local model</text>
+    <text x="240" y="312">llama.cpp on your GPU</text>
+    <text class="sub" x="240" y="327">or none: cloud models only</text>
+  </g>
+</svg>

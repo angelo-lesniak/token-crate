@@ -5,7 +5,7 @@ LLM_AGENTS_DIR (the same paths `agenthome.PERSISTENT_DIRECTORIES` binds
 into the containers) and reads usage numbers and metadata from every
 transcript entry: token counts, provider and model names, stop reasons,
 tool names and error flags, and the per-message timings oh-my-pi writes
-and pi writes with the `metrics` agent set. Message content, session
+and pi writes with the `metrics` feature. Message content, session
 names, and working-directory paths stay out of the records. Transcripts
 are agent output, so the reader stays defensive: a file is checked
 through the descriptor it is then read from, and only a regular file

@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """End-to-end check of TokenCrate with real containers and the fixture models.
 
-The setup copies the fixture model sets and presets into config/, fetches
-the two default skill sets, and runs `up` (which waits for the default
-preset). The checks run the smoke and bench probes (which swap the loaded
-model between the two fixture presets), the agent check and a prompt for
+The setup copies the fixture weights and profiles into config/, fetches
+the shipped skill sources, and runs `up` (which waits for the default
+profile). The checks run the smoke and bench probes (which swap the loaded
+model between the two fixture profiles), the agent check and a prompt for
 each agent (pi for every shipped toolchain selection), the thinking-level
 check, and the home lifecycle of both agents and pi-web on the
 images the run builds. `down`, the removal of the fixture copies, reports,
 and scratch homes follow; the model files and images stay for the next
 run. It needs a container engine and network access (the pinned images,
-0.4 GB of model files on the first run, github.com for the skill sets) and
-takes several minutes. With LLM_GPU=false (the default here) the models
-run on the CPU; LLM_GPU=true uses the GPU path on an NVIDIA host. Requires
-PyYAML.
+0.4 GB of model files on the first run, github.com for the skill sources) and
+takes several minutes. With LLM_DEVICE=cpu (the default here) the models
+run on the CPU image; LLM_DEVICE=nvidia or amd uses that device's path.
+Requires PyYAML.
 
 Usage: python3 tests/integration.py [-k pattern]   (the unittest options;
 CONTAINER_ENGINE selects the engine, PROMPT_TIMEOUT bounds every agent
@@ -44,10 +44,14 @@ from tokencrate import agenthome, env, session, uis  # noqa: E402
 from tokencrate import engine as engines  # noqa: E402
 
 FIXTURES = ROOT / "tests/fixtures"
-MODEL_SETS = ("ci-tiny", "ci-small")
-PRESETS = ("ci-tiny", "ci-small", "ci-think")
-SKILL_SETS = ("pocock-core", "skill-crate")
-# Every shipped agent-set selection: the agent check and a prompt run for each.
+WEIGHTS = ("ci-tiny", "ci-small")
+PROFILES = ("ci-tiny", "ci-small", "ci-think")
+SKILL_SOURCES = ("anthropic", "playwright", "pocock", "skill-crate", "superpowers")
+# Shipped skill sets the agent checks load.
+SKILL_SETS = ("core", "poc")
+# Shipped skills in no skill set, which the agent checks load too.
+SKILLS = ("anthropic/frontend-design", "anthropic/mcp-builder", "superpowers/verification-before-completion")
+# Every shipped feature selection: the agent check and a prompt run for each.
 SELECTIONS = (
     "coding",
     "coding,metrics",
@@ -62,8 +66,8 @@ SELECTIONS = (
 # and `coding,metrics` share a job, where the second prompt reuses the
 # first one's prompt cache.
 SELECTION_JOBS = {
-    "sets-a": ("coding", "coding,metrics", "coding,debug,dotnet,web,browser", "roles,memory,hindsight,metrics"),
-    "sets-b": ("coding,debug,odin", "coding,guard,judge,todo,mcp,search"),
+    "features-a": ("coding", "coding,metrics", "coding,debug,dotnet,web,browser", "roles,memory,hindsight,metrics"),
+    "features-b": ("coding,debug,odin", "coding,guard,judge,todo,mcp,search"),
 }
 # A prompt the agent never answers has nothing to wake it: a lost model
 # response leaves the process in its event loop with no request open, and
@@ -103,7 +107,7 @@ class IntegrationTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        for kind, names in (("model-sets", MODEL_SETS), ("presets", PRESETS)):
+        for kind, names in (("weights", WEIGHTS), ("profiles", PROFILES)):
             for name in names:
                 if (ROOT / "config" / kind / f"{name}.toml").exists():
                     raise RuntimeError(f"config/{kind}/{name}.toml already exists; remove it first")
@@ -114,10 +118,11 @@ class IntegrationTests(unittest.TestCase):
         (cls.scratch / "skills").mkdir()
         (cls.project / "README.md").write_text(README_TEXT, encoding="utf-8")
         # The environment set here wins over .env for every wrapper command.
-        os.environ.setdefault("LLM_GPU", "false")
+        os.environ.setdefault("LLM_DEVICE", "cpu")
         os.environ.update(
-            LLM_DEFAULT_PRESET="ci-small",
+            LLM_DEFAULT_PROFILE="ci-small",
             LLM_SKILL_SETS=",".join(SKILL_SETS),
+            LLM_SKILLS=",".join(SKILLS),
             LLM_SKILLS_DIR=str(cls.scratch / "skills"),
             LLM_PROJECT_ROOTS=os.path.realpath(tempfile.gettempdir()),
         )
@@ -126,20 +131,20 @@ class IntegrationTests(unittest.TestCase):
             tokencrate("init")
         cls.settings = env.load(ROOT)
         cls.engine = engines.detect(cls.settings)
-        print(f"engine {cls.engine.name}, LLM_GPU={os.environ['LLM_GPU']}", flush=True)
-        for kind, names in (("model-sets", MODEL_SETS), ("presets", PRESETS)):
+        print(f"engine {cls.engine.name}, LLM_DEVICE={os.environ['LLM_DEVICE']}", flush=True)
+        for kind, names in (("weights", WEIGHTS), ("profiles", PROFILES)):
             for name in names:
                 shutil.copy(FIXTURES / kind / f"{name}.toml", ROOT / "config" / kind / f"{name}.toml")
-        tokencrate("skills", "fetch", *SKILL_SETS)
-        tokencrate("skills", "status", *SKILL_SETS)
+        tokencrate("skills", "fetch", *SKILL_SOURCES)
+        tokencrate("skills", "status", *SKILL_SOURCES)
         cls.addClassCleanup(tokencrate, "down", capture=True, check=False)
-        tokencrate("up", "--model-sets", "ci-small,ci-tiny")
+        tokencrate("up", "--weights", "ci-small,ci-tiny")
         if "  ci-small: loaded" not in tokencrate("status", capture=True).stdout.splitlines():
-            raise AssertionError("up did not leave the default preset loaded")
+            raise AssertionError("up did not leave the default profile loaded")
 
     @classmethod
     def cleanup(cls) -> None:
-        for kind, names in (("model-sets", MODEL_SETS), ("presets", PRESETS)):
+        for kind, names in (("weights", WEIGHTS), ("profiles", PROFILES)):
             for name in names:
                 (ROOT / "config" / kind / f"{name}.toml").unlink(missing_ok=True)
         for report in cls.reports:
@@ -152,7 +157,7 @@ class IntegrationTests(unittest.TestCase):
     # --- Helpers ---------------------------------------------------------
 
     def expect_status(self, line: str) -> None:
-        """`status` prints one line per rendered preset with the router's state."""
+        """`status` prints one line per rendered profile with the router's state."""
         self.assertIn(f"  {line}", tokencrate("status", capture=True).stdout.splitlines(), f"status lacks '{line}'")
 
     def probe(self, *arguments: str) -> str:
@@ -189,33 +194,33 @@ class IntegrationTests(unittest.TestCase):
                     shutil.rmtree(session.agent_home_directory(self.settings, agent, directory), ignore_errors=True)
 
     def test_probes_swap_the_loaded_model(self) -> None:
-        self.probe("smoke", "--preset", "ci-small")
+        self.probe("smoke", "--profile", "ci-small")
         self.expect_status("ci-small: loaded")
         self.expect_status("ci-tiny: unloaded")
-        self.probe("smoke", "--basic", "--preset", "ci-tiny")
+        self.probe("smoke", "--basic", "--profile", "ci-tiny")
         self.expect_status("ci-tiny: loaded")
         self.expect_status("ci-small: unloaded")
-        output = self.probe("bench", "--presets", "ci-small", "--iterations", "2")
+        output = self.probe("bench", "--profiles", "ci-small", "--iterations", "2")
         self.assertRegex(
             output, r"(?m)^\| ci-small \| short \| [0-9]{2,} \|", "bench did not measure a multi-token prompt"
         )
 
     def test_agent_checks_pass(self) -> None:
-        for sets in selections():
-            with self.subTest(agent="pi", sets=sets):
-                tokencrate("smoke", "--agent", "pi", "--sets", sets)
+        for selection in selections():
+            with self.subTest(agent="pi", features=selection):
+                tokencrate("smoke", "--agent", "pi", "--features", selection)
 
     def test_omp_check_passes(self) -> None:
         tokencrate("smoke", "--agent", "omp")
 
     def test_pi_runs_each_selection(self) -> None:
-        for sets in selections():
-            with self.subTest(sets=sets):
+        for selection in selections():
+            with self.subTest(features=selection):
                 result = self.prompt(
-                    f"pi ({sets})",
+                    f"pi ({selection})",
                     "pi",
-                    "--sets",
-                    sets,
+                    "--features",
+                    selection,
                     "--dir",
                     str(self.project),
                     "--",
@@ -248,7 +253,7 @@ class IntegrationTests(unittest.TestCase):
     def test_thinking_level_reaches_the_template(self) -> None:
         """The ci-think server writes every formatted prompt below /tmp/prompts
         in the llama container; the prompt that carries the marker must render
-        the low-effort sentence and not the preset's default (medium), which
+        the low-effort sentence and not the profile's default (medium), which
         is what a request without a usable level would render. The toy model
         never closes its think block, so the agent's exit status is not checked."""
         llama = self.engine.running_llama_id()
@@ -258,7 +263,7 @@ class IntegrationTests(unittest.TestCase):
                 self.prompt(
                     f"{agent} --thinking low",
                     agent,
-                    "--preset",
+                    "--profile",
                     "ci-think",
                     "--dir",
                     str(self.project),
@@ -300,7 +305,9 @@ class IntegrationTests(unittest.TestCase):
         home, project = scratch / "home", scratch / "project"
         project.mkdir()
         entry = uis.ui_entry(settings, ui) if ui else None
-        sets = [*(s for s in session.selected_sets(settings, None) if s.name != entry.name), entry] if ui else None
+        selected = (
+            [*(s for s in session.selected_features(settings, None) if s.name != entry.name), entry] if ui else None
+        )
         state = entry.ui.state if entry else None
         session.prepare_mountpoints(home, agent, state)
         # Host files outside the retained directories stay on disk and never enter the home.
@@ -310,18 +317,18 @@ class IntegrationTests(unittest.TestCase):
         extra = session.session_variables(project, home, "ci-small")
         if ui:
             extra.update(
-                session.render_image(settings, sets),
+                session.render_image(settings, selected),
                 TOKENCRATE_UI_COMMAND=entry.ui.command,
                 TOKENCRATE_UI_PORT=str(entry.ui.port),
                 TOKENCRATE_UI_STATE=state,
             )
-            service_name, profiles, port = "agent-ui", ("ui",), entry.ui.port
+            service_name, compose_profiles, port = "agent-ui", ("ui",), entry.ui.port
         else:
             if agent == "pi":
-                extra.update(session.render_image(settings, session.selected_sets(settings, None)))
-            service_name, profiles, port = f"agent-{agent}", (f"agent-{agent}",), None
-        engine.compose("build", service_name, profiles=profiles, **extra)
-        rendered = engine.compose("config", profiles=profiles, capture=True, **extra)
+                extra.update(session.render_image(settings, session.selected_features(settings, None)))
+            service_name, compose_profiles, port = f"agent-{agent}", (f"agent-{agent}",), None
+        engine.compose("build", service_name, compose_profiles=compose_profiles, **extra)
+        rendered = engine.compose("config", compose_profiles=compose_profiles, capture=True, **extra)
         service = yaml.safe_load(rendered.stdout)["services"][service_name]
         for key in ("build", "profiles", "networks", "depends_on"):
             service.pop(key, None)
@@ -469,13 +476,13 @@ class IntegrationTests(unittest.TestCase):
 # CI runs the suite as parallel jobs, each with its own stack. Every test
 # names its job here, so a new test cannot drop out of CI unnoticed.
 CI_JOBS = {
-    "test_agent_checks_pass": ("sets-a", "sets-b"),
+    "test_agent_checks_pass": ("features-a", "features-b"),
     "test_omp_check_passes": ("clients",),
     "test_concurrent_clients": ("clients",),
     "test_home_lifecycle_pi": ("clients",),
     "test_home_lifecycle_omp": ("clients",),
     "test_home_lifecycle_pi_web": ("clients",),
-    "test_pi_runs_each_selection": ("sets-a", "sets-b"),
+    "test_pi_runs_each_selection": ("features-a", "features-b"),
     "test_probes_swap_the_loaded_model": ("probes",),
     "test_thinking_level_reaches_the_template": ("probes",),
 }
@@ -491,7 +498,7 @@ def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: 
     every = set(unittest.TestLoader().getTestCaseNames(IntegrationTests))
     if every != CI_JOBS.keys():
         raise RuntimeError(f"CI_JOBS does not match the tests: {sorted(every ^ CI_JOBS.keys())}")
-    if sorted(sets for owned in SELECTION_JOBS.values() for sets in owned) != sorted(SELECTIONS):
+    if sorted(selection for owned in SELECTION_JOBS.values() for selection in owned) != sorted(SELECTIONS):
         raise RuntimeError("SELECTION_JOBS must hold every selection once")
     job = os.environ.get("TOKENCRATE_CI_JOB")
     if not job:

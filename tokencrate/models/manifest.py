@@ -1,4 +1,4 @@
-"""Read and validate model-set manifests into :class:`ModelSet` records."""
+"""Read and validate weights manifests into :class:`Weights` records."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .. import TokenCrateError
-from ..names import SET_NAME_RE, SHA1_RE, SHA256_RE, load_catalog, read_toml, relative_path
+from ..names import NAME_RE, SHA1_RE, SHA256_RE, load_catalog, read_toml, relative_path
 from ..names import description as read_description
 
 REPOSITORY_RE = re.compile(r"^(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+$")
@@ -22,13 +22,15 @@ LICENSE_URL_RE = re.compile(
     r")$"
 )
 TEMPLATE_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.jinja$")
-# [requires] llama_build: the first llama.cpp build that loads the set, as
+# [requires] llama_build: the first llama.cpp build that loads the weights, as
 # the pin spells it (b11100), or the sentinel for a build that no release
-# carries yet; the renderer keeps such a set's presets out of the router.
+# carries yet; the renderer keeps the profiles of such weights out of the router.
 LLAMA_BUILD_RE = re.compile(r"^b[1-9][0-9]*$")
 UNRELEASED_BUILD = "unreleased"
 SPLIT_RE = re.compile(r"^(?P<stem>.+)-(?P<index>\d{5})-of-(?P<total>\d{5})\.gguf$")
-ROLES = ("weights", "split")
+# mmproj: the multimodal projector, which the weights' profiles load unless
+# they set `mmproj = false`.
+ROLES = ("main", "split", "mmproj")
 
 
 @dataclass(frozen=True)
@@ -49,7 +51,7 @@ class ModelFile:
 
 
 @dataclass(frozen=True)
-class ModelSet:
+class Weights:
     name: str
     description: str
     upstream_model: str
@@ -58,16 +60,20 @@ class ModelSet:
     chat_template_file: str
     licenses: tuple[License, ...]
     files: tuple[ModelFile, ...]
-    # "" when any build loads the set; see LLAMA_BUILD_RE.
+    # "" when any build loads the weights; see LLAMA_BUILD_RE.
     llama_build: str = ""
 
     @property
-    def weights(self) -> ModelFile:
-        return next(model_file for model_file in self.files if model_file.role == "weights")
+    def main(self) -> ModelFile:
+        return next(model_file for model_file in self.files if model_file.role == "main")
 
     @property
     def splits(self) -> tuple[ModelFile, ...]:
         return tuple(model_file for model_file in self.files if model_file.role == "split")
+
+    @property
+    def mmproj(self) -> ModelFile | None:
+        return next((model_file for model_file in self.files if model_file.role == "mmproj"), None)
 
 
 def require_keys(table: dict, allowed: set[str], context: str) -> None:
@@ -83,12 +89,12 @@ def optional_bool(document: dict, key: str, name: str) -> bool:
     return value
 
 
-def read_manifest(path: Path) -> ModelSet:
+def read_manifest(path: Path) -> Weights:
     name = path.stem
-    if not SET_NAME_RE.fullmatch(name):
-        raise TokenCrateError(f"unsafe model-set filename: {path.name}")
+    if not NAME_RE.fullmatch(name):
+        raise TokenCrateError(f"unsafe weights filename: {path.name}")
     if name == "all":
-        raise TokenCrateError("all is reserved and cannot be a model-set filename")
+        raise TokenCrateError("all is reserved and cannot be a weights filename")
     known = {"schema", "description", "upstream_model", "model_card", "mtp", "chat_template_file", "license", "file"}
     document = read_toml(path, known | {"requires"}, name)
     description = read_description(document, name)
@@ -134,7 +140,7 @@ def read_manifest(path: Path) -> ModelSet:
         files.append(model_file)
 
     validate_roles(name, files)
-    return ModelSet(
+    return Weights(
         name,
         description.strip(),
         upstream_model,
@@ -189,30 +195,32 @@ def validate_roles(name: str, files: list[ModelFile]) -> None:
     by_role: dict[str, list[ModelFile]] = {role: [] for role in ROLES}
     for model_file in files:
         by_role[model_file.role].append(model_file)
-    if len(by_role["weights"]) != 1:
-        raise TokenCrateError(f'{name}: exactly one file must have role = "weights"')
-    weights = by_role["weights"][0]
+    if len(by_role["main"]) != 1:
+        raise TokenCrateError(f'{name}: exactly one file must have role = "main"')
+    if len(by_role["mmproj"]) > 1:
+        raise TokenCrateError(f'{name}: at most one file may have role = "mmproj"')
+    main = by_role["main"][0]
     splits = by_role["split"]
-    weights_match = SPLIT_RE.fullmatch(PurePosixPath(weights.source).name)
-    if splits and weights_match is None:
-        raise TokenCrateError(f"{name}: split rows need a weights file named *-00001-of-NNNNN.gguf")
-    if weights_match is not None:
-        total = int(weights_match.group("total"))
-        if weights_match.group("index") != "00001":
-            raise TokenCrateError(f"{name}: the weights file must be part 00001 of a split model")
+    main_match = SPLIT_RE.fullmatch(PurePosixPath(main.source).name)
+    if splits and main_match is None:
+        raise TokenCrateError(f"{name}: split rows need a main file named *-00001-of-NNNNN.gguf")
+    if main_match is not None:
+        total = int(main_match.group("total"))
+        if main_match.group("index") != "00001":
+            raise TokenCrateError(f"{name}: the main file must be part 00001 of a split model")
         if len(splits) != total - 1:
             raise TokenCrateError(f"{name}: a {total}-part model needs {total - 1} split rows, found {len(splits)}")
-        expected_dir = PurePosixPath(weights.destination).parent
+        expected_dir = PurePosixPath(main.destination).parent
         seen_indices = {1}
         for split in splits:
             match = SPLIT_RE.fullmatch(PurePosixPath(split.source).name)
             if (
                 match is None
-                or match.group("stem") != weights_match.group("stem")
-                or match.group("total") != weights_match.group("total")
+                or match.group("stem") != main_match.group("stem")
+                or match.group("total") != main_match.group("total")
                 or PurePosixPath(split.destination).parent != expected_dir
             ):
-                raise TokenCrateError(f"{name}: split {split.source} does not belong to {weights.source}")
+                raise TokenCrateError(f"{name}: split {split.source} does not belong to {main.source}")
             index = int(match.group("index"))
             if index in seen_indices:
                 raise TokenCrateError(f"{name}: duplicate split index {index:05d}")
@@ -221,19 +229,20 @@ def validate_roles(name: str, files: list[ModelFile]) -> None:
             raise TokenCrateError(f"{name}: split rows must cover parts 00002 to {total:05d}")
 
 
-def catalog(config_dir: Path) -> dict[str, ModelSet]:
-    """Every model set under config_dir/model-sets, by name."""
-    return load_catalog(config_dir / "model-sets", read_manifest, "model set")
+def catalog(config_dir: Path) -> dict[str, Weights]:
+    """Every weights manifest under config_dir/weights, by name."""
+    return load_catalog(config_dir / "weights", read_manifest, "weights")
 
 
-def merged_files(selected: list[ModelSet]) -> list[ModelFile]:
+def merged_files(selected: list[Weights]) -> list[ModelFile]:
     by_destination: dict[str, ModelFile] = {}
-    for model_set in selected:
-        for model_file in model_set.files:
+    for weights in selected:
+        for model_file in weights.files:
             previous = by_destination.get(model_file.destination)
             if previous is not None and previous != model_file:
                 raise TokenCrateError(
-                    f"selected sets disagree about {model_file.destination}; fetch them separately or fix the manifests"
+                    f"the selected weights disagree about {model_file.destination}; "
+                    "fetch them separately or fix the manifests"
                 )
             by_destination[model_file.destination] = model_file
     return list(by_destination.values())

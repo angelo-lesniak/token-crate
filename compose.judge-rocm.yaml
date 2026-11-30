@@ -1,0 +1,10 @@
+# The judge service on an AMD GPU through ROCm: as compose.llama-rocm.yaml
+# does for llama.
+services:
+  judge:
+    image: "tokencrate/llama:${LLAMA_CPP_ROCM_TAG:?pin it in pins.env}"
+    build:
+      args:
+        LLAMA_CPP_TAG: "${LLAMA_CPP_ROCM_TAG:?pin it in pins.env}"
+        LLAMA_CPP_DIGEST: "${LLAMA_CPP_ROCM_DIGEST:?pin it in pins.env}"
+    devices: ["/dev/kfd", "${TOKENCRATE_AMD_RENDER_NODE:?set by bin/tokencrate}"]

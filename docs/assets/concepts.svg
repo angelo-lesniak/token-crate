@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 448" role="img" aria-label="TokenCrate's building blocks in two lanes that meet in one agent session. Agent lane: a pinned skill source provides skills, skills are grouped into skill sets, and a stack combines skill sets, single skills and features. Model lane: pinned weights are run by one or more profiles, and a profile is the session's local model; --cloud adds cloud models beside it or, without a local model, instead of it. The session is pi in a container on one project, started with agent pi --stack &lt;stack&gt; --profile &lt;profile&gt;.">
+  <style>
+    text   { font: 400 12px 'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; fill: #1a1d21; }
+    .mono  { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; }
+    .name  { font: 700 14px ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; }
+    .path  { font: 400 11.5px ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; fill: #59616a; }
+    .sub   { fill: #59616a; }
+    .small { font-size: 11.5px; }
+    .lane  { font-weight: 600; }
+    .title { font-size: 15px; font-weight: 600; }
+    .cmd   { font-size: 12.5px; }
+    .b     { font-weight: 700; }
+    .end   { text-anchor: end; }
+    .mid   { text-anchor: middle; }
+    /* agent lane: teal */
+    .a-card { fill: #0c7a70; fill-opacity: .07; stroke: #0c7a70; stroke-width: 1.5; }
+    .a-line { fill: none; stroke: #0c7a70; stroke-width: 1.5; }
+    .a-fill { fill: #0c7a70; }
+    /* model lane: amber */
+    .m-card { fill: #b4570a; fill-opacity: .07; stroke: #b4570a; stroke-width: 1.5; }
+    .m-line { fill: none; stroke: #b4570a; stroke-width: 1.5; }
+    .m-fill { fill: #b4570a; }
+    .dash   { stroke-dasharray: 5 4; }
+    /* session: ink */
+    .s-card { fill: none; stroke: #1a1d21; stroke-width: 2; }
+    /* "local/" tag and legend */
+    .tag    { fill: none; stroke: #8a929b; stroke-width: 1; }
+    .ink-line { fill: none; stroke: #59616a; stroke-width: 1.5; }
+    .ink-fill { fill: #59616a; }
+    @media (prefers-color-scheme: dark) {
+      text   { fill: #f4f6f7; }
+      .path, .sub { fill: #9da5ae; }
+      .a-card, .a-line { stroke: #45c9b9; }
+      .a-card, .a-fill { fill: #45c9b9; }
+      .m-card, .m-line { stroke: #f5a93b; }
+      .m-card, .m-fill { fill: #f5a93b; }
+      .a-line, .m-line { fill: none; }
+      .s-card { stroke: #f4f6f7; }
+      .tag    { stroke: #6e7781; }
+      .ink-line { stroke: #9da5ae; }
+      .ink-fill { fill: #9da5ae; }
+    }
+  </style>
+
+  <!-- ============ Agent lane (teal), left ============ -->
+  <text class="lane a-fill" x="16" y="16">Agent</text>
+
+  <g id="skill-source">
+    <rect class="a-card" x="16" y="26" width="266" height="62" rx="6"/>
+    <text class="name" x="28" y="47">skill source</text>
+    <!-- pinned marker: pin + word -->
+    <g class="a-line" transform="translate(223 38)"><circle r="3"/><path d="M0 3 V10"/></g>
+    <text class="small lane a-fill end" x="272" y="47">pinned</text>
+    <text x="28" y="64">a repository's skills at one commit</text>
+    <text class="path" x="28" y="79">config/skill-sources/</text>
+  </g>
+  <path class="a-line" d="M149 88 V100"/><path class="a-fill" d="M149 108 l-5 -9 h10 z"/>
+
+  <g id="skill">
+    <rect class="a-card" x="16" y="108" width="266" height="62" rx="6"/>
+    <text class="name" x="28" y="129">skill</text>
+    <rect class="tag" x="220" y="116" width="54" height="17" rx="4"/>
+    <text class="path mid" x="247" y="128.5">local/</text>
+    <text x="28" y="146">instructions the agent loads</text>
+    <text x="28" y="161">when a task matches</text>
+  </g>
+  <path class="a-line" d="M149 170 V182"/><path class="a-fill" d="M149 190 l-5 -9 h10 z"/>
+  <!-- single skills go to a stack directly, past the skill set -->
+  <path id="skill-to-stack" class="a-line" d="M282 139 H286 a4 4 0 0 1 4 4 V264"/><path class="a-fill" d="M290 272 l-5 -9 h10 z"/>
+  <text class="sub small" x="298" y="150">or single</text>
+  <text class="sub small" x="298" y="164">skills</text>
+
+  <g id="skill-set">
+    <rect class="a-card" x="16" y="190" width="266" height="62" rx="6"/>
+    <text class="name" x="28" y="211">skill set</text>
+    <rect class="tag" x="220" y="198" width="54" height="17" rx="4"/>
+    <text class="path mid" x="247" y="210.5">local/</text>
+    <text x="28" y="228">skills for one use case</text>
+    <text class="path" x="28" y="243">config/skill-sets/</text>
+  </g>
+  <path class="a-line" d="M149 252 V264"/><path class="a-fill" d="M149 272 l-5 -9 h10 z"/>
+
+  <g id="feature">
+    <rect class="a-card" x="298" y="174" width="146" height="78" rx="6"/>
+    <text class="name" x="310" y="195">feature</text>
+    <rect class="tag" x="382" y="182" width="54" height="17" rx="4"/>
+    <text class="path mid" x="409" y="194.5">local/</text>
+    <text x="310" y="212">tools built into</text>
+    <text x="310" y="227">the agent image</text>
+    <text class="path" x="310" y="243">config/features/</text>
+  </g>
+  <path class="a-line" d="M375 252 V264"/><path class="a-fill" d="M375 272 l-5 -9 h10 z"/>
+
+  <g id="stack">
+    <rect class="a-card" x="16" y="272" width="428" height="62" rx="6"/>
+    <text class="name" x="28" y="293">stack</text>
+    <rect class="tag" x="382" y="280" width="54" height="17" rx="4"/>
+    <text class="path mid" x="409" y="292.5">local/</text>
+    <text x="28" y="310">features and skills for one kind of project</text>
+    <text class="path" x="28" y="325">config/stacks/</text>
+  </g>
+  <path class="a-line" d="M230 334 V346"/><path class="a-fill" d="M230 354 l-5 -9 h10 z"/>
+
+  <!-- ============ Model lane (amber), right ============ -->
+  <text class="lane m-fill" x="460" y="16">Model</text>
+
+  <g id="weights">
+    <rect class="m-card" x="460" y="26" width="164" height="62" rx="6"/>
+    <text class="name" x="472" y="47">weights</text>
+    <g class="m-line" transform="translate(565 38)"><circle r="3"/><path d="M0 3 V10"/></g>
+    <text class="small lane m-fill end" x="614" y="47">pinned</text>
+    <text x="472" y="64">a GGUF model file</text>
+    <text class="path" x="472" y="79">config/weights/</text>
+  </g>
+  <path class="m-line" d="M539 88 V110"/><path class="m-fill" d="M539 118 l-5 -9 h10 z"/>
+  <text class="sub small" x="550" y="107">1 → n</text>
+
+  <g id="profile">
+    <!-- second card behind: one weights entry serves several profiles -->
+    <path class="m-line" d="M466 196 a6 6 0 0 0 6 6 h146 a6 6 0 0 0 6 -6 v-66 a6 6 0 0 0 -6 -6"/>
+    <rect class="m-card" x="460" y="118" width="158" height="78" rx="6"/>
+    <text class="name" x="472" y="139">profile</text>
+    <text x="472" y="156">how llama.cpp runs it:</text>
+    <text x="472" y="171">context, slots, memory</text>
+    <text class="path" x="472" y="187">config/profiles/</text>
+  </g>
+  <!-- the profile is the session's local model -->
+  <path class="m-line" d="M490 202 V346"/><path class="m-fill" d="M490 354 l-5 -9 h10 z"/>
+  <text class="sub small" x="499" y="227">the local model</text>
+
+  <!-- alternative: a cloud model -->
+  <g id="cloud">
+    <text class="sub small mid" x="573" y="240">and/or</text>
+    <rect class="m-line dash" x="522" y="246" width="102" height="50" rx="6"/>
+    <text class="name" x="532" y="267">--cloud</text>
+    <text x="532" y="284">a cloud model</text>
+    <path class="m-line dash" d="M573 296 V346"/><path class="m-fill" d="M573 354 l-5 -9 h10 z"/>
+  </g>
+
+  <!-- ============ Session (ink): where the lanes meet ============ -->
+  <g id="session">
+    <rect class="s-card" x="16" y="354" width="608" height="62" rx="8"/>
+    <text class="title" x="30" y="379">agent session</text>
+    <text x="30" y="399"><tspan class="mono b">pi</tspan> in a container, on one project</text>
+    <text class="mono cmd end" x="610" y="390">agent pi <tspan class="a-fill b">--stack &lt;stack&gt;</tspan> <tspan class="m-fill b">--profile &lt;profile&gt;</tspan></text>
+  </g>
+
+  <!-- ============ Legend ============ -->
+  <g id="legend">
+    <g class="ink-line" transform="translate(21 428)"><circle r="3"/><path d="M0 3 V10"/></g>
+    <text class="sub small" x="31" y="437"><tspan class="lane">pinned</tspan>: an exact revision, checked on download</text>
+    <rect class="tag" x="352" y="424.5" width="54" height="17" rx="4"/>
+    <text class="path mid" x="379" y="437">local/</text>
+    <text class="sub small" x="414" y="437">your own, kept under <tspan class="mono">local/</tspan></text>
+  </g>
+</svg>

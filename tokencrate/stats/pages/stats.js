@@ -117,7 +117,7 @@
     return splits;
   }
 
-  // The reference marks (the compaction p50, one preset's slot) as labelled
+  // The reference marks (the compaction p50, one profile's slot) as labelled
   // hairlines over the plot; a slot beyond the axis is named at its right
   // edge. Drawn after the series, in canvas pixels.
   function drawMarks(u) {

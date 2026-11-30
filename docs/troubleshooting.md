@@ -32,14 +32,53 @@ bash bin/tokencrate up
 
 The warning is gone and `bash bin/tokencrate logs` names the GPU.
 
+## `up` fails with `crun: mount_setattr ...: Operation not permitted`
+
+`up` stops with `podman compose up failed (status 125)` after a line
+such as `crun: mount_setattr /usr/bin/nvidia-cuda-mps-control:
+Operation not permitted: OCI permission denied`, and `doctor` fails
+with `Podman 6.2.0 cannot start a rootless container with an NVIDIA CDI
+device`. Podman 6.2.0 applies each CDI mount in a way a rootless
+container may not, so no GPU service starts; the CPU path is not
+affected. Install Podman 6.1 with your distribution's package manager,
+then check and start again:
+
+```bash
+podman --version
+bash bin/tokencrate doctor
+bash bin/tokencrate up
+```
+
+`doctor` reports no failure and `up` starts the model server.
+
+## `doctor` or `up` cannot open the AMD render node or `/dev/kfd`
+
+The refusal names the node: `you cannot open /dev/dri/renderD128 for
+reading and writing`, or for ROCm `the ROCm backend needs /dev/kfd`. The
+container gets no access your user lacks. Add your user to the node's
+group, usually `render`, and log in again; this does not help with `is
+open to group root only`, a node no container is given:
+
+```bash
+ls -l /dev/dri/renderD* /dev/kfd
+sudo usermod -aG render "$USER"
+```
+
+After the new login, `doctor` reports the AMD GPU without a failure. On
+Docker Engine, `up` with ROCm also fails with `open to different groups`
+when the render node and `/dev/kfd` belong to different groups and
+neither is open to everyone, since Docker adds one group to the
+container. Use Vulkan (`LLM_AMD_BACKEND=vulkan`) or rootless Podman,
+which keeps all of your groups.
+
 ## The agent starts but every request fails
 
 The model is still loading, the model server exited after the agent
-started, or the request does not fit the preset's slot and the model
+started, or the request does not fit the profile's slot and the model
 server answers `400 ... exceeds the available context size`. Check
 `bash bin/tokencrate status` and `bash bin/tokencrate logs`. For a
-larger slot, choose a preset whose id ends in a larger context from
-[Included presets](models.md#included-presets).
+larger slot, choose a profile whose id ends in a larger context from
+[Included profiles](models.md#included-profiles).
 
 ## The browser UI answers `403` with `refused a request for host`
 
@@ -51,22 +90,33 @@ pass on.
 
 ## pi reports `Summarization failed` and refuses the next prompt
 
-After a turn that fills the preset's slot ends with `length`, pi's
+After a turn that fills the profile's slot ends with `length`, pi's
 compaction can fail with `Summarization failed: generation hit the
 token cap and the summary is incomplete`; the agent then stays busy and
 refuses the next prompt. No recovery is known; start a new session, on
-a preset with a larger slot if the slot fills often.
+a profile with a larger slot if the slot fills often.
 
-## pi compacts after almost every tool call on a 32K preset
+## pi compacts after almost every tool call on a 32K profile
 
 On a 32K slot, pi's system prompt and tools, its summary, and the 8K of
 conversation it keeps fill about 17K after a compaction, and pi
 compacts again at 24K, so each larger file read starts another
 compaction and a task advances slowly. pi cannot compact between the
 tool calls of one turn: when they return more than the slot holds, the
-turn ends with `exceeds the available context size`. Use a preset with
-a 128K slot for agent work that reads files; the 32K presets suit short
-tasks.
+turn ends with `exceeds the available context size`. An orchestrator
+that runs a project in `work/` is back at about 24K after each
+compaction, so its replies end with `length` and every turn compacts
+until a request exceeds the slot; on a 64K slot the same project ran
+without a compaction. Use a profile with a 128K slot for agent work that
+reads files; the 32K profiles suit short tasks.
+
+## A `bash` call never ends
+
+pi's `bash` tool has no default timeout, and a command that opens its
+own terminal, such as `script` or `ssh -t`, waits there although the
+tool's stdin is closed. Press Escape to abort the call. With `guard`
+selected, a call that sets no timeout ends after ten minutes
+([Shipped features](features.md#shipped-features)).
 
 ## A reply ends with `length` and no answer
 
@@ -74,24 +124,30 @@ At `xhigh` the model can spend the whole reply budget on reasoning and
 return no answer. Lower the effort for the prompt or raise the client's
 token limit ([Reasoning effort](models.md#reasoning-effort)). In
 [`smoke`](cli.md#smoke), the same ending fails the `reply terminates`
-check; on an abliterated preset it can also be a reasoning loop.
+check; on an abliterated profile it can also be a reasoning loop.
 
-## The `judge` set never advises
+## The `judge` feature never advises
 
-Look at the set's status in pi's footer or pi-web's bottom bar:
+Look at the feature's status in pi's footer or pi-web's bottom bar:
 
-- `judge: 0 asked, 0 advised`: the set is loaded and had nothing to ask
+- `judge: 0 asked, 0 advised`: the feature is loaded and had nothing to ask
   yet. The done check asks when a run ends with a final message, the
   stall check only after repeated failures.
 - `judge: off` with a reason: the judge is not asked again until pi
   restarts. The reasons are a name that does not resolve (`up` did not
   run with `LLM_JUDGE_SERVER=true`), a server that does not serve
   `kev-4b`, and three failed requests in a row (refused, dropped, timed
-  out, or an HTTP error). A judge that is restarting fails for a moment;
-  one still loading is asked at the next check. The transcript holds the
+  out, or an HTTP error). A check that outlasts the [wait for the
+  judge's device](configuration.md#memory-server-and-judge-service)
+  counts as failed; a busy CPU slows a judge on `cpu`. A judge that is
+  restarting fails for a moment; one still loading is asked at the next
+  check. A session or UI with a
+  route out keeps the judge address it got at its start, and a recreated
+  judge gets a new one: after the judge is recreated, restart such a
+  session to get the judge back. The transcript holds the
   first failure as a `custom` entry with `"customType":"judge"`, such as
   `TypeError: EAI_AGAIN`.
-- No status: the set is not in the session's selection, or the session
+- No status: the feature is not in the session's selection, or the session
   or UI has a route out (`--egress`, `--cloud`) and got no judge
   address. The wrapper passes the address at the start, and only when
   `LLM_JUDGE_SERVER` is true and the judge service runs.

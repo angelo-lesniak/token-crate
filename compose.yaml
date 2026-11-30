@@ -1,14 +1,17 @@
 name: "${COMPOSE_PROJECT_NAME:?exported by bin/tokencrate from .env}"
 
-# Interpolation: every setting of .env.example and the four values the
-# wrapper derives (HOST_UID, HOST_GID, TOKENCRATE_ROOT, TOKENCRATE_HOME_OWNER)
-# are required (`:?`): bin/tokencrate exports each on every Compose call,
-# and tests/podman-compose.sh and tests/static.sh export the documented
-# defaults for a render. The variables one agent or UI start sets
-# (LLM_AGENT_PROJECT_DIR, TOKENCRATE_AGENT_HOME, TOKENCRATE_PRESET,
-# TOKENCRATE_AGENT_SETS_TAG, TOKENCRATE_UI_*) and the label `up` sets
-# (TOKENCRATE_CONFIG_SHA256) keep an inert fallback, because both parsers
-# interpolate every service on every call, selected profile or not, so a
+# Interpolation: every setting of .env.example and the five values the
+# wrapper derives (HOST_UID, HOST_GID, TOKENCRATE_ROOT, TOKENCRATE_HOME_OWNER,
+# TOKENCRATE_JUDGE_TIMEOUT_MS) are required (`:?`): bin/tokencrate exports
+# each on every Compose call, and tests/podman-compose.sh and
+# tests/static.sh export the documented defaults for a render. The
+# variables one agent or UI start sets
+# (LLM_AGENT_PROJECT_DIR, TOKENCRATE_AGENT_HOME, TOKENCRATE_PROFILE,
+# TOKENCRATE_FEATURES_TAG, TOKENCRATE_AGENT_PIDS_LIMIT, TOKENCRATE_PI_MODEL_LIST,
+# TOKENCRATE_UI_*)
+# and the label `up` sets (TOKENCRATE_CONFIG_SHA256) keep an inert
+# fallback, because both parsers
+# interpolate every service on every call, selected Compose profile or not, so a
 # required session variable would fail `up`. GIT_AUTHOR_NAME and
 # GIT_AUTHOR_EMAIL are optional settings (commented out in .env.example).
 
@@ -31,7 +34,9 @@ x-hardened: &hardened
 # running UI unless the UI was started with a route out as well.
 x-agent-common: &agent-common
   <<: *hardened
-  pids_limit: 512
+  # Set per start: 512, or the highest `pids_limit` of the selected
+  # features (tokencrate/features.py, AGENT_PIDS_LIMIT).
+  pids_limit: "${TOKENCRATE_AGENT_PIDS_LIMIT:-512}"
   stdin_open: true
   tty: true
   networks: [agents]
@@ -88,13 +93,13 @@ x-agent-mounts:
 # The pi image, shared by the terminal and the browser-UI services. The
 # Dockerfile is rendered by the wrapper into a directory named by the
 # selection's digest: the pi stage of services/agents/Dockerfile plus the
-# selected agent sets. The tag carries the digest, so images of different
+# selected features. The tag carries the digest, so images of different
 # selections coexist; a build without the wrapper finds no Dockerfile.
 x-agent-pi-image: &agent-pi-image
-  image: "tokencrate/agent-pi:${PI_VERSION:?pin it in pins.env}-node${NODE_TAG:?pin it in pins.env}-${TOKENCRATE_AGENT_SETS_TAG:-unrendered}"
+  image: "tokencrate/agent-pi:${PI_VERSION:?pin it in pins.env}-node${NODE_TAG:?pin it in pins.env}-${TOKENCRATE_FEATURES_TAG:-unrendered}"
   build:
     <<: *agent-build
-    dockerfile: "build/agents/pi/${TOKENCRATE_AGENT_SETS_TAG:-unrendered}/Dockerfile"
+    dockerfile: "build/agents/pi/${TOKENCRATE_FEATURES_TAG:-unrendered}/Dockerfile"
     target: agent
 
 x-agent-pi-tmpfs: &agent-pi-tmpfs
@@ -118,7 +123,8 @@ x-agent-pi-volumes: &agent-pi-volumes
     read_only: true
   - &pi-etc-tokencrate-agent-generated
     type: bind
-    source: "${TOKENCRATE_ROOT:?set by bin/tokencrate}/build/agents/pi/models.json"
+    # Set per start: models-cloud-only.json with LLM_MODEL_SERVER=false.
+    source: "${TOKENCRATE_ROOT:?set by bin/tokencrate}/build/agents/pi/${TOKENCRATE_PI_MODEL_LIST:-models.json}"
     target: /etc/tokencrate/agent-generated/models.json
     read_only: true
   - *agent-skills-mount
@@ -137,14 +143,17 @@ x-agent-environment: &agent-environment
   PI_BASH_NO_LOGIN: "1"
   UMASK: "${UMASK:?exported by bin/tokencrate from .env}"
   # Set per start (the interpolation note above).
-  TOKENCRATE_PRESET: "${TOKENCRATE_PRESET:-}"
-  # `?` rather than `:?`: an empty list is a documented setting.
-  TOKENCRATE_SKILL_SETS: "${LLM_SKILL_SETS?exported by bin/tokencrate from .env}"
-  # The judge service the judge set asks, by name on the internal networks.
+  TOKENCRATE_PROFILE: "${TOKENCRATE_PROFILE:-}"
+  # Set per start: the resolved <source>/<skill> list; empty links none.
+  TOKENCRATE_SKILLS: "${TOKENCRATE_SKILLS:-}"
+  # The judge service the judge feature asks, by name on the internal networks.
   # The egress overlay empties it for every container with a route out,
   # whose resolver could send the name off the machine; the wrapper passes
   # such a start the judge's address on the default network instead.
   TOKENCRATE_JUDGE_URL: http://judge:8080
+  # How long the judge feature waits for an answer: longer on the slower
+  # devices the judge service may run on (devices.JUDGE_TIMEOUT_MS).
+  TOKENCRATE_JUDGE_TIMEOUT_MS: "${TOKENCRATE_JUDGE_TIMEOUT_MS:?set by bin/tokencrate}"
   TOKENCRATE_PROJECT_DIR: "${LLM_AGENT_PROJECT_DIR:-/workspace}"
   # Optional settings: unset unless .env names an identity.
   GIT_AUTHOR_NAME: "${GIT_AUTHOR_NAME:-}"
@@ -153,15 +162,25 @@ x-agent-environment: &agent-environment
   GIT_COMMITTER_EMAIL: "${GIT_AUTHOR_EMAIL:-}"
 
 services:
+  # The model server, as it runs on the CPU (LLM_DEVICE=cpu). For a GPU the
+  # wrapper adds the overlay of the device's backend after this file
+  # (engine.model_files): compose.llama-cuda.yaml for nvidia,
+  # compose.llama-vulkan.yaml or compose.llama-rocm.yaml for amd, each with
+  # its image and device; compose.llama-render-group.yaml adds the group
+  # that opens an AMD node not everyone may open.
   llama:
     # Every image tag is interpolated from pins.env (--env-file).
-    image: "tokencrate/llama:${LLAMA_CPP_TAG:?pin it in pins.env}"
+    image: "tokencrate/llama:${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
     build:
       context: .
       dockerfile: services/llama/Dockerfile
+      # A device overlay names its own pins. podman-compose appends an
+      # overlay's args to these instead of replacing them, and Podman keeps
+      # the last value of a repeated build argument (tests/podman-compose.sh
+      # checks the build gets the overlay's).
       args:
-        LLAMA_CPP_TAG: "${LLAMA_CPP_TAG:?pin it in pins.env}"
-        LLAMA_CPP_DIGEST: "${LLAMA_CPP_DIGEST:?pin it in pins.env}"
+        LLAMA_CPP_TAG: "${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
+        LLAMA_CPP_DIGEST: "${LLAMA_CPP_CPU_DIGEST:?pin it in pins.env}"
     <<: *hardened
     restart: "${RESTART_POLICY:?exported by bin/tokencrate from .env}"
     # Model servers unload in seconds; a minute covers a busy one.
@@ -173,13 +192,11 @@ services:
       # Published on loopback only; no setting widens it. Container port 8080
       # must match the --port of the router in services/llama/Dockerfile.
       - "127.0.0.1:${LLM_PORT:?exported by bin/tokencrate from .env}:8080"
-    # The GPU device request lives in compose.gpu.yaml so CPU-only checks can
-    # run the same image without a CDI device.
     networks: [default, agents, ui, dashboard]
     volumes:
       - &models-mount
         type: bind
-        source: "${LLM_MODELS_DIR:?exported by bin/tokencrate from .env}"
+        source: "${LLM_WEIGHTS_DIR:?exported by bin/tokencrate from .env}"
         target: /models
         read_only: true
       - type: bind
@@ -194,9 +211,10 @@ services:
         source: ./config/llama/ui-config.json
         target: /etc/tokencrate/ui-config.json
         read_only: true
-    # The judge service runs the same server with the same environment.
+    # The judge service runs the same server with the same environment;
+    # the CUDA overlays add NVIDIA's.
     environment: &llama-environment
-      # CDI is the only device source; the base image's inherited
+      # CDI is the only device source; an image's inherited
       # NVIDIA_VISIBLE_DEVICES=all must not inject a second device set.
       NVIDIA_VISIBLE_DEVICES: void
       # llama.cpp offline mode for the router and every model server it
@@ -208,13 +226,7 @@ services:
       # the server acts on, which docs/privacy.md states). The built-in UI
       # is same-origin and needs no CORS.
       LLAMA_ARG_CORS_ORIGINS: localhost
-      NVIDIA_DRIVER_CAPABILITIES: compute,utility
-      # The CUDA backend runs every fp32 GEMM as TF32 unless told otherwise;
-      # on GLM-5.3-Flash that dropped top-1 agreement from 0.9995 to 0.896
-      # (llama.cpp pull request 27754). Harmless for the presets that run today.
-      NVIDIA_TF32_OVERRIDE: "0"
       HOME: /tmp
-      CUDA_CACHE_PATH: /tmp/cuda-cache
       LLAMA_CACHE: /tmp/llama-cache
     labels:
       # SHA-256 of the rendered build/models.ini the container was started
@@ -223,17 +235,24 @@ services:
       # Set by `up`; a session start leaves it empty (the interpolation note).
       io.tokencrate.config-sha256: "${TOKENCRATE_CONFIG_SHA256:-}"
 
-  # The decision model of the judge agent set (profile `judge`, which `up`
+  # The decision model of the judge feature (Compose profile `judge`, which `up`
   # starts after the model when LLM_JUDGE_SERVER is true): a second
-  # llama-server from the llama image, without the router, that serves
-  # Kev-4B (model set kev-4b-q4-k-m) for /v1/systemone on the GPU beside
-  # the default preset. It sits on `agents` and `ui`, the networks of the
+  # llama-server from a llama image, without the router, that serves
+  # Kev-4B (weights kev-4b-q4-k-m) for /v1/systemone beside the default
+  # profile. As written here it runs on the CPU; for a GPU the wrapper adds
+  # the overlay of LLM_JUDGE_DEVICE's backend (compose.judge-<backend>.yaml)
+  # as it does for llama. It sits on `agents` and `ui`, the networks of the
   # offline sessions and the browser UIs, and on the default network, where
   # sessions and UIs with a route out reach it by address, as they reach
   # llama. It keeps no state, holds no secret, and calls out to nothing.
-  # The GPU device comes from compose.gpu.yaml, as for llama.
   judge:
-    image: "tokencrate/llama:${LLAMA_CPP_TAG:?pin it in pins.env}"
+    image: "tokencrate/llama:${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
+    build:
+      context: .
+      dockerfile: services/llama/Dockerfile
+      args:
+        LLAMA_CPP_TAG: "${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
+        LLAMA_CPP_DIGEST: "${LLAMA_CPP_CPU_DIGEST:?pin it in pins.env}"
     profiles: ["judge"]
     <<: *hardened
     restart: "${RESTART_POLICY:?exported by bin/tokencrate from .env}"
@@ -248,7 +267,10 @@ services:
        "--ctx-size", "8192", "--parallel", "1", "--gpu-layers", "all", "--fit", "off", "--no-webui", "--no-slots"]
     volumes:
       - *models-mount
-    environment: *llama-environment
+    # A mapping of its own: an overlay that adds to llama's must not reach
+    # the judge's, which a shared YAML alias would let it do.
+    environment:
+      <<: *llama-environment
 
   agent-pi:
     <<: [*agent-common, *agent-pi-image]
@@ -259,27 +281,27 @@ services:
     tmpfs: *agent-pi-tmpfs
     volumes: *agent-pi-volumes
 
-  # A browser UI for pi (`ui <set>`): the agent-pi image with a UI command
-  # from the selected agent set instead of `pi`, on the internal `ui`
+  # A browser UI for pi (`ui <name>`): the agent-pi image with the command
+  # of the UI's manifest instead of `pi`, on the internal `ui`
   # network, shared with the model and all browser UI pairs; the egress
   # overlay adds the default network for `ui --egress` and `ui --cloud`.
   # The host reaches it through ui-forward. The wrapper starts one pair
-  # per UI set with `compose run` under fixed container names; the label
-  # names the set, which is how `ui stop`, `ui logs`, and `status` find
+  # per UI with `compose run` under fixed container names; the label
+  # names the UI, which is how `ui stop`, `ui logs`, and `status` find
   # the pair. The TOKENCRATE_UI_* variables are set per start (the
   # interpolation note above); a render without the wrapper gets an empty
-  # set, a command that exists in no image, and port 0.
+  # UI name, a command that exists in no image, and port 0.
   agent-ui:
     <<: [*agent-common, *agent-pi-image]
     profiles: ["ui"]
     networks: [ui]
     labels: &ui-label
-      io.tokencrate.ui-set: "${TOKENCRATE_UI_SET:-}"
+      io.tokencrate.ui: "${TOKENCRATE_UI:-}"
     command: ["${TOKENCRATE_UI_COMMAND:-tokencrate-ui}"]
     environment:
       <<: *agent-environment
       TOKENCRATE_AGENT: pi
-      # The port the UI set's manifest declares; the launcher inside the
+      # The port the UI's manifest declares; the launcher inside the
       # container and the forwarder below take it from here, so the port
       # is written once, in the manifest.
       TOKENCRATE_UI_PORT: "${TOKENCRATE_UI_PORT:-}"
@@ -291,7 +313,7 @@ services:
       - *pi-etc-tokencrate-agent-generated
       - *agent-skills-mount
       - *agent-local-skills-mount
-      # The per-project UI state (`state` in the set's manifest).
+      # The per-project UI state (`state` in the UI's manifest).
       - type: bind
         source: "${TOKENCRATE_AGENT_HOME:-./data/agents/pi}/${TOKENCRATE_UI_STATE:-.ui-state}"
         target: "/home/agent/${TOKENCRATE_UI_STATE:-.ui-state}"
@@ -299,7 +321,7 @@ services:
   # Publishes the UI on loopback. A container that sits only on an internal
   # network cannot publish a port on Docker, so this one also joins
   # `ui-publish`, a network of its own that no agent can reach (an `--egress`
-  # session joins `default`, not this one), and forwards to the set's UI
+  # session joins `default`, not this one), and forwards to the UI's
   # container by its name (`uis.container_names`); the
   # script also refuses requests for another host name, from another web
   # origin, or from another site (services/agents/ui-forward.js).
@@ -323,7 +345,7 @@ services:
         source: "${TOKENCRATE_ROOT:?set by bin/tokencrate}/services/agents/ui-forward.js"
         target: /etc/tokencrate/ui-forward.js
         read_only: true
-    command: ["node", "/etc/tokencrate/ui-forward.js", "tokencrate-ui-${TOKENCRATE_UI_SET:-}", "${TOKENCRATE_UI_PORT:-0}", "8080", "${TOKENCRATE_UI_HOST_PORT:-0}"]
+    command: ["node", "/etc/tokencrate/ui-forward.js", "tokencrate-ui-${TOKENCRATE_UI:-}", "${TOKENCRATE_UI_PORT:-0}", "8080", "${TOKENCRATE_UI_HOST_PORT:-0}"]
 
   agent-omp:
     <<: *agent-common
@@ -376,9 +398,9 @@ services:
       - *agent-skills-mount
       - *agent-local-skills-mount
 
-  # --- The dashboard profile (LLM_DASHBOARD=true): the model server's
+  # --- The dashboard services (LLM_DASHBOARD=true): the model server's
   # --- counters over weeks. The exporter reads them from the router for the
-  # --- loaded preset only (services/dashboard/llama-exporter.js says why),
+  # --- loaded profile only (services/dashboard/llama-exporter.js says why),
   # --- VictoriaMetrics scrapes the exporter and keeps the samples under
   # --- data/dashboard, and Grafana shows the provisioned dashboards on
   # --- loopback. All three sit on the internal `dashboard` network with
@@ -417,7 +439,7 @@ services:
         target: /etc/tokencrate/scrape.yaml
         read_only: true
       # The samples, kept for the retention below; the one host path the
-      # profile writes.
+      # dashboard services write.
       - type: bind
         source: ./data/dashboard/victoria
         target: /victoria-metrics-data
@@ -489,10 +511,10 @@ services:
         target: /etc/tokencrate/provisioning
         read_only: true
 
-  # The GPU's own numbers for the dashboard (profile `dashboard-gpu`, which
-  # `up` adds to the dashboard profile when LLM_GPU is true): NVIDIA's
+  # The GPU's own numbers for the dashboard (Compose profile `dashboard-gpu`, which
+  # `up` adds to the dashboard services when LLM_DEVICE is nvidia): NVIDIA's
   # dcgm-exporter with its default counters, on the CDI device from
-  # compose.gpu.yaml, as the host user like every service. Its image
+  # compose.llama-cuda.yaml, as the host user like every service. Its image
   # declares root and NVIDIA_VISIBLE_DEVICES=all; neither is needed, and
   # the llama service's `void` keeps CDI the only device source.
   gpu-exporter:
@@ -508,7 +530,7 @@ services:
       NVIDIA_VISIBLE_DEVICES: void
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
 
-  # The memory server of the hindsight agent set (profile `memory`, which
+  # The memory server of the hindsight feature (Compose profile `memory`, which
   # `up` starts when LLM_MEMORY_SERVER is true). It sits on internal
   # networks alone, so it has no route out: `agents` with the model and the
   # offline sessions, and `memory` with the sessions that asked for it and
@@ -539,9 +561,9 @@ services:
       HINDSIGHT_API_LLM_PROVIDER: openai
       HINDSIGHT_API_LLM_BASE_URL: http://llama:8080/v1
       HINDSIGHT_API_LLM_API_KEY: tokencrate
-      # `?`: an empty default preset is a setting `up` refuses with the
+      # `?`: an empty default profile is a setting `up` refuses with the
       # memory server on, and every call interpolates this service.
-      HINDSIGHT_API_LLM_MODEL: "${LLM_DEFAULT_PRESET?exported by bin/tokencrate from .env}"
+      HINDSIGHT_API_LLM_MODEL: "${LLM_DEFAULT_PROFILE?exported by bin/tokencrate from .env}"
       HINDSIGHT_API_LLM_MAX_CONCURRENT: "1"
       HINDSIGHT_API_LLM_TIMEOUT: "3600"
       HINDSIGHT_API_LLM_REASONING_EFFORT: low
@@ -566,7 +588,7 @@ networks:
     internal: true
   # Only forwarders, so their published ports have a route to the host.
   ui-publish:
-  # The dashboard profile with the model; no agent.
+  # The dashboard services with the model; no agent.
   dashboard:
     internal: true
   # Grafana alone, for its published port.

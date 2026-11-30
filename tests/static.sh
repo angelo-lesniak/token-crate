@@ -30,7 +30,9 @@ shell_files=(
   bin/tokencrate
   services/agents/entrypoint.sh
   services/agents/agent-check.sh
-  config/agent-sets/*/tokencrate-*
+  config/features/browser/playwright-cli
+  config/features/display/tokencrate-display
+  config/features/godot/godot
   tests/podman-compose.sh
   tests/static.sh
   tests/fixtures/podman-compose-bin/podman
@@ -39,10 +41,12 @@ shell_files=(
 for file in "${shell_files[@]}"; do
   bash -n "$file"
 done
-for file in config/agent-sets/guard/loop/*.js config/agent-sets/judge/judge/*.js; do
+for file in config/features/guard/loop/*.js config/features/judge/judge/*.js config/features/roles/extension/work/*.js \
+  config/features/refs/refs/*.js; do
   node --check "$file"
 done
-node --check config/agent-sets/metrics/timings/index.js
+node --check config/features/godot/godot-serve
+node --check config/features/metrics/timings/index.js
 node --check services/agents/ui-forward.js
 node --check services/dashboard/llama-exporter.js
 node --check tokencrate/stats/pages/live.js
@@ -110,11 +114,11 @@ if scan_paths | xargs -0 grep -rsnoIHE '/mnt/host[s]hare|/home/[A-Za-z0-9._-]+|/
   exit 1
 fi
 
-# The pi service builds a Dockerfile the wrapper renders per agent-set
+# The pi service builds a Dockerfile the wrapper renders per feature
 # selection; render the empty selection so Compose can resolve the path.
-TOKENCRATE_AGENT_SETS_TAG=$("$python_bin" -c 'from tokencrate import PROJECT_ROOT, agentsets; print(agentsets.render(PROJECT_ROOT, PROJECT_ROOT / "build", agentsets.select(PROJECT_ROOT, "")))')
-export TOKENCRATE_AGENT_SETS_TAG
-# The Compose files require every setting and the four values the wrapper
+TOKENCRATE_FEATURES_TAG=$("$python_bin" -c 'from tokencrate import PROJECT_ROOT, features; print(features.render(PROJECT_ROOT, PROJECT_ROOT / "build", features.select(PROJECT_ROOT, "")))')
+export TOKENCRATE_FEATURES_TAG
+# The Compose files require every setting and the five values the wrapper
 # derives on each call (compose.yaml, the interpolation note); the render
 # exports the documented defaults from the reference, which bin/tokencrate
 # keeps shell-literal.
@@ -123,6 +127,7 @@ set -a
 . ./.env.example
 set +a
 export TOKENCRATE_HOME_OWNER=U
+export TOKENCRATE_JUDGE_TIMEOUT_MS=5000
 export TOKENCRATE_ROOT="$PROJECT_ROOT"
 HOST_UID=$(id -u)
 HOST_GID=$(id -g)
@@ -141,18 +146,39 @@ render_compose() {
 
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   compose_validated=true
-  render_compose docker --file compose.yaml --file compose.gpu.yaml --file compose.docker.yaml
+  # Every pair of backends of the model services (engine.model_files: no
+  # overlay for a service on the CPU), with the judge's Compose profile, and the
+  # render-group overlays of AMD nodes; the node and group are examples.
+  for llama in cuda vulkan rocm cpu; do
+    for judge in cuda vulkan rocm cpu; do
+      files=(--file compose.yaml)
+      [[ "$llama" == cpu ]] || files+=(--file "compose.llama-$llama.yaml")
+      [[ "$judge" == cpu ]] || files+=(--file "compose.judge-$judge.yaml")
+      TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 \
+        render_compose docker "${files[@]}" --file compose.docker.yaml --profile judge
+    done
+  done
+  TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_AMD_RENDER_GROUP=989 render_compose docker \
+    --file compose.yaml --file compose.llama-vulkan.yaml --file compose.judge-rocm.yaml \
+    --file compose.llama-render-group.yaml --file compose.judge-render-group.yaml --file compose.docker.yaml \
+    --profile judge
   render_compose docker --file compose.yaml --file compose.docker.yaml
-  render_compose docker --file compose.yaml --file compose.gpu.yaml --file compose.docker.yaml \
+  render_compose docker --file compose.yaml --file compose.llama-cuda.yaml --file compose.docker.yaml \
     --file compose.agent-egress.yaml --profile agent-pi --profile agent-omp
+  TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render_compose docker --file compose.yaml --file compose.llama-cuda.yaml \
+    --file compose.docker.yaml --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
+    --profile agent-pi --profile agent-omp --profile ui
   render_compose docker --file compose.yaml --file compose.docker.yaml --profile ui
   render_compose docker --file compose.yaml --file compose.docker.yaml --profile dashboard
-  render_compose docker --file compose.yaml --file compose.gpu.yaml --file compose.docker.yaml \
+  render_compose docker --file compose.yaml --file compose.llama-cuda.yaml --file compose.docker.yaml \
     --profile dashboard --profile dashboard-gpu
   render_compose docker --file compose.yaml --file compose.docker.yaml --profile memory
-  TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render_compose docker --file compose.yaml --file compose.docker.yaml \
-    --file compose.agent-egress.yaml --file compose.agent-memory.yaml --profile agent-pi --profile memory
-  render_compose docker --file compose.yaml --file compose.gpu.yaml --file compose.docker.yaml --profile judge
+  TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render_compose docker --file compose.yaml \
+    --file compose.docker.yaml --file compose.agent-egress.yaml --file compose.agent-llama.yaml \
+    --file compose.agent-memory.yaml --profile agent-pi --profile memory
+  TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=989 render_compose docker --file compose.yaml \
+    --file compose.docker.yaml --file compose.agent-render-node.yaml --file compose.agent-render-group.yaml \
+    --profile agent-pi --profile ui
 fi
 
 if [[ "$compose_validated" != true ]]; then

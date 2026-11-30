@@ -60,9 +60,9 @@ class RpcClient:
     def __init__(self, root: Path, name: str, project: Path):
         self.events = queue.Queue()
         self.output = []
-        args = ["bash", "bin/tokencrate", "agent", name, "--preset", "ci-small", "--dir", str(project)]
+        args = ["bash", "bin/tokencrate", "agent", name, "--profile", "ci-small", "--dir", str(project)]
         if name == "pi":
-            args += ["--sets", ""]
+            args += ["--features", ""]
         args += ["--", "--mode", "rpc"]
         self.process = subprocess.Popen(
             args,
@@ -174,7 +174,7 @@ def run(root: Path, project: Path) -> None:
     port = free_port()
     before = stable_identity()
     assert len(before[1]) == 2, before
-    cli("ui", "pi-web", "--sets", "", "--dir", str(project), "--port", port)
+    cli("ui", "pi-web", "--features", "", "--dir", str(project), "--port", port)
     first = ui_ids("pi-web")
     assert before == stable_identity()
     print(f"client start: agents={AGENTS}, router/processes={before}, pi-web={first}, port={port}", flush=True)
@@ -212,7 +212,7 @@ def run(root: Path, project: Path) -> None:
         print("pi-web assistant:", answer, flush=True)
         assert answer.get("model") == "ci-small", answer
         until(lambda: not request(agent, {"type": "get_state"})["data"]["isStreaming"])
-        # The sidebar state (here a pin) is the one pi-web file the set retains.
+        # The sidebar state (here a pin) is the one pi-web file the UI retains.
         state = request(base + "/api/sessions/ui-state", {"action": "set", "ids": [sid], "pinned": True})
         assert state["state"]["sessions"][sid]["pinnedAt"], state
         clients[0].prompt("hello")
@@ -256,7 +256,7 @@ exit "$fail"
                     "bash",
                     "-c",
                     probe_script,
-                    profiles=(f"agent-{name}",),
+                    compose_profiles=(f"agent-{name}",),
                     egress=egress,
                     capture=True,
                     **extra,
@@ -264,15 +264,15 @@ exit "$fail"
                 print(f"containment: {name}, egress={egress}, targets={targets}", flush=True)
         assert before == stable_identity()
         # A failed custom UI launch leaves the running UI available.
-        failing = root / "local/agent-sets/concurrent-failure"
+        failing = root / "local/uis/concurrent-failure"
         failing.mkdir(parents=True)
         try:
-            (failing / "set.toml").write_text(
+            (failing / "ui.toml").write_text(
                 'schema = 1\ndescription = "Failure fixture"\n[ui]\ncommand = "false"\nport = 15555\n'
                 'state = ".concurrent-failure"\n'
             )
             failed = cli(
-                "ui", "concurrent-failure", "--sets", "", "--dir", str(other), "--port", free_port(), check=False
+                "ui", "concurrent-failure", "--features", "", "--dir", str(other), "--port", free_port(), check=False
             )
             stopped = f"the container {uis.container_names('concurrent-failure')[0]} is exited before it answered"
             assert failed.returncode and stopped in failed.stderr, failed
@@ -281,7 +281,9 @@ exit "$fail"
             assert logs.returncode == 0
             cli("ui", "stop", "concurrent-failure")
             # Another UI on a held port is refused before anything starts.
-            refused = cli("ui", "concurrent-failure", "--sets", "", "--dir", str(other), "--port", port, check=False)
+            refused = cli(
+                "ui", "concurrent-failure", "--features", "", "--dir", str(other), "--port", port, check=False
+            )
             assert refused.returncode and "another container" in refused.stderr, refused
             assert first == ui_ids("pi-web")
         finally:
@@ -294,7 +296,7 @@ exit "$fail"
         cli("ui", "stop", "pi-web")
         assert selected.container_state(uis.container_names("pi-web")[0]) == "removed"
         assert before == stable_identity()
-        cli("ui", "pi-web", "--sets", "", "--dir", str(project), "--port", port)
+        cli("ui", "pi-web", "--features", "", "--dir", str(project), "--port", port)
         assert web_answers(), "pi-web transcript was not retained"
         assert request(base + "/api/sessions/ui-state")["state"]["sessions"][sid]["pinnedAt"], (
             "the pin was not retained"
@@ -306,13 +308,13 @@ exit "$fail"
         until(lambda: len(web_answers()) >= 2)
         # A different project, selection and port apply to the replaced UI
         # and leave the model alone.
-        cli("ui", "pi-web", "--sets", "coding", "--dir", str(other), "--port", free_port())
+        cli("ui", "pi-web", "--features", "coding", "--dir", str(other), "--port", free_port())
         assert before == stable_identity()
         changed = json.loads(
             selected.command("inspect", "--format", "{{json .}}", ui_ids("pi-web")[0], capture=True).stdout
         )
         assert f"TOKENCRATE_PROJECT_DIR={other}" in changed["Config"]["Env"]
-        assert "TOKENCRATE_PRESET=ci-small" in changed["Config"]["Env"]
+        assert "TOKENCRATE_PROFILE=ci-small" in changed["Config"]["Env"]
         cli("ui", "stop")
         assert not uis.containers(selected)
         assert before == stable_identity()

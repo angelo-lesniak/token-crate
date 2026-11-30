@@ -10,7 +10,7 @@ from the hash-pinned files under `pages/vendor/`. The skeleton is a
 every transcript-supplied string is escaped at the call site that formats
 it, and the JSON data island carries only trusted agent labels and
 numbers, with `</` escaped. The served page adds a verdict on the loaded
-preset and the live panel, whose script polls the server's `/live`
+profile and the live panel, whose script polls the server's `/live`
 endpoint.
 """
 
@@ -84,7 +84,7 @@ def tags(name: str, values: tuple[str, ...] | list[str], numeric: tuple[bool, ..
 
 
 def slug(title: str) -> str:
-    """A section id from its title: `Preset fit` -> `preset-fit`."""
+    """A section id from its title: `Profile fit` -> `profile-fit`."""
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
 
 
@@ -106,9 +106,9 @@ def ecdf_points(requests: list[Request]) -> list[list[float]]:
 
 
 def slot_mark(sessions: list[Session], slots: dict[str, int], loaded: str | None) -> tuple[str, int] | None:
-    """The one preset whose slot the chart marks: the loaded one on the
-    served page when it is rendered, otherwise the rendered preset that
-    served the most requests (a local request's model is its preset)."""
+    """The one profile whose slot the chart marks: the loaded one on the
+    served page when it is rendered, otherwise the rendered profile that
+    served the most requests (a local request's model is its profile)."""
     if loaded in slots:
         return f"{loaded} slot (loaded)", slots[loaded]
     served = Counter(
@@ -157,7 +157,7 @@ def ecdf_chart(sessions: list[Session], slot: tuple[str, int] | None = None) -> 
             filled.append(value)
         entry["values"] = filled
 
-    # The island holds only the AGENTS labels, preset names from the
+    # The island holds only the AGENTS labels, profile names from the
     # maintainer's rendered configuration, and numbers; the "</" escape
     # keeps a future transcript-supplied string from closing the tag.
     data = {"xmax": xmax, "tick": tick, "x": columns, "series": series, "marks": marks}
@@ -185,7 +185,7 @@ def ecdf_chart(sessions: list[Session], slot: tuple[str, int] | None = None) -> 
 
 
 def verdict(sessions: list[Session], slots: dict[str, int], loaded: str | None, down: bool = False) -> str:
-    """The served page's lead: whether the loaded preset's slot fits the
+    """The served page's lead: whether the loaded profile's slot fits the
     report's requests, in words, with a status glyph and colour beside them;
     `down` says the model server did not answer the last poll."""
     if loaded not in slots:
@@ -194,10 +194,10 @@ def verdict(sessions: list[Session], slots: dict[str, int], loaded: str | None, 
         elif loaded:
             text = f"<b>{html_text.escape(loaded)}</b> is loaded but not in the rendered model list; "
         else:
-            text = "No preset loaded; "
+            text = "No profile loaded; "
         return (
             '<section class="verdict" data-status="none"><span class="dot" aria-hidden="true"></span>'
-            f"{text}the Preset fit table judges every rendered preset.</section>"
+            f"{text}the Profile fit table judges every rendered profile.</section>"
         )
     over, _, fits = fit_verdict(sessions, slots[loaded])
     total = sum(len(session.requests) for session in sessions)
@@ -242,8 +242,8 @@ def html(
     """The stats report as one self-contained HTML page; `live` (the model
     server's host:port) makes it the served page: it reloads itself every
     REFRESH_SECONDS and carries the live panel and the verdict on `loaded`,
-    the preset the server saw loaded; `selection` names the filters the
-    meta line reports; `slots` are the rendered presets' contexts per
+    the profile the server saw loaded; `selection` names the filters the
+    meta line reports; `slots` are the rendered profiles' contexts per
     slot."""
     slots = slots or {}
     tables = build_tables(sessions, slots)
@@ -257,10 +257,10 @@ def html(
         ("Requests over 32K", totals["over 32K"]),
     )
     sections = []
-    links = [("Context", "context"), ("Preset fit", "preset-fit")]
+    links = [("Context", "context"), ("Profile fit", "profile-fit")]
     for table in tables:
         anchor = slug(table.title)
-        if table.title != "Preset fit":
+        if table.title != "Profile fit":
             links.append((table.title.split(" ")[0], anchor))
         sections.append(f'<h2 id="{anchor}">{html_text.escape(table.title)}</h2>')
         if not table.rows:

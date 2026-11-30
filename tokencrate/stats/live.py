@@ -1,10 +1,11 @@
 """The live panel's sampler: a bounded ring of looks at the model server.
 
 `LiveSampler` polls the model server's loopback API for the loaded
-preset's request gauges and token counters, at most every LIVE_INTERVAL
+profile's request gauges and token counters, at most every LIVE_INTERVAL
 seconds and only while a page asks, into a bounded ring of samples that
-holds nothing but numbers and the preset's name, with a GPU reading
-beside each scrape when the host has `nvidia-smi` and LLM_GPU is true.
+holds nothing but numbers and the profile's name, with a GPU reading
+beside each scrape when the host has `nvidia-smi` and a model service
+runs on nvidia.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from dataclasses import dataclass
 
 from ..env import Settings
 from ..localhttp import http_get
-from ..names import PRESET_NAME_RE
+from ..names import PROFILE_NAME_RE
 from ..runtime import model_states
 
 # The live panel: the shortest time between two scrapes of the model
@@ -28,26 +29,28 @@ from ..runtime import model_states
 LIVE_INTERVAL = 2.0
 LIVE_SAMPLES = 300
 LIVE_TIMEOUT = 2
-# What a scrape keeps of `GET /metrics?model=`: the two token counters the
-# rates come from and the two request gauges. Every other line is dropped.
+# What a scrape keeps of `GET /metrics?model=&autoload=false`: the two
+# token counters the rates come from and the two request gauges. Every
+# other line is dropped.
 LIVE_COUNTERS = ("llamacpp:prompt_tokens_total", "llamacpp:tokens_predicted_total")
 LIVE_GAUGES = ("llamacpp:requests_processing", "llamacpp:requests_deferred")
-# The speculative-decoding counters of an MTP preset, cumulative since its
-# load; absent on a preset without a draft model.
+# The speculative-decoding counters of an MTP profile, cumulative since its
+# load; absent on a profile without a draft model.
 SPEC_COUNTERS = ("llamacpp:spec_decode_num_accepted_tokens_total", "llamacpp:spec_decode_num_draft_tokens_total")
 # The GPU query the sampler runs beside each scrape when the host has the
-# tool and LLM_GPU is true: memory in use and installed (MiB) and power
-# draw (W), as numbers only, one line per GPU (the first is kept).
+# tool and a model service runs on nvidia: memory in use and installed
+# (MiB) and power draw (W), as numbers only, one line per GPU (the first
+# is kept).
 NVIDIA_SMI_QUERY = ("--query-gpu=memory.used,memory.total,power.draw", "--format=csv,noheader,nounits")
 
 
 @dataclass
 class Sample:
     """One look at the model server: wall time in seconds, whether the API
-    answered, the loaded preset, whether its counters were scraped, its
+    answered, the loaded profile, whether its counters were scraped, its
     request gauges, the token rates since the previous scrape (None until
-    the preset has been scraped twice, and after a counter went backwards,
-    which is a restart), the share of drafted tokens the MTP preset accepted
+    the profile has been scraped twice, and after a counter went backwards,
+    which is a restart), the share of drafted tokens the MTP profile accepted
     since its load, and the GPU's memory and power when the host reports
     them."""
 
@@ -81,10 +84,10 @@ def prometheus_values(body: str, names: tuple[str, ...]) -> dict[str, float]:
     return values
 
 
-def nvidia_smi_command(gpu: bool) -> list[str] | None:
-    """The GPU query when the stack uses the GPU and the host has the tool,
-    resolved once to its absolute path; None otherwise."""
-    found = shutil.which("nvidia-smi") if gpu else None
+def nvidia_smi_command(nvidia: bool) -> list[str] | None:
+    """The GPU query when a model service runs on nvidia and the host has
+    the tool, resolved once to its absolute path; None otherwise."""
+    found = shutil.which("nvidia-smi") if nvidia else None
     return [found, *NVIDIA_SMI_QUERY] if found else None
 
 
@@ -129,10 +132,11 @@ class LiveSampler:
     """The ring of samples behind `/live`. A snapshot scrapes the model
     server first when the previous scrape is at least `interval` old, so
     however many pages poll, the API sees one request pair per interval
-    and none while no page is open. Only a preset that `GET /models`
-    reported loaded on this and the previous snapshot is asked for its
-    counters: a scrape routes to the preset, and asking for one that just
-    unloaded would load it again. The lock covers the ring and the timing
+    and none while no page is open. The profile that `GET /models`
+    reported loaded is asked for its counters with `autoload=false`: a
+    request that names a model loads it unless it says so, and with it the
+    router refuses a profile that unloaded in between instead of loading it
+    again. The lock covers the ring and the timing
     only, never a request, so a slow router or GPU query delays one poll,
     not every page; one scrape runs at a time, so samples stay in order
     and the previous counters belong to the scrape before."""
@@ -152,7 +156,6 @@ class LiveSampler:
         self.lock = threading.Lock()
         self.scraped_at: float | None = None
         self.scraping = False
-        self.loaded: str | None = None
         self.previous: tuple[str, dict[str, float], float] | None = None
 
     def snapshot(self) -> list[Sample]:
@@ -177,25 +180,23 @@ class LiveSampler:
         with self.lock:
             return list(self.samples)
 
-    def loaded_preset(self) -> tuple[bool, str | None]:
-        """Whether the API answers, and the loaded preset's validated name:
+    def loaded_profile(self) -> tuple[bool, str | None]:
+        """Whether the API answers, and the loaded profile's validated name:
         the router holds one loaded model, the first by name if it ever
-        reports several. Only a name that is a preset's reaches a URL."""
+        reports several. Only a name that is a profile's reaches a URL."""
         states = model_states(self.settings)
         if states is None:
             return False, None
-        loaded = sorted(name for name, state in states.items() if state == "loaded" and PRESET_NAME_RE.fullmatch(name))
+        loaded = sorted(name for name, state in states.items() if state == "loaded" and PROFILE_NAME_RE.fullmatch(name))
         return True, loaded[0] if loaded else None
 
     def scrape(self) -> Sample:
-        up, model = self.loaded_preset()
+        up, model = self.loaded_profile()
         sample = Sample(time.time(), up, model, False, None, None, None, None)
-        settled = up and model is not None and model == self.loaded
-        self.loaded = model
-        if not settled:
+        if model is None:
             self.previous = None
             return sample
-        body = http_get(f"{self.settings.service_url}/metrics?model={model}", timeout=LIVE_TIMEOUT)
+        body = http_get(f"{self.settings.service_url}/metrics?model={model}&autoload=false", timeout=LIVE_TIMEOUT)
         if body is None:
             self.previous = None
             return sample
@@ -209,7 +210,7 @@ class LiveSampler:
         if all(name in spec for name in SPEC_COUNTERS) and spec[SPEC_COUNTERS[1]] > 0:
             sample.acceptance = round(min(1.0, spec[SPEC_COUNTERS[0]] / spec[SPEC_COUNTERS[1]]), 3)
         # A rate needs both counters in this scrape and the previous one of
-        # the same preset; a counter that went backwards is a restart.
+        # the same profile; a counter that went backwards is a restart.
         complete = all(name in counters for name in LIVE_COUNTERS)
         if complete and self.previous and self.previous[0] == model and at > self.previous[2]:
             deltas = [counters[name] - self.previous[1][name] for name in LIVE_COUNTERS]

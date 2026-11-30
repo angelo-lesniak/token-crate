@@ -1,0 +1,8 @@
+schema = 1
+description = "A browser game in TypeScript, tested in real browsers"
+# A stack replaces LLM_FEATURES, so it lists the default coding, refs, and metrics too.
+# game-dev selects the orchestrating skill, which delegates through the
+# subagent tool of roles and keeps the project's state in work/; guard is
+# the loop guard such long runs need.
+features = ["coding", "refs", "metrics", "guard", "roles", "web", "browser"]
+skill_sets = ["game-dev"]

@@ -1,5 +1,4 @@
 {
-  "enableInstallTelemetry": false,
   "enableAnalytics": false,
   "defaultProjectTrust": "ask",
   "extensions": ["-builtin:mcp"],

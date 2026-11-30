@@ -16,9 +16,18 @@ from tokencrate import TokenCrateError, checkpins
 LLAMA_DIGEST = "8d" * 32
 BUN_DIGEST = "sha256:" + "cb" * 32
 # A pins.env as `env.load_pins` returns it: every pin in file order.
+LLAMA_TAGS = {
+    "LLAMA_CPP_CUDA_TAG": "server-cuda13-b{}",
+    "LLAMA_CPP_VULKAN_TAG": "server-vulkan-b{}",
+    "LLAMA_CPP_ROCM_TAG": "server-rocm-b{}",
+    "LLAMA_CPP_CPU_TAG": "server-b{}",
+}
 PINS = {
-    "LLAMA_CPP_TAG": "server-cuda13-b1",
-    "LLAMA_CPP_DIGEST": "a" * 64,
+    **{
+        name: value
+        for key, tag in LLAMA_TAGS.items()
+        for name, value in ((key, tag.format(1)), (key.removesuffix("_TAG") + "_DIGEST", "a" * 64))
+    },
     "PI_VERSION": "0.85.1",
     "OMP_VERSION": "18.1.18",
     "NODE_TAG": "24.21.0-trixie-slim",
@@ -31,6 +40,7 @@ PINS = {
     "GRAFANA_DIGEST": "e" * 64,
     "DCGM_EXPORTER_TAG": "4.6.1-4.8.4",
     "DCGM_EXPORTER_DIGEST": "f" * 64,
+    "PLAYWRIGHT_VERSION": "1.65.0",
     "CUDA_MIN_DRIVER_MAJOR": "580",
 }
 
@@ -39,8 +49,13 @@ def current(key: str, value: str) -> checkpins.Resolution:
     return checkpins.Resolution(key, value, value)
 
 
-def resolve(key: str, values: dict[str, str]) -> checkpins.Resolution:
-    return checkpins.RESOLVERS[key](values)
+def resolve(key: str, values: dict[str, str]):
+    return checkpins.RESOLVERS[checkpins.component_name(key)](values)
+
+
+def llama_tags(build: int) -> dict[str, str]:
+    """The four llama.cpp image pins at one build."""
+    return {key: tag.format(build) for key, tag in LLAMA_TAGS.items()}
 
 
 def releases(*builds: int) -> list[dict[str, str]]:
@@ -48,12 +63,15 @@ def releases(*builds: int) -> list[dict[str, str]]:
 
 
 class LlamaCppTests(unittest.TestCase):
-    def test_the_newest_build_with_an_image_of_the_pinned_family_wins(self) -> None:
-        values = {"LLAMA_CPP_TAG": "server-cuda13-b10800"}
+    def test_the_newest_build_with_an_image_of_every_pinned_family_wins(self) -> None:
+        values = llama_tags(10800)
         # The images are published for builds of their own, not for releases:
-        # the newest release (b10999) has none, b10997 has one. The walk goes
-        # build by build with one GHCR token for the whole check.
-        manifests = {"server-cuda13-b10997": b'{"mediaType": "index"}'}
+        # the newest release (b10999) has none, b10998 lacks the ROCm image,
+        # b10997 has all four. The walk goes build by build with one GHCR
+        # token for the whole check and stops a build at its first missing
+        # family.
+        manifests = {tag: f'{{"tag": "{tag}"}}'.encode() for tag in llama_tags(10997).values()}
+        manifests |= {tag: b"{}" for key, tag in llama_tags(10998).items() if key != "LLAMA_CPP_ROCM_TAG"}
         with (
             mock.patch.object(checkpins, "llama_cpp_release_builds", return_value=[10999, 10920, 10884]),
             mock.patch.object(checkpins, "ghcr_token", return_value="tok") as token,
@@ -61,56 +79,84 @@ class LlamaCppTests(unittest.TestCase):
                 checkpins, "ghcr_manifest", side_effect=lambda repo, tag, token: manifests.get(tag)
             ) as fetched,
         ):
-            result = resolve("LLAMA_CPP_TAG", values)
-        self.assertEqual((result.key, result.latest), ("LLAMA_CPP_TAG", "server-cuda13-b10997"))
+            results = resolve("LLAMA_CPP_CUDA_TAG", values)
         self.assertEqual(
-            result.notes, ("  llama.cpp build b10800 -> b10997: https://github.com/ggml-org/llama.cpp/releases",)
+            [(result.key, result.current, result.latest) for result in results],
+            [(key, values[key], tag) for key, tag in llama_tags(10997).items()],
+        )
+        self.assertEqual(
+            [result.notes for result in results],
+            [("  llama.cpp build b10800 -> b10997: https://github.com/ggml-org/llama.cpp/releases",), (), (), ()],
         )
         token.assert_called_once_with("ggml-org/llama.cpp")
         self.assertEqual(
-            fetched.call_args_list,
-            [mock.call("ggml-org/llama.cpp", f"server-cuda13-b{build}", "tok") for build in (10999, 10998, 10997)],
+            [call.args[1] for call in fetched.call_args_list],
+            [
+                "server-cuda13-b10999",
+                "server-cuda13-b10998",
+                "server-vulkan-b10998",
+                "server-rocm-b10998",
+                *llama_tags(10997).values(),
+            ],
         )
-        # The manifest that confirmed the image is the digest pasted beside the tag.
-        self.assertEqual(result.digest, hashlib.sha256(manifests["server-cuda13-b10997"]).hexdigest())
+        # The manifest that confirmed each image is the digest pasted beside its tag.
+        self.assertEqual(
+            [result.digest for result in results],
+            [hashlib.sha256(manifests[tag]).hexdigest() for tag in llama_tags(10997).values()],
+        )
 
-    def test_llama_cpp_is_current_when_no_newer_build_has_an_image(self) -> None:
-        values = {"LLAMA_CPP_TAG": "server-cuda13-b10920"}
+    def test_llama_cpp_is_current_when_no_newer_build_has_every_image(self) -> None:
+        values = llama_tags(10920)
         # A current pin fetches no token and no manifest: nothing is pasted for it.
         with (
             mock.patch.object(checkpins, "llama_cpp_release_builds", return_value=[10920, 10884]),
             mock.patch.object(checkpins, "ghcr_token") as token,
             mock.patch.object(checkpins, "ghcr_manifest") as fetched,
         ):
-            self.assertEqual(resolve("LLAMA_CPP_TAG", values).latest, "server-cuda13-b10920")
+            results = resolve("LLAMA_CPP_CPU_TAG", values)
+        self.assertEqual([result.latest for result in results], list(values.values()))
         token.assert_not_called()
         fetched.assert_not_called()
-        # Newer builds without the image leave the pin current; the walk stops at the pin.
+        # Newer builds without the images leave the pins current; the walk stops at the pin.
         with (
             mock.patch.object(checkpins, "llama_cpp_release_builds", return_value=[10925, 10920]),
             mock.patch.object(checkpins, "ghcr_token", return_value="tok"),
             mock.patch.object(checkpins, "ghcr_manifest", return_value=None) as fetched,
         ):
-            self.assertEqual(resolve("LLAMA_CPP_TAG", values).latest, "server-cuda13-b10920")
+            self.assertEqual([result.latest for result in resolve("LLAMA_CPP_CPU_TAG", values)], list(values.values()))
         self.assertEqual(len(fetched.call_args_list), 5)
         with mock.patch.object(checkpins, "llama_cpp_release_builds", return_value=[10884]):
             with self.assertRaisesRegex(TokenCrateError, "older than the current pin"):
-                resolve("LLAMA_CPP_TAG", values)
+                resolve("LLAMA_CPP_CPU_TAG", values)
         # A pin far behind with no image within the probe limit is a lookup failure, not "current".
         with (
             mock.patch.object(checkpins, "llama_cpp_release_builds", return_value=[10999, 10998]),
             mock.patch.object(checkpins, "ghcr_token", return_value="tok"),
             mock.patch.object(checkpins, "ghcr_manifest", return_value=None) as fetched,
         ):
-            with self.assertRaisesRegex(TokenCrateError, "none of the 60 builds below b10999 has a server-cuda13"):
-                resolve("LLAMA_CPP_TAG", {"LLAMA_CPP_TAG": "server-cuda13-b10"})
+            with self.assertRaisesRegex(
+                TokenCrateError,
+                r"none of the 60 builds below b10999 has an image of each family \(server-cuda13, server-vulkan, "
+                r"server-rocm, server\)",
+            ):
+                resolve("LLAMA_CPP_CPU_TAG", llama_tags(10))
         self.assertEqual(len(fetched.call_args_list), checkpins.LLAMA_CPP_PROBE_LIMIT)
 
-    def test_llama_cpp_rejects_an_unsupported_or_missing_pin(self) -> None:
-        with self.assertRaisesRegex(TokenCrateError, "unsupported current LLAMA_CPP_TAG: v255-cuda13-b10920"):
-            resolve("LLAMA_CPP_TAG", {"LLAMA_CPP_TAG": "v255-cuda13-b10920"})
-        with self.assertRaisesRegex(TokenCrateError, "pins.env has no value for LLAMA_CPP_TAG"):
-            resolve("LLAMA_CPP_TAG", {})
+    def test_llama_cpp_rejects_an_unsupported_missing_or_split_pin(self) -> None:
+        with self.assertRaisesRegex(TokenCrateError, "unsupported current LLAMA_CPP_CUDA_TAG: v255-cuda13-b10920"):
+            resolve("LLAMA_CPP_CUDA_TAG", {**llama_tags(10920), "LLAMA_CPP_CUDA_TAG": "v255-cuda13-b10920"})
+        with self.assertRaisesRegex(TokenCrateError, "pins.env has no value for LLAMA_CPP_CUDA_TAG"):
+            resolve("LLAMA_CPP_CUDA_TAG", {})
+        with self.assertRaisesRegex(TokenCrateError, "the llama.cpp pins name different builds"):
+            resolve("LLAMA_CPP_CUDA_TAG", {**llama_tags(10920), "LLAMA_CPP_CPU_TAG": "server-b10921"})
+        # The CPU image's tag has no family between `server` and the build.
+        self.assertEqual(
+            checkpins.LLAMA_CPP_TAG_RE.fullmatch("server-b12182").group("family", "build"), ("server", "12182")
+        )
+        self.assertEqual(
+            checkpins.LLAMA_CPP_TAG_RE.fullmatch("server-cuda13-b12182").group("family", "build"),
+            ("server-cuda13", "12182"),
+        )
 
     def test_the_release_list_is_read_newest_first_from_the_releases_api(self) -> None:
         payload = releases(10884, 10920) + [{"tag_name": "gguf-v0.4.0"}, "junk"]
@@ -177,6 +223,10 @@ class RegistryResolverTests(unittest.TestCase):
             result = resolve("OMP_VERSION", {"OMP_VERSION": "18.1.18"})
         self.assertIn("registry.npmjs.org/@oh-my-pi%2Fpi-coding-agent/latest", request.call_args.args[0])
         self.assertEqual(result.latest, result.current)
+        with mock.patch.object(checkpins, "request_json", return_value={"version": "1.66.0"}) as request:
+            result = resolve("PLAYWRIGHT_VERSION", {"PLAYWRIGHT_VERSION": "1.65.0"})
+        self.assertIn("registry.npmjs.org/@playwright%2Ftest/latest", request.call_args.args[0])
+        self.assertEqual(result.latest, "1.66.0")
 
     def test_pi_notes_the_pi_the_newest_pi_web_pins(self) -> None:
         def registry(pi_web: dict | Exception):
@@ -190,8 +240,8 @@ class RegistryResolverTests(unittest.TestCase):
             return answer
 
         cases = {
-            "pi-web 0.20.0 pins pi 0.87.0: upgrade the pi-web set to it with PI_VERSION": {"version": "0.20.0"},
-            "pi-web 0.19.0 pins pi 0.86.0: raise PI_VERSION only to 0.86.0, with the pi-web set upgraded to 0.19.0": {
+            "pi-web 0.20.0 pins pi 0.87.0: upgrade the pi-web UI to it with PI_VERSION": {"version": "0.20.0"},
+            "pi-web 0.19.0 pins pi 0.86.0: raise PI_VERSION only to 0.86.0, with the pi-web UI upgraded to 0.19.0": {
                 "version": "0.19.0"
             },
             "pi-web 0.18.0, its newest release, pins pi 0.85.1: keep PI_VERSION until pi-web pins a newer pi": {
@@ -325,7 +375,8 @@ class RegistryResolverTests(unittest.TestCase):
 
 class ReportTests(unittest.TestCase):
     def test_the_component_names_are_derived_from_the_pin_keys(self) -> None:
-        names = [checkpins.component_name(key) for key in PINS if not key.endswith("_DIGEST")]
+        names = list(dict.fromkeys(checkpins.component_name(key) for key in PINS if not key.endswith("_DIGEST")))
+        # The four llama.cpp image pins are one component, which moves together.
         self.assertEqual(
             names,
             [
@@ -337,29 +388,32 @@ class ReportTests(unittest.TestCase):
                 "victoriametrics",
                 "grafana",
                 "dcgm-exporter",
+                "playwright",
                 "cuda-min-driver-major",
             ],
         )
-        # Every resolver is keyed by a pin the shipped file has.
-        self.assertTrue(set(checkpins.RESOLVERS) <= set(PINS))
+        # Every resolver is keyed by a component of the shipped file.
+        self.assertTrue(set(checkpins.RESOLVERS) <= set(names))
 
     def test_reports_every_pin_and_a_paste_block_for_the_newer_ones(self) -> None:
         resolutions = {
-            "LLAMA_CPP_TAG": checkpins.Resolution(
-                "LLAMA_CPP_TAG",
-                "server-cuda13-b1",
-                "server-cuda13-b2",
-                ("  llama.cpp build b1 -> b2: https://example/llama.cpp",),
-                LLAMA_DIGEST,
+            "llama-cpp": tuple(
+                checkpins.Resolution(
+                    key,
+                    PINS[key],
+                    tag,
+                    ("  llama.cpp build b1 -> b2: https://example/llama.cpp",) if index == 0 else (),
+                    LLAMA_DIGEST,
+                )
+                for index, (key, tag) in enumerate(llama_tags(2).items())
             ),
-            "PI_VERSION": checkpins.Resolution(
-                "PI_VERSION", "0.85.1", "0.86.0", ("  Package history: https://npm/pi",)
-            ),
-            "OMP_VERSION": current("OMP_VERSION", "18.1.18"),
-            "NODE_TAG": current("NODE_TAG", "24.21.0-trixie-slim"),
-            "BUN_TAG": current("BUN_TAG", "1.4.2-slim"),
-            "VICTORIAMETRICS_TAG": current("VICTORIAMETRICS_TAG", "v1.152.0"),
-            "GRAFANA_TAG": current("GRAFANA_TAG", "13.2.2"),
+            "pi": checkpins.Resolution("PI_VERSION", "0.85.1", "0.86.0", ("  Package history: https://npm/pi",)),
+            "omp": current("OMP_VERSION", "18.1.18"),
+            "node": current("NODE_TAG", "24.21.0-trixie-slim"),
+            "bun": current("BUN_TAG", "1.4.2-slim"),
+            "victoriametrics": current("VICTORIAMETRICS_TAG", "v1.152.0"),
+            "grafana": current("GRAFANA_TAG", "13.2.2"),
+            "playwright": current("PLAYWRIGHT_VERSION", "1.65.0"),
         }
         resolvers = {key: mock.Mock(return_value=resolution) for key, resolution in resolutions.items()}
         with (
@@ -370,7 +424,8 @@ class ReportTests(unittest.TestCase):
 
         self.assertEqual(
             output,
-            "llama-cpp: server-cuda13-b1 -> server-cuda13-b2\n"
+            "llama-cpp: server-cuda13-b1, server-vulkan-b1, server-rocm-b1, server-b1 -> "
+            "server-cuda13-b2, server-vulkan-b2, server-rocm-b2, server-b2\n"
             "  llama.cpp build b1 -> b2: https://example/llama.cpp\n"
             "pi: 0.85.1 -> 0.86.0\n"
             "  Package history: https://npm/pi\n"
@@ -382,12 +437,19 @@ class ReportTests(unittest.TestCase):
             # The pins without a resolver are rows too, so the coverage of
             # the check is its output.
             "dcgm-exporter: 4.6.1-4.8.4 (no resolver; look it up by hand)\n"
+            "playwright: 1.65.0 (latest eligible)\n"
             "cuda-min-driver-major: 580 (no resolver; look it up by hand)\n"
             "\n"
             "Paste into pins.env:\n"
             # The digest belongs to the tag above it; a version pin has none.
-            "LLAMA_CPP_TAG=server-cuda13-b2\n"
-            f"LLAMA_CPP_DIGEST={LLAMA_DIGEST}\n"
+            "LLAMA_CPP_CUDA_TAG=server-cuda13-b2\n"
+            f"LLAMA_CPP_CUDA_DIGEST={LLAMA_DIGEST}\n"
+            "LLAMA_CPP_VULKAN_TAG=server-vulkan-b2\n"
+            f"LLAMA_CPP_VULKAN_DIGEST={LLAMA_DIGEST}\n"
+            "LLAMA_CPP_ROCM_TAG=server-rocm-b2\n"
+            f"LLAMA_CPP_ROCM_DIGEST={LLAMA_DIGEST}\n"
+            "LLAMA_CPP_CPU_TAG=server-b2\n"
+            f"LLAMA_CPP_CPU_DIGEST={LLAMA_DIGEST}\n"
             "PI_VERSION=0.86.0\n",
         )
         for resolver in resolvers.values():
@@ -400,7 +462,7 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(
                 checkpins.check("dcgm-exporter", PINS), "dcgm-exporter: 4.6.1-4.8.4 (no resolver; look it up by hand)\n"
             )
-        resolvers = {"NODE_TAG": mock.Mock(return_value=current("NODE_TAG", "24.21.0-trixie-slim"))}
+        resolvers = {"node": mock.Mock(return_value=current("NODE_TAG", "24.21.0-trixie-slim"))}
         with mock.patch.dict(checkpins.RESOLVERS, resolvers, clear=True):
             output = checkpins.check(
                 "all", {"NODE_TAG": "24.21.0-trixie-slim", "NODE_DIGEST": "b" * 64, "CUDA_MIN_DRIVER_MAJOR": "580"}
@@ -412,39 +474,41 @@ class ReportTests(unittest.TestCase):
             "The resolved pins are the latest eligible.\n",
         )
 
-    def test_model_sets_waiting_for_a_newer_build_are_listed_under_llama_cpp(self) -> None:
-        newer = checkpins.Resolution(
-            "LLAMA_CPP_TAG", "server-cuda13-b1", "server-cuda13-b2", ("  llama.cpp build b1 -> b2: x",)
+    def test_weights_catalog_waiting_for_a_newer_build_are_listed_under_llama_cpp(self) -> None:
+        newer = tuple(
+            checkpins.Resolution(key, PINS[key], tag, ("  llama.cpp build b1 -> b2: x",) if index == 0 else ())
+            for index, (key, tag) in enumerate(llama_tags(2).items())
         )
-        waits = ("model set glm waits for an unreleased llama.cpp build (pinned: b1)",)
-        with mock.patch.dict(checkpins.RESOLVERS, {"LLAMA_CPP_TAG": mock.Mock(return_value=newer)}, clear=True):
+        waits = ("weights glm waits for an unreleased llama.cpp build (pinned: b1)",)
+        with mock.patch.dict(checkpins.RESOLVERS, {"llama-cpp": mock.Mock(return_value=newer)}, clear=True):
             output = checkpins.check("llama-cpp", PINS, waits=waits)
         self.assertTrue(
             output.startswith(
-                "llama-cpp: server-cuda13-b1 -> server-cuda13-b2\n"
+                "llama-cpp: server-cuda13-b1, server-vulkan-b1, server-rocm-b1, server-b1 -> "
+                "server-cuda13-b2, server-vulkan-b2, server-rocm-b2, server-b2\n"
                 "  llama.cpp build b1 -> b2: x\n"
-                "  model set glm waits for an unreleased llama.cpp build (pinned: b1)\n"
+                "  weights glm waits for an unreleased llama.cpp build (pinned: b1)\n"
                 "\nPaste into pins.env:\n"
             ),
             output,
         )
-        resolvers = {"LLAMA_CPP_TAG": mock.Mock(return_value=current("LLAMA_CPP_TAG", "server-cuda13-b1"))}
+        resolvers = {"llama-cpp": mock.Mock(return_value=tuple(current(key, PINS[key]) for key in LLAMA_TAGS))}
         with mock.patch.dict(checkpins.RESOLVERS, resolvers, clear=True):
             output = checkpins.check("llama-cpp", PINS, waits=waits)
         self.assertEqual(
             output,
-            "llama-cpp: server-cuda13-b1 (latest eligible)\n"
-            "  model set glm waits for an unreleased llama.cpp build (pinned: b1)\n"
+            "llama-cpp: server-cuda13-b1, server-vulkan-b1, server-rocm-b1, server-b1 (latest eligible)\n"
+            "  weights glm waits for an unreleased llama.cpp build (pinned: b1)\n"
             "pins.env has the latest eligible pins.\n",
         )
         # The wait concerns the llama.cpp pin only.
-        resolvers = {"NODE_TAG": mock.Mock(return_value=current("NODE_TAG", "24.21.0-trixie-slim"))}
+        resolvers = {"node": mock.Mock(return_value=current("NODE_TAG", "24.21.0-trixie-slim"))}
         with mock.patch.dict(checkpins.RESOLVERS, resolvers, clear=True):
-            self.assertNotIn("model set", checkpins.check("node", PINS, waits=waits))
+            self.assertNotIn("weights", checkpins.check("node", PINS, waits=waits))
 
     def test_reports_latest_eligible_pins_without_a_paste_block(self) -> None:
         resolver = mock.Mock(return_value=current("NODE_TAG", "24.21.0-trixie-slim"))
-        with mock.patch.dict(checkpins.RESOLVERS, {"NODE_TAG": resolver}, clear=True):
+        with mock.patch.dict(checkpins.RESOLVERS, {"node": resolver}, clear=True):
             output = checkpins.check("node", PINS)
         resolver.assert_called_once_with(PINS)
         self.assertEqual(
@@ -458,8 +522,8 @@ class ReportTests(unittest.TestCase):
         # exception carries the report so the command can print it and
         # still exit with a failure.
         resolvers = {
-            "PI_VERSION": mock.Mock(return_value=checkpins.Resolution("PI_VERSION", "0.85.1", "0.86.0")),
-            "NODE_TAG": mock.Mock(side_effect=TokenCrateError("later source failed")),
+            "pi": mock.Mock(return_value=checkpins.Resolution("PI_VERSION", "0.85.1", "0.86.0")),
+            "node": mock.Mock(side_effect=TokenCrateError("later source failed")),
         }
         with (
             mock.patch.dict(checkpins.RESOLVERS, resolvers, clear=True),
@@ -509,11 +573,11 @@ class ReportTests(unittest.TestCase):
     def test_rejects_an_unknown_component_before_resolving(self) -> None:
         resolver = mock.Mock()
         with (
-            mock.patch.dict(checkpins.RESOLVERS, {"NODE_TAG": resolver}, clear=True),
+            mock.patch.dict(checkpins.RESOLVERS, {"node": resolver}, clear=True),
             self.assertRaisesRegex(
                 TokenCrateError,
                 "unknown pin component 'rust'; choose from: llama-cpp, pi, omp, node, bun, "
-                "victoriametrics, grafana, dcgm-exporter, cuda-min-driver-major, all",
+                "victoriametrics, grafana, dcgm-exporter, playwright, cuda-min-driver-major, all",
             ),
         ):
             checkpins.check("rust", PINS)

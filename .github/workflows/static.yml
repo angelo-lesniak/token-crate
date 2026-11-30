@@ -22,9 +22,21 @@ jobs:
           python-version: "3.11"
 
       # ShellCheck comes with the runner image; strict mode fails the run
-      # if it is missing.
+      # if it is missing. The refs extension's tests drive ripgrep, taken
+      # from its release by version and checksum, so no package mirror is
+      # needed.
       - name: Install static tools
-        run: python3 -m pip install -r requirements-dev.txt
+        env:
+          RIPGREP_VERSION: 16.0.0
+          RIPGREP_SHA256: 54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
+        run: |
+          python3 -m pip install -r requirements-dev.txt
+          name=ripgrep-$RIPGREP_VERSION-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/BurntSushi/ripgrep/releases/download/$RIPGREP_VERSION/$name.tar.gz"
+          echo "$RIPGREP_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP" "$name/rg"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
 
       - name: Run project checks
         # The runner checks out only tracked files, so this is also the proof
@@ -35,7 +47,7 @@ jobs:
         run: bash tests/static.sh
 
       - name: Lint Dockerfiles
-        # The pi Dockerfile the gate rendered above (the empty agent-set
+        # The pi Dockerfile the gate rendered above (the empty feature
         # selection) is the artifact the pi image builds from.
         run: |
           for dockerfile in services/llama/Dockerfile services/agents/Dockerfile build/agents/pi/*/Dockerfile; do

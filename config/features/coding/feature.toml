@@ -1,0 +1,38 @@
+schema = 1
+description = "The pi coding extensions: pi-lens code intelligence, plan mode, and the advisor"
+# Edits go through pi's own edit tool: hashline anchors add 10 KB to every
+# request, and oh-my-pi turns its own off for Qwen 3.8 and GLM-5.3-Flash.
+# pi names an extension that fails to load, but exits 0 either way.
+check = [
+  'out=$(pi --list-models 2>&1)',
+  'if grep -F "Failed to load extension" <<<"$out"; then exit 1; fi',
+  'echo "pi loads pi-lens, plan mode, and the advisor"',
+]
+pi_packages = [
+  "node_modules/pi-lens",
+  "node_modules/@narumitw/pi-plan-mode",
+  "node_modules/@juicesharp/rpiv-advisor",
+]
+note = "Fix the errors pi-lens reports after an edit. To find a symbol's definition or callers, or to rename or restructure code across files, call `pi_lens_activate_tools`, then `lsp_navigation` or `ast_grep_replace`."
+
+[npm]
+omit_peer = true
+
+# pi-lens's effective_config tool only describes pi-lens's own settings.
+# The project and module reports are orientation reports from pi-lens's
+# review graph; their schemas would go out with every request.
+[pi_lens.tools.effective_config]
+enabled = false
+
+[pi_lens.tools.project_report]
+enabled = false
+
+[pi_lens.tools.module_report]
+enabled = false
+
+# pi-lens starts typescript-language-server with the tsserver path alone,
+# so tsserver's typings installer would fetch types-registry and @types/*
+# from registry.npmjs.org, naming the project's dependencies, in a session
+# with a route out; pi-lens merges this into its initialize request.
+[pi_lens.lsp.serverOverrides.typescript.initializationOptions]
+disableAutomaticTypingAcquisition = true

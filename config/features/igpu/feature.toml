@@ -1,0 +1,37 @@
+schema = 1
+description = "The host's AMD integrated GPU in the agent container: Vulkan on RADV, on the virtual display of `display` too, OpenGL on Zink for programs that set GALLIUM_DRIVER=zink, and a Playwright configuration that runs Chromium's WebGPU on it"
+brings = "AMD iGPU: Vulkan on RADV"
+# A start passes the one render node whose PCI vendor is AMD's and refuses
+# without one (session.render_node); no other GPU reaches the container.
+render_node = "amd"
+# What renders on the iGPU is shown in a window, and display brings Mesa's
+# RADV and Zink drivers (mesa-vulkan-drivers, libgl1-mesa-dri) with Xvfb.
+requires = ["display"]
+# The browser feature's Chromium renders WebGL on Vulkan's first device;
+# igpu.json adds the two flags beside which Dawn chose the iGPU for WebGPU.
+build = [
+  "install -D -m 0644 igpu.json /etc/playwright/igpu.json",
+]
+# Only the AMD node and no NVIDIA device is in the container; Vulkan's
+# first device is RADV, and vkgears draws in a window on Xvfb (RADV
+# presents there only through the software WSI the environment sets);
+# Zink on RADV is available to a program that asks for it. The trap ends
+# every display run when a line fails, so none outlives the check.
+check = [
+  '''trap 'tokencrate-display stop >/dev/null 2>&1 || true' EXIT''',
+  'test "$(ls /dev/dri | grep -c .)" = 1 && test -c /dev/dri/renderD*',
+  'test -z "$(compgen -G "/dev/nvidia*")"',
+  'ffmpeg -v verbose -init_hw_device vulkan -f lavfi -i nullsrc=d=0.04 -f null - 2>&1 | grep "Device 0 selected: AMD" >/dev/null',
+  'tokencrate-display run -- vkgears >/dev/null',
+  'tokencrate-display capture vkgears.png >/dev/null; test "$(magick identify -format %k vkgears.png)" -gt 2',
+  'tokencrate-display stop >/dev/null',
+  'tokencrate-display run --wait -- sh -c "GALLIUM_DRIVER=zink glxinfo -B | grep -q \"OpenGL renderer string: zink .*RADV\"" >/dev/null',
+  'echo "$(ls /dev/dri) is the only GPU node; Vulkan selects RADV and draws windows on Xvfb, and OpenGL on Zink runs on RADV"',
+]
+note = "Vulkan runs on the AMD iGPU, in windows too. OpenGL stays on the CPU; `GALLIUM_DRIVER=zink` moves it to the iGPU but blanks captures of its windows: only for programs that save their own frames. Chromium renders WebGL on it; WebGPU: `--config=/etc/playwright/igpu.json`."
+
+# Xvfb has no DRI3, so RADV presents through its software WSI. OpenGL is
+# not moved: Zink renders on RADV, but its windows' content never reaches
+# Xvfb, so X captures of them are blank.
+[env]
+MESA_VK_WSI_DEBUG = "sw"

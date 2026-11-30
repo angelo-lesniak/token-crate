@@ -8,33 +8,35 @@ read-only and Linux capabilities are dropped.
 
 | Agent | Command | What it is |
 | --- | --- | --- |
-| pi | `bash bin/tokencrate agent pi` | A coding agent with the [agent sets](agent-sets.md) you select |
+| pi | `bash bin/tokencrate agent pi` | A coding agent with the [features](features.md) you select |
 | oh-my-pi | `bash bin/tokencrate agent omp` | A fork of pi with built-in tools |
 
 Both agents read the same skills, the same `AGENTS.md` in your project,
-and the same model list. The list has one entry per preset that could
+and the same model list. The list has one entry per profile that could
 load when `up` last ran: its model files were downloaded and it passed
-the [build gate](models.md#build-gate). After you download a model set
-or open the gate for a preset, run `up` again to add it to the list.
-The preset in `LLM_DEFAULT_PRESET` is the model they start with.
+the [build gate](models.md#build-gate). After you download weights
+or open the gate for a profile, run `up` again to add it to the list.
+The profile in `LLM_DEFAULT_PROFILE` is the model they start with.
 
 pi compacts a conversation when less than `compaction.reserveTokens`
 of the slot is left, and keeps the last `keepRecentTokens` of it
 verbatim. [The settings](../config/agents/pi/settings.json) size both
-for a 128K slot: the reserve holds a 16K reply plus the margin pi keeps,
-and pi shortens a longer reply near the end of the slot to what fits.
+for slots of 128K and more: the reserve holds a 16K reply plus the
+margin pi keeps, and pi shortens a longer reply near the end of the slot
+to what fits.
 The entrypoint caps each at a quarter of a smaller slot, unless
-`compaction.modelOverrides` names the preset (`tokencrate/<preset>`).
+`compaction.modelOverrides` names the profile (`tokencrate/<profile>`).
 pi also sends a reasoning budget with every request (pi's
 `thinkingBudgets`, 16,384 tokens at `xhigh`), which llama-server ends
 the reasoning at; pi lowers it to leave at least 1,024 tokens for the
 answer, so a reply or a compaction summary near the end of the slot
 keeps room for its answer.
 
-When compaction becomes frequent, run [`stats`](cli.md#stats): its
-Preset fit table compares the context of each request in your sessions,
-tool schemas and global context included, with the slot of every
-loadable preset.
+A compaction near the end of a 128K slot takes about a minute. When
+compaction becomes frequent, run
+[`stats`](cli.md#stats): its Profile fit table compares the context of
+each request in your sessions, tool schemas and global context included,
+with the slot of every loadable profile.
 
 ## What the container can and cannot do
 
@@ -45,13 +47,22 @@ loadable preset.
   which decides what your next container runs. [`agent`](cli.md#agent)
   lists the directories the wrapper refuses.
 - It can run any command installed in the image, Git and curl included,
-  and in the pi image the tools of the selected [agent
-  sets](agent-sets.md). It cannot install system packages; a set is how
-  a package gets into the image.
+  and in the pi image the tools of the selected
+  [features](features.md). It cannot install system packages; a feature
+  is how a package gets into the image.
 - It has no route out, resolves no internet names, and reaches no browser
   UI by default ([Networks](privacy.md#networks) says which containers
   share a network). Its other host inputs are read-only: agent settings,
   its model list, and the skills.
+- It has no GPU or other hardware device, except with the
+  [`igpu`](features.md#igpu) feature: then it can open the AMD GPU's
+  render node, so the host kernel's amdgpu driver runs its commands, and
+  a flaw in that driver is reachable from the container. A render node
+  offers rendering and compute, not mode setting. Isolation from the
+  host's other GPU clients, the desktop included, is the driver's, and a
+  GPU hang or reset can disturb the host's display. When the node is not
+  open to everyone, rootless Podman passes it with `keep-groups`, which
+  keeps all your supplementary groups for access to the mounted files.
 - It reads the skills and any `AGENTS.md` inside the project, so a cloned
   repository can instruct the agent. Project-local code runs inside the
   container as soon as the agent loads it. With the shipped
@@ -77,8 +88,8 @@ the session then reaches.
 
 ## Cloud providers
 
-`agent pi --cloud` and `ui <set> --cloud` offer cloud models beside the
-local preset. The keys live in the file that `LLM_CLOUD_KEYS_FILE`
+`agent pi --cloud` and `ui <name> --cloud` offer cloud models beside the
+local profile. The keys live in the file that `LLM_CLOUD_KEYS_FILE`
 names; the wrapper mounts it read-only into that one session or UI and
 never opens it. Start from the template, which lists the variables the
 pinned pi reads for single-key providers:
@@ -93,14 +104,15 @@ lines starting with `#` are skipped, and matching quotes around a value
 are removed. The container's entrypoint exports each key without
 expanding anything. It refuses a line with a carriage return and a name
 the agent image owns, such as `PATH`, `LD_*`, `TOKENCRATE_*`, a
-telemetry switch, or the memory sets' `PI_MEMORY_*` and `HINDSIGHT_*`;
+telemetry switch, or the memory features' `PI_MEMORY_*` and `HINDSIGHT_*`;
 the refusal names the line and the variable, and the `case` list in
 [`entrypoint.sh`](../services/agents/entrypoint.sh) is the full set.
 
-A session starts on the local preset; pick a cloud model with `/model`,
-or start on one with `-- --model <provider>/<model>`. The `roles` set's
-planner and reviewer run on the session's model, its scout and worker
-on the local preset. A provider is offered as soon as its key variable
+A session starts on the local profile; pick a cloud model with `/model`,
+or start on one with `-- --model <provider>/<model>`. The `roles` feature's
+orchestrator and reviewer run on the session's model, its scout and
+worker on the local profile, unless `work/PROJECT.md` names a model for
+the role ([Long projects](projects.md)). A provider is offered as soon as its key variable
 is set, with the regional and plan variants that read the same
 variable; `HF_TOKEN` in the file enables pi's Hugging Face provider.
 The wrapper does not set up a provider that needs a login or a second
@@ -129,30 +141,100 @@ Use `--cloud` only in a project you trust:
   reason, an oh-my-pi session with `--egress` in a project whose `.env`
   holds a provider key reaches that provider.
 
+### Without a local model
+
+On a host that cannot run llama.cpp, set `LLM_MODEL_SERVER=false` in
+`.env`: no model server starts, `up` is not needed, and pi with its
+features, stacks, skills, and browser UIs runs on cloud models only.
+Every `agent pi` and `ui` start then needs `--cloud` and the keys file
+above. pi starts on its own default model of the first provider with a
+key, `/model` or `-- --model <provider>/<model>` picks another, and
+every `roles` subagent runs on the session's model. What needs the
+local model is refused: oh-my-pi, the judge service, the memory server
+(so `--memory` with the `hindsight` feature), the dashboard, and the
+commands [CLI reference](cli.md) lists.
+
 ## Skills
 
 Skills follow the Agent Skills standard: a directory with a `SKILL.md`
 whose frontmatter carries `name` and `description`. Agents read the
-description at start and load the body only when a task matches.
-TokenCrate links two sources into `~/.agents/skills` in every agent
-container:
+description at start and load the body only when a task matches. Every
+start of pi or oh-my-pi (`agent`, `ui`, `smoke --agent`) links the
+selected skills, and no others, into `~/.agents/skills`.
 
-- the skill sets that `LLM_SKILL_SETS` names, fetched by [`skills
-  fetch`](cli.md#skills) into `LLM_SKILLS_DIR/<set>/<skill>` and pinned
-  by the manifests in `config/skill-sets/`; `skills list` prints the
-  shipped sets;
-- your private skills in `LLM_LOCAL_SKILLS_DIR/<skill>`, always loaded
-  and not committed.
+Skills come from sources:
+
+- A skill source, `config/skill-sources/<source>.toml`, pins skills of
+  one public repository at one commit, each with the tree digest of its
+  directory. A skill's `requires` names the skills of its source that it
+  calls; selecting the skill selects them too. The shipped sources are:
+  - `pocock` ([mattpocock/skills](https://github.com/mattpocock/skills)):
+    engineering and productivity skills.
+  - `skill-crate` ([SkillCrate](https://github.com/angelo-lesniak/skill-crate)):
+    orchestration, documentation, game design, and UX design.
+  - `playwright` ([microsoft/playwright](https://github.com/microsoft/playwright)):
+    `playwright-cli`, which the `browser` feature names.
+  - `superpowers` ([obra/superpowers](https://github.com/obra/superpowers)):
+    `verification-before-completion`, which allows no success claim
+    without a command run to prove it. `orchestrating` has the same rule,
+    so the skill is for a session without `orchestrating`.
+  - `anthropic` ([anthropics/skills](https://github.com/anthropics/skills)):
+    `frontend-design`, for a landing or marketing page, and `mcp-builder`,
+    for writing an MCP server. `frontend-design` and `ux-design` give
+    opposite advice for an app, so select one of them. `mcp-builder`
+    fetches the SDK documentation, which needs `--egress`; its evaluation
+    step installs Python packages and calls the Anthropic API, so it runs
+    only in a `--cloud` session with an Anthropic key.
+
+  No shipped skill set selects the `superpowers` or `anthropic` skills;
+  select them with `LLM_SKILLS` or `--skills`.
+- Your private skills, one directory each in
+  `LLM_LOCAL_SKILLS_DIR/<skill>`, form the source `local`. They are
+  never fetched or committed, and load only when selected.
+
+A skill set, `config/skill-sets/<set>.toml` or a private one in
+`local/skill-sets/`, names `<source>/<skill>` entries for one use case.
+The shipped skill sets are `core`, the default, with `orchestrating`;
+`poc`, for a throwaway prototype; and `game-dev`, for game development.
+`skill-sets list` prints their skills, and `skills list` every skill
+with its state.
+
+A start selects the members of the skill sets in `LLM_SKILL_SETS`, the
+skills in `LLM_SKILLS`, each written `<skill>` or `<source>/<skill>`
+(`local/<skill>` for a private one), and the skills its pi features name
+(the `skills` key of [Write a feature](features.md#write-a-feature)),
+plus every skill they require. `--skills` or `--skill-sets` replaces both
+settings for that start, so it loads what you type and the features'
+skills; `--skills ''` loads only the features' skills and what they
+require:
+
+```bash
+bash bin/tokencrate agent pi --skill-sets poc --skills tdd --dir ~/src/my-project
+```
+
+A [stack](features.md#stacks) selects skill sets and skills together
+with features; `--stack` takes the place of all three flags.
+
+A bare name that several sources hold is refused with the candidates,
+and so are two selected skills with the same name: agents know a skill
+by its name, so one would hide the other.
+
+A start fetches, on the host, each selected skill missing from
+`LLM_SKILLS_DIR/<source>/<skill>`, from a Git host listed in
+`config/skill-sources/allowed-git-hosts.txt`. When every selected skill
+is present, the start makes no network access for skills. A skill whose
+copy differs from its pin is used with a warning that names the [`skills
+fetch`](cli.md#skills) command to update it. A missing skill whose fetch
+fails refuses the start, naming the skill.
 
 The whole fetched-skills directory is mounted read-only, so unselected
-sets remain readable by agent tools. A skill's name must be unique
-across both sources and match its frontmatter `name`; the container
-refuses to start otherwise.
+skills remain readable by agent tools. A skill's directory name must
+match its frontmatter `name`; the container refuses to start otherwise.
 
 ## Memory between sessions
 
 `agent pi --memory project` keeps the store of the `memory` and
-`hindsight` sets for the project, `--memory global` one store for all
+`hindsight` features for the project, `--memory global` one store for all
 projects. Without `--memory`, and in a browser UI, the `memory` store
 lasts until the container stops and `hindsight` is inert.
 
@@ -169,7 +251,7 @@ sessions can read and change a bank.
 
 ## MCP servers
 
-The `mcp` set turns on pi's MCP client. Add a server to the project's
+The `mcp` feature turns on pi's MCP client. Add a server to the project's
 `.pi/mcp.json`, which pi reads after you accept the trust prompt;
 `~/.pi/agent/mcp.json` is lost when the container stops. Use `deferred`
 exposure: it declares one `tool_search` tool, where pi's default
@@ -179,14 +261,15 @@ exposure: it declares one `tool_search` tool, where pi's default
 { "mcpServers": { "<name>": { "command": "<command>", "args": [], "exposure": "deferred" } } }
 ```
 
-A stdio server's command runs in the container, so an [agent
-set](agent-sets.md#write-a-set) must install it in the image; `npx` and
-remote servers need `--egress`.
+A stdio server's command runs in the container, so a
+[feature](features.md#write-a-feature) must install it in the image;
+`npx` and remote servers need `--egress`.
 
 ## Browser UIs
 
-`bash bin/tokencrate ui <set>` starts a browser UI for pi
-([`ui`](cli.md#ui) lists its options). The shipped UI set is `pi-web`:
+`bash bin/tokencrate ui <name>` starts a browser UI for pi, and
+`ui list` prints the UIs ([`ui`](cli.md#ui) lists the options). The
+shipped UI is `pi-web`:
 [agegr's pi-web](https://github.com/agegr/pi-web), with a session tree,
 a file browser, Git diffs, and a terminal. The UI runs inside a pi
 container, opens the project `ui` names, and shares its pi transcripts
@@ -199,9 +282,9 @@ says who can reach it. Extension dialogs appear in the browser.
 ## Use three clients with one model
 
 A terminal pi, a terminal oh-my-pi, and pi-web can work on one project
-at once. Start each with the same `--preset` and `--dir`, and give
+at once. Start each with the same `--profile` and `--dir`, and give
 each client its own conversation: concurrent writes to one conversation
-are not safe. On a preset with one slot, their requests queue.
+are not safe. On a profile with one slot, their requests queue.
 
 ## Agent configuration
 

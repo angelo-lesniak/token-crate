@@ -1,0 +1,22 @@
+{
+  "extensions": {
+    "guard": ["*"],
+    "metrics": ["*"],
+    "coding": ["node_modules/pi-lens"],
+    "refs": ["*"],
+    "search": ["*"],
+    "debug": ["*"]
+  },
+  "tools": {
+    "scout": {
+      "search": ["web_search", "fetch_content", "get_search_content"]
+    },
+    "worker": {
+      "coding": ["lens_diagnostics"],
+      "debug": ["debug"]
+    },
+    "reviewer": {
+      "coding": ["lens_diagnostics"]
+    }
+  }
+}

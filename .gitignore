@@ -15,7 +15,7 @@ local/
 reports/
 
 build/
-config/agent-sets/*/node_modules/
+config/features/*/node_modules/
 
 __pycache__/
 *.py[cod]

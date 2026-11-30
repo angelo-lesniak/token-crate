@@ -9,6 +9,5 @@
   "titleGenerationUseLLM": false,
   "titleGenerationUseFirstLine": true,
   "pdfAsImage": false,
-  "jsSandboxEnabled": false,
   "backend_sampling": true
 }

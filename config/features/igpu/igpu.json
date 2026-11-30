@@ -1,0 +1,7 @@
+{
+  "browser": {
+    "launchOptions": {
+      "args": ["--enable-features=Vulkan", "--enable-unsafe-webgpu"]
+    }
+  }
+}

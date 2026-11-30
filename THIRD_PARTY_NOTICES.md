@@ -11,16 +11,19 @@ upstream software under its own licenses:
   (`@earendil-works/pi-coding-agent`, MIT) or oh-my-pi
   (`@oh-my-pi/pi-coding-agent`, MIT with vendored components under their own
   licenses);
-- the pi image adds what its selected agent sets pin, listed below; a
-  private set under `local/agent-sets` is the user's own.
+- the pi image adds what its selected features and its UI pin, listed
+  below; a private feature or UI under `local/` is the user's own.
 
-| Set | Software | License |
+| Feature or UI | Software | License |
 | --- | --- | --- |
 | `coding` | pi-lens | MIT, with bundled tree-sitter grammars and ast-grep under their own licenses |
 | `coding` | `@narumitw/pi-plan-mode`, `@juicesharp/rpiv-advisor`, and the dependencies the lockfile names | MIT |
 | `debug` | The PieX `extensions/dap` source at a pinned commit, installed as `piex-dap` | MIT |
-| `browser` | `@narumitw/pi-chrome-devtools` and the dependencies the lockfile names | MIT |
-| `browser` | Debian's Chromium | BSD-3-Clause with bundled components under their own licenses |
+| `browser` | `@playwright/test`, `playwright`, and `playwright-core` | Apache-2.0 |
+| `browser` | Playwright's Chromium (Chrome for Testing) and its headless shell | BSD-3-Clause with bundled components under their own licenses |
+| `browser` | Playwright's Firefox build | MPL-2.0, with bundled components under their own licenses |
+| `browser` | Playwright's WebKit build | LGPL-2.1 and BSD-2-Clause, with bundled components under their own licenses |
+| `browser` | Playwright's ffmpeg build, for video recording | LGPL-2.1-or-later, with libvpx under BSD-3-Clause |
 | `dotnet` | .NET SDK | MIT, with the .NET library license for its runtime packs |
 | `dotnet` | csharp-ls, netcoredbg | MIT |
 | `dotnet` | NuGet packages of the warmed cache | Their own licenses |
@@ -29,6 +32,7 @@ upstream software under its own licenses:
 | `odin` | Odin compiler and its vendor libraries | zlib and the vendor libraries' own licenses |
 | `odin` | OLS | MIT |
 | `odin` | Debian's LLVM, SDL2, Vulkan, and shaderc packages | Their own licenses |
+| `godot` | Godot Engine's Linux editor and its non-threaded web export templates | MIT, with bundled third-party components under their own licenses (listed in [`COPYRIGHT.txt`](https://github.com/godotengine/godot/blob/4.7.2-stable/COPYRIGHT.txt)) |
 | `pi-web` | pi-web (`@agegr/pi-web`), Next.js, React, xterm.js, node-pty, and the dependencies the lockfile names | MIT (dependencies also MPL-2.0 for web-push and Next.js's bundled `@vercel/og`, Apache-2.0 for sharp with libvips under LGPL-3.0-or-later, CC-BY-4.0, PSF-2.0, BlueOak-1.0.0, BSD-3-Clause, 0BSD) |
 | `guard` | `pi-warden`, `pi-typesafe`, `@typesafe-ai/sdk`, and the dependencies the lockfile names | MIT |
 | `guard` | A loop guard with detectors reimplemented from oh-my-pi, OpenHands, `@wkqco33/pi-loop-guard`, pi-warden, and Qwen Code | MIT; Apache-2.0 for the parts from Qwen Code |
@@ -42,10 +46,10 @@ upstream software under its own licenses:
 Anyone redistributing an image is responsible for preserving required notices
 and reviewing the licenses introduced by the pinned packages.
 
-Model-set manifests refer to model weights under their upstream licenses. Those
+Weights manifests refer to model weights under their upstream licenses. Those
 weights are downloaded to user-controlled storage and are not distributed
 under TokenCrate's MIT license. Users must review and accept each model
-license; `models fetch` prints them before writing files.
+license; `weights fetch` prints them before writing files.
 
 The repository vendors uPlot 1.6.32 under `tokencrate/stats/pages/vendor/`
 (`uPlot.iife.js` and `uPlot.min.css`; MIT; <https://github.com/leeoniya/uPlot>):
@@ -55,7 +59,7 @@ byte-for-byte the files of the published npm artifact
 saved or served stats page, so sharing a page redistributes uPlot; its
 license header opens `uPlot.iife.js` and therefore every page's copy.
 
-The [dashboard](docs/configuration.md#dashboard) profile runs two
+The [dashboard](docs/configuration.md#dashboard) Compose profile runs two
 upstream images as pinned in `pins.env`, without modifying or
 redistributing them: VictoriaMetrics (`victoriametrics/victoria-metrics`,
 Apache-2.0; <https://github.com/VictoriaMetrics/VictoriaMetrics>) and
@@ -77,5 +81,5 @@ with PostgreSQL and pgvector (PostgreSQL License).
 The shipped chat template under `config/chat-templates/` is a modified copy of
 the template embedded in the Qwen3.8 GGUF files (Apache License 2.0).
 
-Skill sets refer to third-party Agent Skills under their own licenses; the
-license identifier is recorded next to each pin.
+Skill sources refer to third-party Agent Skills under their own licenses;
+the license identifier is recorded next to each pin.

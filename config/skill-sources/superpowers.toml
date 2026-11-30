@@ -1,0 +1,22 @@
+schema = 1
+description = "Verification before completion from obra/superpowers (MIT)"
+repository = "https://github.com/obra/superpowers"
+commit = "22f0b463e7a5e579904dd6211a520321035526f7"
+license = "MIT"
+
+# Pinned at tag v7.0.2. Refresh with:
+#   bash bin/tokencrate skills status superpowers
+# and recompute the digests for a new commit as CONTRIBUTING.md describes.
+#
+# Candidates left out: systematic-debugging does the job of
+# pocock/diagnosing-bugs, test-driven-development that of pocock/tdd, and
+# the planning, worktree, and branch skills are a second orchestration
+# layer beside skill-crate/orchestrating. test-driven-development
+# (skills/test-driven-development) replaces pocock/tdd if host runs show
+# pocock/tdd stalling an unattended run (pocock/tdd asks the user to
+# confirm seams before the first test).
+
+[[skill]]
+name = "verification-before-completion"
+path = "skills/verification-before-completion"
+sha256 = "02ef27c76ab0415d28f04bd587ee3d6f3ec29e82f359e4dd974d6820d635f028"

@@ -5,7 +5,11 @@
 # network with offline sessions and cannot relay for them. A browser UI
 # keeps the `ui` network, where its forwarder reaches it, and joins the
 # default network in addition; the label marks such a UI for `status` and
-# the containment check. The wrapper includes this file for `--egress` and
+# the containment check. The default network comes first: on rootless
+# Podman the first non-internal network turns IPv4 forwarding on for every
+# bridge that exists, so a UI that starts with no llama service
+# (LLM_MODEL_SERVER=false) would otherwise make its `ui` bridge forward,
+# which every later start refuses (measured on Podman 6.2.0). The wrapper includes this file for `--egress` and
 # `--cloud` only, the only ways to grant a route out. The tag replaces the
 # base list instead of merging into it; it is written per service because
 # podman-compose cannot print a tag that survives in an extension anchor.
@@ -14,18 +18,23 @@
 # the host's resolver, and whoever answered would receive the session's
 # requests and edits. The URL is empty here, and the wrapper's `run`
 # passes the judge's address on the default network when it is running.
+# TOKENCRATE_EGRESS tells the entrypoint (pi-warden's trusted hosts) and
+# the containment check that the container has a route out.
 services:
   agent-pi:
     networks: !override [default]
     environment:
       TOKENCRATE_JUDGE_URL: ""
+      TOKENCRATE_EGRESS: "1"
   agent-omp:
     networks: !override [default]
     environment:
       TOKENCRATE_JUDGE_URL: ""
+      TOKENCRATE_EGRESS: "1"
   agent-ui:
-    networks: !override [ui, default]
+    networks: !override [default, ui]
     labels:
       io.tokencrate.ui-egress: "1"
     environment:
       TOKENCRATE_JUDGE_URL: ""
+      TOKENCRATE_EGRESS: "1"

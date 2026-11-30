@@ -1,0 +1,62 @@
+schema = 1
+description = "Godot 4.7.2 (editor, headless or windowed on the virtual display) with the non-threaded web export templates and `godot-serve`, which serves a web export on 127.0.0.1"
+brings = "Godot 4.7 with web export templates"
+# Godot renders only in a window: --headless runs the dummy renderer,
+# which writes no movie frames.
+requires = ["display"]
+# What the engine loads with dlopen in a window; display brings Mesa,
+# Vulkan, and Xvfb.
+apt = [
+  "libegl1",
+  "libfontconfig1",
+  "libgl1",
+  "libxcursor1",
+  "libxi6",
+  "libxinerama1",
+  "libxkbcommon0",
+  "libxrandr2",
+]
+# The link carries the version the editor zip names, and the build stops
+# unless the editor and the templates are one release (`4.8.stable` names
+# the editor `4.8.stable.official.<commit>`). The preset is the one the
+# note offers a project without one.
+build = [
+  "ln -s /opt/godot/Godot_v4.7.2-stable_linux.x86_64 /opt/godot/godot",
+  'version=$(cat /opt/godot/templates/version.txt); case "$(/opt/godot/godot --headless --version)" in "$version".*) ;; *) false ;; esac',
+  "install -m 0755 godot /usr/local/bin/godot",
+  "install -m 0755 godot-serve /usr/local/bin/godot-serve",
+  "install -m 0644 export_presets.cfg /opt/godot/export_presets.cfg",
+]
+# A 320x240 scene of two rectangles: Movie Maker must write a frame of that
+# size with both colours into a directory the godot command creates, the
+# shipped preset must export it for the web, and godot-serve must serve
+# the wasm as application/wasm and survive a request it refuses.
+check = [
+  'mkdir game',
+  '''printf 'config_version=5\n[application]\nrun/main_scene="res://main.tscn"\n[display]\nwindow/size/viewport_width=320\nwindow/size/viewport_height=240\n[rendering]\nrenderer/rendering_method="gl_compatibility"\n' > game/project.godot''',
+  '''printf '[gd_scene format=3]\n[node name="Main" type="ColorRect"]\noffset_right=320.0\noffset_bottom=240.0\ncolor=Color(0, 0, 0.5, 1)\n[node name="Box" type="ColorRect" parent="."]\noffset_left=40.0\noffset_top=40.0\noffset_right=120.0\noffset_bottom=100.0\ncolor=Color(1, 0.84, 0, 1)\n' > game/main.tscn''',
+  'cp /opt/godot/export_presets.cfg game/',
+  'tokencrate-display run --wait --timeout 120 -- godot --path game --write-movie "$CHECK_DIR/movie/f.png" --quit-after 3 --disable-vsync --audio-driver Dummy',
+  'test "$(magick identify -format "%wx%h %k" movie/f00000002.png)" = "320x240 2"',
+  'godot --headless --path game --export-release Web out/index.html 2>&1 | tail -n 5',
+  'test -s game/out/index.wasm && test -s game/out/index.pck',
+  'godot-serve game/out >/dev/null',
+  'status=0; test "$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8060/a%00b)" = 400 || status=$?; curl -fsI http://127.0.0.1:8060/index.wasm | grep -i "^content-type: application/wasm" >/dev/null || status=$?; pkill -x godot-serve; test "$status" = 0',
+  'echo "godot $(godot --headless --version) captured a 320x240 frame with Movie Maker on the virtual display and exported the scene for the web with the shipped preset, served by godot-serve"',
+]
+note = "To capture frames (not --headless): `tokencrate-display run --wait --timeout 300 -- godot --write-movie frames/f.png --quit-after <n>`. Web: `cp -n /opt/godot/export_presets.cfg .; godot --headless --export-release Web out/index.html; godot-serve out`. Godot can exit 0 without output; check files."
+
+# The Linux editor, and the export templates of the same release, of which
+# the build keeps only the non-threaded web pair, which Godot exports by
+# default and which runs without the cross-origin isolation headers
+# threads need.
+[[asset]]
+url = "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip"
+sha256 = "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4"
+into = "/opt/godot"
+
+[[asset]]
+url = "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz"
+sha256 = "f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011"
+into = "/opt/godot"
+members = ["templates/version.txt", "templates/web_nothreads_debug.zip", "templates/web_nothreads_release.zip"]

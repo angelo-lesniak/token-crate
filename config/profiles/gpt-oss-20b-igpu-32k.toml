@@ -1,0 +1,37 @@
+schema = 1
+description = "gpt-oss-20b MXFP4 · 1x32K · iGPU test ~ [15G]"
+weights = "gpt-oss-20b-mxfp4"
+
+# gpt-oss-20b-32k with 512-token batches, as measured, and low effort, on
+# the 2 compute units of a Radeon 610M (gfx1036, Vulkan; 512 MiB of VRAM
+# and 46.7 GiB of GTT): all 25 layers offloaded, 12.6 GiB of GTT in use
+# after the load and 13.1 GiB of VRAM and GTT after a chat, the desktop's
+# 0.9 GiB included (amdgpu's mem_info_vram_used and mem_info_gtt_used).
+# Prompts ran at about 37 tokens/s in one chat request of 294 tokens and
+# 70 in llama-bench's pp512, generation at about 8 in both (llama-bench
+# tg128), so a long reasoning block takes minutes.
+
+[server]
+ctx_size = 32768
+n_predict = 16384
+parallel = 1
+gpu_layers = 99
+flash_attn = "auto"
+cache_type_k = "f16"
+cache_type_v = "f16"
+batch_size = 512
+ubatch_size = 512
+reasoning_effort = "low"
+reasoning_efforts = ["low", "medium", "high"]
+thinking_toggle = false
+
+[sampling]
+temperature = 1.0
+top_p = 1.0
+top_k = 0
+min_p = 0.0
+
+[requires]
+# On an integrated GPU doctor compares this with VRAM and GTT together,
+# and with system memory.
+vram_gib = 15

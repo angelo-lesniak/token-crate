@@ -13,8 +13,8 @@ from pathlib import Path
 
 from tests.support import SOURCE_ROOT
 
-LAUNCHER = SOURCE_ROOT / "config/agent-sets/pi-web/tokencrate-ui-pi-web"
-PACKAGE = "opt/tokencrate/sets/pi-web/node_modules/@agegr/pi-web"
+LAUNCHER = SOURCE_ROOT / "config/uis/pi-web/tokencrate-ui-pi-web"
+PACKAGE = "opt/tokencrate/uis/pi-web/node_modules/@agegr/pi-web"
 NEXT_DIR = "run/tokencrate/pi-web-next"
 STATE = "pi-web-session-state.json"
 PUBLISHED = {

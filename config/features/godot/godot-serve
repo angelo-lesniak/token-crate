@@ -1,0 +1,108 @@
+#!/usr/bin/env node
+// Serves a Godot web export at http://127.0.0.1:8060/ in the background and
+// returns: the exported page fetches its .wasm and .pck, which browsers
+// refuse from file:// URLs. The server runs in a session of its own,
+// because pi ends a bash call's process group, and reads each file per
+// request, so a new export into the same directory needs no restart.
+"use strict";
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+
+// The port Godot's editor serves its own web runs on.
+const PORT = 8060;
+const LOG = "/tmp/godot-serve.log";
+// Browsers compile a .wasm while it streams only when it is served as application/wasm.
+const TYPES = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".wasm": "application/wasm",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".json": "application/json",
+  ".css": "text/css",
+};
+
+function die(message) {
+  console.error(`godot-serve: ${message}`);
+  process.exit(1);
+}
+
+function start(dir) {
+  if (!fs.existsSync(path.join(dir, "index.html"))) {
+    die(`${path.resolve(dir)} has no index.html; export with: godot --headless --export-release Web ${dir}/index.html`);
+  }
+  const root = fs.realpathSync(dir);
+  // Appended, so that a start that fails keeps what a running server wrote.
+  const log = fs.openSync(LOG, "a");
+  const offset = fs.fstatSync(log).size;
+  const child = spawn(process.execPath, [__filename, "_serve", root], {
+    detached: true,
+    stdio: ["ignore", log, log, "ipc"],
+  });
+  child.once("exit", (status) => {
+    const output = fs.readFileSync(LOG).subarray(offset).toString().trim();
+    die(`the server exited with status ${status}: ${output}`);
+  });
+  child.once("message", () => {
+    console.log(`serving ${root} at http://127.0.0.1:${PORT}/ (stop it with: pkill -x godot-serve)`);
+    child.removeAllListeners("exit");
+    child.disconnect();
+    child.unref();
+  });
+}
+
+// Answers one request with a file below the root, or a status without a body.
+async function respond(root, request, response) {
+  const fail = (status) => response.writeHead(status).end();
+  if (request.method !== "GET" && request.method !== "HEAD") return fail(405);
+  let pathname;
+  try {
+    pathname = decodeURIComponent(new URL(request.url, "http://127.0.0.1").pathname);
+  } catch {
+    return fail(400);
+  }
+  // Every file system call throws on a NUL byte.
+  if (pathname.includes("\0")) return fail(400);
+  let file;
+  let body;
+  try {
+    file = await fs.promises.realpath(path.join(root, pathname));
+    if ((await fs.promises.stat(file)).isDirectory()) file = await fs.promises.realpath(path.join(file, "index.html"));
+    // realpath resolves `..` and symbolic links, so a file outside the root ends up here.
+    if (!file.startsWith(root + path.sep)) return fail(404);
+    body = await fs.promises.readFile(file);
+  } catch {
+    return fail(404);
+  }
+  response.writeHead(200, { "Content-Type": TYPES[path.extname(file)] ?? "application/octet-stream" });
+  response.end(request.method === "HEAD" ? undefined : body);
+}
+
+function serve(root) {
+  // The name `pkill -x` matches, which no shell that runs pkill carries.
+  process.title = "godot-serve";
+  const server = http.createServer((request, response) => {
+    respond(root, request, response).catch((error) => {
+      console.error(error);
+      response.writeHead(500).end();
+    });
+  });
+  server.on("error", (error) => {
+    const hint = error.code === "EADDRINUSE" ? "; an earlier godot-serve may still run (pkill -x godot-serve)" : "";
+    console.error(`cannot serve on 127.0.0.1:${PORT}: ${error.message}${hint}`);
+    process.exit(1);
+  });
+  server.listen(PORT, "127.0.0.1", () => process.send("listening"));
+}
+
+const [command, argument] = process.argv.slice(2);
+if (command === "_serve") {
+  serve(argument);
+} else if (command && !command.startsWith("-") && argument === undefined) {
+  start(command);
+} else {
+  console.error("usage: godot-serve <directory>\n\nServes the directory, a Godot web export, at http://127.0.0.1:8060/ in the background.");
+  process.exit(2);
+}

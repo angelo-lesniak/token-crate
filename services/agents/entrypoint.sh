@@ -20,7 +20,7 @@ readonly LOCAL_SKILLS="$PREFIX/opt/tokencrate/skills-local"
 readonly IMAGE_PACKAGES="$PREFIX/opt/tokencrate/pi-packages.txt"
 readonly HOME_SEED="$PREFIX/opt/tokencrate/home-seed"
 # Bound read-only by the `run -v` of a `--cloud` start (`agent pi --cloud`,
-# `ui <set> --cloud`), which also sets TOKENCRATE_CLOUD; absent otherwise.
+# `ui <name> --cloud`), which also sets TOKENCRATE_CLOUD; absent otherwise.
 readonly CLOUD_KEYS="$PREFIX/etc/tokencrate/cloud-keys"
 
 die() {
@@ -34,8 +34,10 @@ home=${HOME:-}
 [[ -n "$home" && -d "$home" && -w "$home" ]] || die "agent home is missing or not writable: ${home:-unset}"
 project=${TOKENCRATE_PROJECT_DIR:-}
 [[ -n "$project" && -d "$project" ]] || die "project directory is not mounted: ${project:-unset}"
-preset=${TOKENCRATE_PRESET:-}
-[[ "$preset" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die "TOKENCRATE_PRESET must name a rendered preset (got: ${preset:-unset})"
+profile=${TOKENCRATE_PROFILE:-}
+# Empty for pi with LLM_MODEL_SERVER=false, which serves no profile.
+[[ ( -z "$profile" && "$agent" == pi ) || "$profile" =~ ^[a-z0-9][a-z0-9.-]*$ ]] \
+  || die "TOKENCRATE_PROFILE must name a rendered profile (got: ${profile:-unset})"
 umask "${UMASK:-0002}"
 # The run directory is a per-container tmpfs; the merged skills view is
 # built from scratch.
@@ -43,52 +45,58 @@ mkdir -p "$RUN_DIR"
 rm -rf "$SKILLS_ROOT"
 mkdir -p "$SKILLS_ROOT"
 
-# --- Skills: merge fetched sets and private skills into one tmpfs
+# --- Skills: link the selected skills, resolved and fetched by the wrapper
+# --- as <source>/<skill> (`local` for a private one), into one tmpfs
 # --- directory linked at ~/.agents/skills (the cross-agent path).
 link_skill() {
   local source=$1
   local name=${source##*/}
-  [[ -f "$source/SKILL.md" ]] || return 0
+  [[ -f "$source/SKILL.md" ]] || die "skill $name has no SKILL.md at $source"
   # The frontmatter name is what the agent lists; it must be the directory
-  # name for every source, as `skills fetch` already requires for fetched sets.
+  # name for every source, as `skills fetch` already requires for fetched ones.
   local declared
+  # The rule `skills fetch` and the wrapper apply: CRLF line ends and
+  # whitespace around the value are allowed, so are quotes around it.
   declared=$(awk '
+    { sub(/\r$/, "") }
     NR == 1 { if ($0 != "---") exit; next }
     $0 == "---" { exit }
-    /^name:/ { sub(/^name:[[:space:]]*/, ""); gsub(/^["'"'"']|["'"'"']$/, ""); print; exit }
+    /^name:/ {
+      sub(/^name:[[:space:]]*/, ""); sub(/[[:space:]]+$/, "")
+      gsub(/^["'"'"']|["'"'"']$/, ""); print; exit
+    }
   ' "$source/SKILL.md")
   [[ "$declared" == "$name" ]] \
     || die "skill $name: SKILL.md frontmatter name is '${declared:-missing}', not the directory name"
   if [[ -e "$SKILLS_ROOT/$name" ]]; then
-    die "duplicate skill name across sets: $name (already linked from $(readlink "$SKILLS_ROOT/$name"))"
+    die "duplicate skill name: $name (already linked from $(readlink "$SKILLS_ROOT/$name"))"
   fi
   ln -s "$source" "$SKILLS_ROOT/$name"
 }
 
-IFS=',' read -r -a skill_sets <<< "${TOKENCRATE_SKILL_SETS:-}"
-for skill_set in "${skill_sets[@]}"; do
-  [[ -n "$skill_set" ]] || continue
-  [[ "$skill_set" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "unsafe skill-set name: $skill_set"
-  [[ -d "$FETCHED_SKILLS/$skill_set" ]] \
-    || die "skill set $skill_set is not fetched (run on the host: bash bin/tokencrate skills fetch $skill_set)"
-  for skill_dir in "$FETCHED_SKILLS/$skill_set"/*/; do
-    [[ -d "$skill_dir" ]] && link_skill "${skill_dir%/}"
-  done
+IFS=',' read -r -a selected_skills <<< "${TOKENCRATE_SKILLS:-}"
+for reference in "${selected_skills[@]}"; do
+  [[ -n "$reference" ]] || continue
+  [[ "$reference" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$ ]] \
+    || die "unsafe skill name: $reference"
+  source_name=${reference%%/*}
+  if [[ "$source_name" == local ]]; then
+    link_skill "$LOCAL_SKILLS/${reference#*/}"
+  else
+    [[ -d "$FETCHED_SKILLS/$reference" ]] \
+      || die "skill $reference is not fetched (run on the host: bash bin/tokencrate skills fetch $source_name)"
+    link_skill "$FETCHED_SKILLS/$reference"
+  fi
 done
-if [[ -d "$LOCAL_SKILLS" ]]; then
-  for skill_dir in "$LOCAL_SKILLS"/*/; do
-    [[ -d "$skill_dir" ]] && link_skill "${skill_dir%/}"
-  done
-fi
 mkdir -p "$home/.agents"
 ln -s "$SKILLS_ROOT" "$home/.agents/skills"
 
 # --- Image seeds: the files the image owns in the agent home (the tools
-# --- note, the agent sets' extension settings, NuGet configuration).
+# --- note, the features' extension settings, NuGet configuration).
 [[ ! -d "$HOME_SEED" ]] || cp -R "$HOME_SEED/." "$home/"
 
 # --- Agent configuration: static settings from the repository, generated
-# --- model lists from the renderer, the selected preset as the default model,
+# --- model lists from the renderer, the selected profile as the default model,
 # --- and for pi the package list the image ships.
 case "$agent" in
   pi)
@@ -103,19 +111,24 @@ case "$agent" in
     # entry the settings name in compaction.modelOverrides stays as written.
     # In a --cloud session, where the session model can be a cloud model
     # (`-- --model provider/id` or /model), subagents without a model of
-    # their own run on the preset, so only the roles that inherit the
-    # session model go to the cloud.
+    # their own run on the profile, so only the roles that inherit the
+    # session model go to the cloud. Without a profile the model list has no
+    # local provider and no default is set: pi 1.7.0 then starts on its
+    # default model of the first provider with a key (findInitialModel), and
+    # every subagent inherits the session model.
     node -e '
       const fs = require("fs");
-      const [seed, preset, packagesFile, modelsFile, target, cloud] = process.argv.slice(1);
+      const [seed, profile, packagesFile, modelsFile, target, cloud, rolesDir] = process.argv.slice(1);
       const settings = JSON.parse(fs.readFileSync(seed, "utf8"));
-      settings.defaultProvider = "tokencrate";
-      settings.defaultModel = preset;
-      if (cloud) {
-        settings.subagents = { ...settings.subagents, defaultModel: "tokencrate/" + preset };
+      if (profile) {
+        settings.defaultProvider = "tokencrate";
+        settings.defaultModel = profile;
+        if (cloud) {
+          settings.subagents = { ...settings.subagents, defaultModel: "tokencrate/" + profile };
+        }
       }
       const { reserveTokens, keepRecentTokens } = settings.compaction;
-      const models = JSON.parse(fs.readFileSync(modelsFile, "utf8")).providers.tokencrate.models;
+      const models = JSON.parse(fs.readFileSync(modelsFile, "utf8")).providers.tokencrate?.models ?? [];
       settings.compaction.modelOverrides = {
         ...Object.fromEntries(
           models.map((model) => [
@@ -131,16 +144,56 @@ case "$agent" in
       settings.packages = fs.existsSync(packagesFile)
         ? fs.readFileSync(packagesFile, "utf8").split("\n").filter(Boolean)
         : [];
-      // A roles child loads no extension of the session, so the guard set
-      // (when the image ships it) is given to every child as its own; a
-      // child that lists only some tools still gets its holds and loop stop.
-      const guard = settings.packages.filter((path) => path.startsWith("/opt/tokencrate/sets/guard/"));
-      if (guard.length > 0) {
-        settings.subagents = { ...settings.subagents, defaultSubagentOnlyExtensions: guard };
+      // A roles child loads no extension of the session. child-tools.json
+      // names the selected features whose packages every child loads as its own
+      // (the guard holds and loop stop, the timings, the tool features), and
+      // the tools each role adds when such a feature is selected: a role
+      // lists every tool it may call, and a listed tool that never registers
+      // fails the child, so only tools of features the image ships are added.
+      const feature = (path) => path.split("/")[4];
+      const childFile = rolesDir + "/child-tools.json";
+      if (fs.existsSync(childFile)) {
+        const child = JSON.parse(fs.readFileSync(childFile, "utf8"));
+        const shipped = new Set(settings.packages.map(feature));
+        const extensions = settings.packages.filter((path) => {
+          const wanted = child.extensions[feature(path)] ?? [];
+          return wanted.includes("*") || wanted.some((rel) => path.endsWith("/" + feature(path) + "/" + rel));
+        });
+        const agentOverrides = {};
+        for (const [role, byFeature] of Object.entries(child.tools)) {
+          const added = Object.entries(byFeature).filter(([name]) => shipped.has(name)).flatMap(([, tools]) => tools);
+          const agentFile = rolesDir + "/extension/agents/" + role + ".md";
+          if (added.length === 0 || !fs.existsSync(agentFile)) continue;
+          const line = fs.readFileSync(agentFile, "utf8").match(/^tools:(.*)$/m);
+          const base = line ? line[1].split(",").map((tool) => tool.trim()).filter(Boolean) : [];
+          agentOverrides[role] = { tools: [...new Set([...base, ...added])] };
+        }
+        if (extensions.length > 0) {
+          settings.subagents = { ...settings.subagents, defaultSubagentOnlyExtensions: extensions };
+        }
+        if (Object.keys(agentOverrides).length > 0) {
+          settings.subagents = { ...settings.subagents, agentOverrides };
+        }
       }
       fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n");
-    ' "$STATIC_CONFIG/settings.json" "$preset" "$IMAGE_PACKAGES" "$config_dir/models.json" "$config_dir/settings.json" \
-      "${TOKENCRATE_CLOUD:-}"
+    ' "$STATIC_CONFIG/settings.json" "$profile" "$IMAGE_PACKAGES" "$config_dir/models.json" "$config_dir/settings.json" \
+      "${TOKENCRATE_CLOUD:-}" "$PREFIX/opt/tokencrate/features/roles"
+    # The guard's taint holds trust the seeded allowHosts by name, as they
+    # trust loopback. On the internal networks a Compose service name is a
+    # peer or reaches nothing. With a route out (TOKENCRATE_EGRESS, set by
+    # the egress overlay) a name that is no peer on the default network
+    # (hindsight never is; the judge or llama when not running) goes to the
+    # host's resolver, so such a session trusts no name.
+    warden_config="$config_dir/pi-warden/config.json"
+    if [[ -n "${TOKENCRATE_EGRESS:-}" && -f "$warden_config" ]]; then
+      node -e '
+        const fs = require("fs");
+        const file = process.argv[1];
+        const config = JSON.parse(fs.readFileSync(file, "utf8"));
+        config.taint = { ...config.taint, allowHosts: [] };
+        fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
+      ' "$warden_config"
+    fi
     ;;
   omp)
     config_dir="$home/.omp/agent"
@@ -152,7 +205,7 @@ case "$agent" in
     # keeps the keys it sets above the home file and the project.
     {
       cat "$STATIC_CONFIG/config.yml"
-      printf 'modelRoles:\n  default: tokencrate/%s\n' "$preset"
+      printf 'modelRoles:\n  default: tokencrate/%s\n' "$profile"
     } > "$config_dir/config.yml"
     export PI_CONFIG_FILES="$STATIC_CONFIG/config.yml"
     ;;
@@ -177,10 +230,10 @@ export USER=agent LOGNAME=agent
 # --- one NAME=value line per key, matching quotes removed, nothing
 # --- expanded, blank and # lines skipped. The names this script sets
 # --- itself and the image's own settings (its telemetry and offline
-# --- switches and those of the pi-web set and its Next.js server, the
-# --- Node options, the directories pi and the sets read their seeded
+# --- switches and those of the pi-web UI and its Next.js server, the
+# --- Node options, the directories pi and the features read their seeded
 # --- configuration from, the addresses pi-web's skill search and pi's
-# --- login callback use, the memory sets' store and server, which `agent
+# --- login callback use, the memory features' store and server, which `agent
 # --- pi --memory` sets) are refused; every other name is the user's choice.
 if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
   [[ -f "$CLOUD_KEYS" ]] || die "the cloud keys file is not mounted as a regular file at $CLOUD_KEYS"
@@ -193,7 +246,7 @@ if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
     [[ "$line" == *=* && "$name" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "cloud keys file line $number is not NAME=value"
     case "$name" in
       PATH | HOME | USER | LOGNAME | IFS | BASH_ENV | ENV | TOKENCRATE_* | LD_* | GIT_CONFIG_GLOBAL | PI_CONFIG_FILES | PI_BASH_NO_LOGIN \
-        | PI_CODING_AGENT_DIR | XDG_* | PI_TELEMETRY | PI_SKIP_VERSION_CHECK | PI_OFFLINE | PI_LENS_* | PILENS_* | DOTNET_* | NUGET_* | NPM_CONFIG_* | NODE_OPTIONS | BUN_INSTALL \
+        | PI_CODING_AGENT_DIR | XDG_* | PI_SKIP_VERSION_CHECK | PI_OFFLINE | PI_LENS_* | PILENS_* | DOTNET_* | NUGET_* | NPM_CONFIG_* | NODE_OPTIONS | BUN_INSTALL \
         | PI_MEMORY_* | HINDSIGHT_* | PI_WEB_* | NEXT_* | SKILLS_API_URL | PI_OAUTH_CALLBACK_HOST)
         die "cloud keys file line $number sets $name, which the agent image owns" ;;
     esac

@@ -1,0 +1,23 @@
+# The llama service on an NVIDIA GPU (LLM_DEVICE=nvidia): the CUDA image, the
+# CDI device GPU_DEVICE names, and NVIDIA's environment. The dashboard's GPU
+# exporter reads the same device. The wrapper adds this file after
+# compose.yaml (engine.model_files).
+services:
+  llama:
+    image: "tokencrate/llama:${LLAMA_CPP_CUDA_TAG:?pin it in pins.env}"
+    build:
+      args:
+        LLAMA_CPP_TAG: "${LLAMA_CPP_CUDA_TAG:?pin it in pins.env}"
+        LLAMA_CPP_DIGEST: "${LLAMA_CPP_CUDA_DIGEST:?pin it in pins.env}"
+    devices:
+      - "${GPU_DEVICE:?exported by bin/tokencrate from .env}"
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      # The CUDA backend runs every fp32 GEMM as TF32 unless told otherwise;
+      # on GLM-5.3-Flash that dropped top-1 agreement from 0.9995 to 0.896
+      # (llama.cpp pull request 27754). Harmless for the other profiles.
+      NVIDIA_TF32_OVERRIDE: "0"
+      CUDA_CACHE_PATH: /tmp/cuda-cache
+  gpu-exporter:
+    devices:
+      - "${GPU_DEVICE:?exported by bin/tokencrate from .env}"

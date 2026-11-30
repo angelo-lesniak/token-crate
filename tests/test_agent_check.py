@@ -131,7 +131,7 @@ class AgentCheckTests(unittest.TestCase):
         for named in ("http://judge:8080", "http://judge.lan:8080"):
             lines = self.run_check(TOKENCRATE_JUDGE_URL=named, **egress)
             self.assertIn(f"[fail] the judge URL names a host instead of an address: {named}", lines)
-        # Offline the name is the judge set's own check.
+        # Offline the name is the judge feature's own check.
         self.assertNotIn("judge", self.run_check(TOKENCRATE_JUDGE_URL="http://judge:8080"))
 
     def test_the_project_mount_must_be_writable(self) -> None:
@@ -151,6 +151,14 @@ class AgentCheckTests(unittest.TestCase):
         lines = self.run_check()
         self.assertRegex(lines, r"\[(ok|fail)\] the container has ")
 
+    def test_without_the_model_server_the_endpoint_is_not_probed(self) -> None:
+        # Compose sets the profile empty with LLM_MODEL_SERVER=false.
+        lines = self.run_check(TOKENCRATE_PROFILE="")
+        self.assertIn("[info] no local model server (LLM_MODEL_SERVER=false); the model endpoint is not probed", lines)
+        self.assertNotIn("model endpoint is reachable", lines)
+        self.assertNotIn("model endpoint is not reachable", lines)
+        self.assertIn("[ok] model endpoint is reachable", self.run_check(TOKENCRATE_PROFILE="fixture"))
+
     def test_the_report_says_when_no_ui_was_running(self) -> None:
         # An empty target list passes the UI probes vacuously; the report
         # must say so instead of reading as a tested boundary.
@@ -159,8 +167,8 @@ class AgentCheckTests(unittest.TestCase):
         self.assertNotIn("browser UI", lines.replace("no browser UI running", ""))
         self.assertNotIn("[warn] no browser UI", self.run_check())
 
-    def test_each_rendered_set_check_reports_its_last_line(self) -> None:
-        # One script per set, run in a scratch directory the script may use;
+    def test_each_rendered_check_reports_its_last_line(self) -> None:
+        # One script per feature or UI, run in a scratch directory the script may use;
         # the last line it prints is the report, whether it passed or failed.
         checks = self.tmp / "checks"
         checks.mkdir()
@@ -174,7 +182,7 @@ class AgentCheckTests(unittest.TestCase):
         self.assertIn("[fail] bad: the tool is missing", lines)
         self.assertIn("[fail] silent: the check script failed without output", lines)
         self.assertNotIn("starting", lines)
-        # The set checks prove what a set does with no route out; an egress
+        # The checks prove what a feature does with no route out; an egress
         # run has one and skips them.
         egress = self.run_check(TOKENCRATE_AGENT="pi", TOKENCRATE_CHECKS_DIR=str(checks), TOKENCRATE_EGRESS="1")
         self.assertNotIn("good:", egress)

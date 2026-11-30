@@ -21,7 +21,7 @@ from . import TokenCrateError
 from .localhttp import LOAD_TIMEOUT, request
 
 # A chat completion may be the first request, so it waits for the load, and
-# then for up to ANSWER_TOKENS at the slowest shipped preset (a model with
+# then for up to ANSWER_TOKENS at the slowest shipped profile (a model with
 # expert weights in system memory generates about 6 tokens per second, so a
 # full answer budget alone takes about three minutes).
 COMPLETION_TIMEOUT = 1500
@@ -119,14 +119,14 @@ def finish_reason(response: dict) -> str:
 
 
 # Enough for a thinking model's shortest reasoning plus the answer; the
-# completion checks ask for the preset's lowest effort so the reasoning
+# completion checks ask for the profile's lowest effort so the reasoning
 # stays short, and judge the answer, not the reasoning.
 ANSWER_TOKENS = 1024
 
 
 @dataclass(frozen=True)
 class Smoke:
-    """What the smoke checks share: the router, the preset, its declared
+    """What the smoke checks share: the router, the profile, its declared
     efforts (the completions ask for the lowest), and the finish reason of
     every completion, judged once by `check_reply_terminates`."""
 
@@ -248,7 +248,7 @@ def check_template_render(smoke: Smoke) -> str:
 
 
 def check_effort_reaches_template(smoke: Smoke) -> str:
-    # Rendering the same prompt with two of the preset's declared efforts
+    # Rendering the same prompt with two of the profile's declared efforts
     # through chat_template_kwargs (what the agents send per turn) must
     # give different prompts, or the template ignores the effort.
     chosen = smoke.efforts[:2]
@@ -279,7 +279,7 @@ def check_tokenize(smoke: Smoke) -> str:
 
 def check_metrics_counters(smoke: Smoke) -> str:
     # The renderer turns the counters on for every child ([*] metrics);
-    # this proves the pinned build serves them for the probed preset.
+    # this proves the pinned build serves them for the probed profile.
     body = request(f"{smoke.url}/metrics?model={urllib.parse.quote(smoke.model, safe='')}", timeout=120)
     if not isinstance(body, str):
         raise TokenCrateError("the /metrics response is not Prometheus text")
@@ -313,7 +313,7 @@ def smoke(
     the end-of-turn token and always runs into the budget), so a tiny CI
     model can still prove the transport, the chat template, and the
     mid-conversation system message path. The
-    render check applies only to a model set that ships the patched
+    render check applies only to weights that ship the patched
     template (`patched_template`); the model's own template is not asked
     to keep a later system message."""
     checks = (
@@ -342,12 +342,12 @@ def bench_prompt(tokens_target: int) -> str:
 
 @dataclass(frozen=True)
 class BenchRow:
-    """One measured run of `bench`: the preset's facts, the last iteration's
+    """One measured run of `bench`: the profile's facts, the last iteration's
     token counts, the average speeds, and every iteration's six `timings`
     values. `dataclasses.asdict` of it is a row of the schema-2 JSON, so the
     field order is the keys' order there."""
 
-    preset: str
+    profile: str
     run: str
     n_ctx: int | None
     build: str | None
@@ -360,22 +360,22 @@ class BenchRow:
     samples: list[dict]
 
 
-def bench(url: str, presets: list[str], iterations: int, long: bool) -> list[BenchRow]:
-    """The measured rows, each carrying its preset's `n_ctx`, build, and
-    model path: read right after the preset's warm-up, so the facts are
-    the loaded preset's and no extra load happens."""
+def bench(url: str, profiles: list[str], iterations: int, long: bool) -> list[BenchRow]:
+    """The measured rows, each carrying its profile's `n_ctx`, build, and
+    model path: read right after the profile's warm-up, so the facts are
+    the loaded profile's and no extra load happens."""
     rows: list[BenchRow] = []
-    for preset in presets:
-        chat(url, preset, [{"role": "user", "content": "Warm-up."}], max_tokens=8)
-        facts = server_facts(url, preset)
+    for profile in profiles:
+        chat(url, profile, [{"role": "user", "content": "Warm-up."}], max_tokens=8)
+        facts = server_facts(url, profile)
         runs: list[tuple[str, str]] = [("short", bench_prompt(300))]
         if long:
             runs.append(("long", bench_prompt(8000)))
         for label, prompt in runs:
-            samples = [bench_sample(url, preset, prompt) for _ in range(iterations)]
+            samples = [bench_sample(url, profile, prompt) for _ in range(iterations)]
             rows.append(
                 BenchRow(
-                    preset=preset,
+                    profile=profile,
                     run=label,
                     n_ctx=facts.get("n_ctx"),
                     build=facts.get("build"),
@@ -391,7 +391,7 @@ def bench(url: str, presets: list[str], iterations: int, long: bool) -> list[Ben
     return rows
 
 
-def bench_sample(url: str, preset: str, prompt: str) -> dict:
+def bench_sample(url: str, profile: str, prompt: str) -> dict:
     """One iteration's `timings`: `prompt_ms` is the wait before the first
     token of this request."""
     # cache_prompt=False makes every iteration process the whole prompt
@@ -399,7 +399,7 @@ def bench_sample(url: str, preset: str, prompt: str) -> dict:
     # prompt_per_second measures one token.
     response = chat(
         url,
-        preset,
+        profile,
         [{"role": "user", "content": prompt}],
         max_tokens=128,
         temperature=0,
@@ -418,14 +418,14 @@ def bench_sample(url: str, preset: str, prompt: str) -> dict:
     }
 
 
-def server_facts(url: str, preset: str) -> dict:
-    """The preset's build, model path, and `n_ctx` from `/props`, which
-    loads the preset when it is not loaded, so the request waits like a load.
+def server_facts(url: str, profile: str) -> dict:
+    """The profile's build, model path, and `n_ctx` from `/props`, which
+    loads the profile when it is not loaded, so the request waits like a load.
     `default_generation_settings` describes one slot, so `n_ctx` is the
     slot's context (`ctx_size` over `parallel`), not the server's."""
     facts = {}
     try:
-        props = request(f"{url}/props?model={urllib.parse.quote(preset, safe='')}", timeout=LOAD_TIMEOUT)
+        props = request(f"{url}/props?model={urllib.parse.quote(profile, safe='')}", timeout=LOAD_TIMEOUT)
         if isinstance(props, dict):
             facts["build"] = props.get("build_info")
             facts["model_path"] = props.get("model_path")
@@ -440,7 +440,7 @@ def smoke_report(model: str, url: str, results: list[Result], facts: dict) -> tu
     """The Markdown smoke report and the exit status (1 when a check failed)."""
     lines = ["# TokenCrate smoke report", ""]
     lines.append(f"- Date: {time.strftime('%Y-%m-%d %H:%M:%S %Z')}")
-    lines.append(f"- Preset: `{model}`")
+    lines.append(f"- Profile: `{model}`")
     lines.append(f"- Endpoint: {url}")
     for key, value in facts.items():
         lines.append(f"- {key}: {value}")
@@ -457,21 +457,21 @@ def smoke_report(model: str, url: str, results: list[Result], facts: dict) -> tu
 
 
 def bench_report(url: str, rows: list[BenchRow]) -> str:
-    """The Markdown bench report: one line per preset with its facts, then
+    """The Markdown bench report: one line per profile with its facts, then
     the table of the measured runs."""
     lines = ["# TokenCrate bench report", ""]
     lines.append(f"- Date: {time.strftime('%Y-%m-%d %H:%M:%S %Z')}")
     lines.append(f"- Endpoint: {url}")
-    for preset, row in {row.preset: row for row in rows}.items():
-        lines.append(f"- {preset}: n_ctx {row.n_ctx} per slot, build {row.build}, {row.model_path}")
+    for profile, row in {row.profile: row for row in rows}.items():
+        lines.append(f"- {profile}: n_ctx {row.n_ctx} per slot, build {row.build}, {row.model_path}")
     lines += [
         "",
-        "| Preset | Run | Prompt tokens | Generated tokens | Prompt tokens/s | Generation tokens/s | Iterations |",
+        "| Profile | Run | Prompt tokens | Generated tokens | Prompt tokens/s | Generation tokens/s | Iterations |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for row in rows:
         lines.append(
-            f"| {row.preset} | {row.run} | {row.prompt_tokens} | {row.generated_tokens} | "
+            f"| {row.profile} | {row.run} | {row.prompt_tokens} | {row.generated_tokens} | "
             f"{row.prompt_tps:.1f} | {row.generation_tps:.1f} | {row.iterations} |"
         )
     lines += [
@@ -483,8 +483,8 @@ def bench_report(url: str, rows: list[BenchRow]) -> str:
 
 def bench_json(url: str, rows: list[BenchRow]) -> str:
     """The bench measurements as JSON, saved next to the Markdown report:
-    six `timings` values per iteration for every preset and run, each row
-    with its preset's `n_ctx`, build, and model path (schema 2)."""
+    six `timings` values per iteration for every profile and run, each row
+    with its profile's `n_ctx`, build, and model path (schema 2)."""
     document = {
         "schema": 2,
         "date": time.strftime("%Y-%m-%dT%H:%M:%S%z"),

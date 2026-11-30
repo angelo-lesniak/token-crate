@@ -1,0 +1,15 @@
+# The judge service on an NVIDIA GPU (LLM_JUDGE_DEVICE=nvidia): as
+# compose.llama-cuda.yaml does for llama.
+services:
+  judge:
+    image: "tokencrate/llama:${LLAMA_CPP_CUDA_TAG:?pin it in pins.env}"
+    build:
+      args:
+        LLAMA_CPP_TAG: "${LLAMA_CPP_CUDA_TAG:?pin it in pins.env}"
+        LLAMA_CPP_DIGEST: "${LLAMA_CPP_CUDA_DIGEST:?pin it in pins.env}"
+    devices:
+      - "${GPU_DEVICE:?exported by bin/tokencrate from .env}"
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      NVIDIA_TF32_OVERRIDE: "0"
+      CUDA_CACHE_PATH: /tmp/cuda-cache

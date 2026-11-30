@@ -1,7 +1,7 @@
-# VictoriaMetrics scrape targets of the dashboard profile: the llama
+# VictoriaMetrics scrape targets of the dashboard services: the llama
 # exporter (services/dashboard/llama-exporter.js), which reads the router's
-# counters for the loaded preset only, and the GPU exporter, which exists
-# only with LLM_GPU=true (the job reports down without it). Every 15
+# counters for the loaded profile only, and the GPU exporter, which exists
+# only with LLM_DEVICE=nvidia (the job reports down without it). Every 15
 # seconds, kept for the retention compose.yaml sets.
 global:
   scrape_interval: 15s

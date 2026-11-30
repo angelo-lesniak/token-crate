@@ -40,11 +40,20 @@ TOKEN_KEY = "HF_TOKEN"
 # Host paths, resolved from the repository root when relative and to their
 # real path always, so the mounts below them and the symbolic-link checks
 # above them see one spelling of a directory.
-PATH_KEYS = ("LLM_MODELS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE")
+PATH_KEYS = ("LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE")
 # The switches the wrapper itself reads (Compose reads the rest as text):
 # a misspelling must not silently mean false.
-BOOLEAN_KEYS = ("LLM_GPU", "LLM_DASHBOARD", "LLM_MEMORY_SERVER", "LLM_JUDGE_SERVER")
+BOOLEAN_KEYS = ("LLM_MODEL_SERVER", "LLM_DASHBOARD", "LLM_MEMORY_SERVER", "LLM_JUDGE_SERVER")
+# The services that read the local model, so LLM_MODEL_SERVER=false refuses them.
+MODEL_CLIENT_KEYS = ("LLM_JUDGE_SERVER", "LLM_MEMORY_SERVER", "LLM_DASHBOARD")
+# Appended where a host without a usable model server first fails.
+CLOUD_ONLY_HINT = "to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud"
 BOOLEAN_WORDS = {"1": True, "true": True, "yes": True, "on": True} | dict.fromkeys(("0", "false", "no", "off"), False)
+# The devices a model service runs on, and the AMD backends.
+DEVICES = ("nvidia", "amd", "cpu")
+CHOICE_KEYS = {"LLM_DEVICE": DEVICES, "LLM_JUDGE_DEVICE": DEVICES, "LLM_AMD_BACKEND": ("auto", "vulkan", "rocm")}
+# Removed settings, refused with what replaced them rather than ignored.
+REPLACED_KEYS = {"LLM_GPU": "LLM_GPU was replaced by LLM_DEVICE (LLM_GPU=false is LLM_DEVICE=cpu)"}
 # What podman-compose keeps of a project name (Docker Compose's rule is the
 # same); anything else would silently name another project's containers.
 PROJECT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
@@ -67,15 +76,23 @@ PORT_RE = re.compile(r"^[1-9][0-9]{0,4}$")
 # major `doctor` checks. Every key exactly once, a plain value without quotes
 # or whitespace, and no other key shape. Compose reads the file itself through
 # --env-file and interpolates every image from it; the wrapper reads it for
-# the two keys below and for `pins check`.
+# the keys below and for `pins check`.
 PIN_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*_(TAG|DIGEST|VERSION)$")
-WRAPPER_PIN_KEYS = ("LLAMA_CPP_TAG", "CUDA_MIN_DRIVER_MAJOR")
+# The llama.cpp server image of each backend (engine.DEVICE_BACKENDS and
+# devices.amd_backend name the backends).
+LLAMA_TAG_KEYS = {
+    "cuda": "LLAMA_CPP_CUDA_TAG",
+    "vulkan": "LLAMA_CPP_VULKAN_TAG",
+    "rocm": "LLAMA_CPP_ROCM_TAG",
+    "cpu": "LLAMA_CPP_CPU_TAG",
+}
+WRAPPER_PIN_KEYS = (*LLAMA_TAG_KEYS.values(), "CUDA_MIN_DRIVER_MAJOR")
 # Image tags, package versions, digests, and integers: no quotes, no whitespace.
 PIN_VALUE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 # The llama.cpp build number at the end of the server image tag
 # (server-cuda13-b10920); services/llama/Dockerfile asserts the same suffix
-# against the pulled image, and the renderer compares it with what a model
-# set requires.
+# against the pulled image, and the renderer compares it with what
+# weights require.
 LLAMA_BUILD_SUFFIX_RE = re.compile(r"-b([1-9][0-9]*)$")
 
 
@@ -185,12 +202,20 @@ DIGEST_KEYS = tuple(key for key in PIN_KEYS if key.endswith("_DIGEST"))
 
 
 def pinned_llama_build(pinned: dict[str, str]) -> int:
-    """The llama.cpp build number the LLAMA_CPP_TAG pin names."""
-    tag = pinned.get("LLAMA_CPP_TAG", "")
-    match = LLAMA_BUILD_SUFFIX_RE.search(tag)
-    if match is None:
-        raise TokenCrateError(f"LLAMA_CPP_TAG must end in the llama.cpp build number (-b<N>): {tag!r}")
-    return int(match.group(1))
+    """The llama.cpp build number the llama.cpp image pins name: one build
+    for every backend, so a profile measured on one device starts the same
+    server code on another."""
+    builds = {}
+    for key in LLAMA_TAG_KEYS.values():
+        tag = pinned.get(key, "")
+        match = LLAMA_BUILD_SUFFIX_RE.search(tag)
+        if match is None:
+            raise TokenCrateError(f"{key} must end in the llama.cpp build number (-b<N>): {tag!r}")
+        builds[key] = int(match.group(1))
+    if len(set(builds.values())) > 1:
+        named = ", ".join(f"{key} b{build}" for key, build in builds.items())
+        raise TokenCrateError(f"the llama.cpp pins must name one build: {named}")
+    return next(iter(builds.values()))
 
 
 @dataclass(frozen=True)
@@ -230,8 +255,8 @@ class Settings:
         return self.values.get(key, default)
 
     @property
-    def models_dir(self) -> Path:
-        return Path(self.values["LLM_MODELS_DIR"])
+    def weights_dir(self) -> Path:
+        return Path(self.values["LLM_WEIGHTS_DIR"])
 
     @property
     def agents_dir(self) -> Path:
@@ -250,12 +275,31 @@ class Settings:
         return Path(self.values["LLM_CLOUD_KEYS_FILE"])
 
     @property
-    def default_preset(self) -> str:
-        return self.values["LLM_DEFAULT_PRESET"]
+    def default_profile(self) -> str:
+        return self.values["LLM_DEFAULT_PROFILE"]
 
     @property
-    def gpu(self) -> bool:
-        return is_true(self.values["LLM_GPU"], "LLM_GPU")
+    def device(self) -> str:
+        """The device of the llama service (LLM_DEVICE)."""
+        return self.values["LLM_DEVICE"]
+
+    @property
+    def judge_device(self) -> str:
+        """The device of the judge service (LLM_JUDGE_DEVICE)."""
+        return self.values["LLM_JUDGE_DEVICE"]
+
+    @property
+    def amd_backend(self) -> str:
+        return self.values["LLM_AMD_BACKEND"]
+
+    def uses(self, device: str) -> bool:
+        """Whether a model service runs on `device`: the llama service when
+        LLM_MODEL_SERVER is on, or the judge service when LLM_JUDGE_SERVER is."""
+        return (self.model_server and device == self.device) or (self.judge_server and device == self.judge_device)
+
+    @property
+    def model_server(self) -> bool:
+        return is_true(self.values["LLM_MODEL_SERVER"], "LLM_MODEL_SERVER")
 
     @property
     def dashboard(self) -> bool:
@@ -303,15 +347,16 @@ class Settings:
         shared = {"mounted": True, "created_by_init": True, "refuses_projects": True, "refuses_keys": True}
         return (
             HostPath("the TokenCrate checkout", root, refuses_projects=True),
-            HostPath("the models directory", self.models_dir, "LLM_MODELS_DIR", writable=True, **shared),
+            HostPath("the weights directory", self.weights_dir, "LLM_WEIGHTS_DIR", writable=True, **shared),
             HostPath("the agents directory", self.agents_dir, "LLM_AGENTS_DIR", writable=True, **shared),
             HostPath("the skills directory", self.skills_dir, "LLM_SKILLS_DIR", writable=True, **shared),
             HostPath("the private skills directory", self.local_skills_dir, "LLM_LOCAL_SKILLS_DIR", **shared),
             # Agent containers mount config/agents; the image build's context
-            # is the .dockerignore allowlist: services, config/agent-sets,
-            # local/agent-sets, build/agents/pi.
+            # is the .dockerignore allowlist: services, config/features,
+            # local/features, config/uis, local/uis, build/agents/pi.
             HostPath("the shipped configuration", root / "config", refuses_keys=True),
-            HostPath("the private agent sets", root / "local" / "agent-sets", refuses_keys=True),
+            HostPath("the private features", root / "local" / "features", refuses_keys=True),
+            HostPath("the private UIs", root / "local" / "uis", refuses_keys=True),
             HostPath("the services directory", root / "services", refuses_keys=True),
             HostPath("the rendered pi images", root / "build" / "agents" / "pi", refuses_keys=True),
             HostPath("the cloud keys file", self.cloud_keys_file, "LLM_CLOUD_KEYS_FILE", refuses_projects=True),
@@ -327,8 +372,8 @@ class Settings:
         value, and the calling user as the container identity. The token is
         in none of those (`load` moved it into `hf_token`). Exporting the
         effective values keeps Compose from applying a default of its own;
-        otherwise an omitted `LLM_SKILL_SETS` line would make pre-flight
-        require the default sets while the entrypoint links none."""
+        otherwise an omitted `LLM_SKILL_SETS` line would make the pre-flight
+        resolve the default skill sets while Compose saw another value."""
         env = dict(self.file_values)
         env.update(self.environ)
         for key in PIN_KEYS:
@@ -362,6 +407,9 @@ def load(root: Path, environ: dict[str, str] | None = None) -> Settings:
         # It may hold the token; `init` creates it with mode 0600.
         require_private(env_file, os.stat(env_file))
         file_values = parse_env_file(env_file)
+    for key, message in REPLACED_KEYS.items():
+        if key in file_values or key in environ:
+            raise TokenCrateError(message)
     documented = documented_keys(example)
     unknown = sorted(key for key in file_values if key not in documented)
     if unknown:
@@ -392,6 +440,18 @@ def load(root: Path, environ: dict[str, str] | None = None) -> Settings:
         values[key] = os.path.realpath(value if value.startswith("/") else root / value.removeprefix("./"))
     for key in BOOLEAN_KEYS:
         is_true(values[key], key)
+    if not is_true(values["LLM_MODEL_SERVER"], "LLM_MODEL_SERVER"):
+        for key in MODEL_CLIENT_KEYS:
+            if is_true(values[key], key):
+                raise TokenCrateError(
+                    f"{key}=true needs the local model server, and LLM_MODEL_SERVER is false; "
+                    f"set {key}=false or LLM_MODEL_SERVER=true"
+                )
+    for key, choices in CHOICE_KEYS.items():
+        if values[key] not in choices:
+            raise TokenCrateError(
+                f"{key} must be one of {', '.join(repr(choice) for choice in choices)}, not {values[key]!r}"
+            )
     settings = Settings(root, values, defaults, file_values, environ, hf_token)
     # The checkout (with .env) is what the next start trusts; a storage
     # directory that is or contains it would be mounted into every agent

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="TokenCrate">
+  <style>
+    .ink { fill: #1a1d21; }
+    .token { fill: #b4570a; }
+    @media (prefers-color-scheme: dark) {
+      .ink { fill: #f4f6f7; }
+      .token { fill: #f5a93b; }
+    }
+  </style>
+  <g class="ink">
+    <path d="M4 12 A8 8 0 0 1 12 4 H52 A8 8 0 0 1 60 12 Z"/>
+    <path d="M4 16 H16 A4 4 0 0 1 12 20 V48 A4 4 0 0 1 16 52 H48 A4 4 0 0 1 52 48 V20 A4 4 0 0 1 48 16 H60 V52 A8 8 0 0 1 52 60 H12 A8 8 0 0 1 4 52 Z"/>
+  </g>
+  <path class="token" fill-rule="evenodd" d="M18 32 a14 14 0 1 0 28 0 a14 14 0 1 0 -28 0 Z M20 32 a12 12 0 1 0 24 0 a12 12 0 1 0 -24 0 Z M22 32 a10 10 0 1 0 20 0 a10 10 0 1 0 -20 0 Z M36.31 34.54 L37.66 35.89 A1.25 1.25 0 0 1 35.89 37.66 L34.54 36.31 A5 5 0 0 1 27.69 29.46 L26.34 28.11 A1.25 1.25 0 0 1 28.11 26.34 L29.46 27.69 A5 5 0 0 1 36.31 34.54 Z M29.5 32 a2.5 2.5 0 1 0 5 0 a2.5 2.5 0 1 0 -5 0 Z"/>
+</svg>

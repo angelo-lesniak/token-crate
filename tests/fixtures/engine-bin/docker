@@ -3,11 +3,12 @@
 makes and records every `compose` invocation on stdout so tests can check the
 routing; no container ever runs. Behaves as `podman` or `docker` from its
 own file name. Controls (environment variables):
-  FAKE_ENGINE_LLAMA_RUNNING=true    `ps` lists one running llama container
-  FAKE_ENGINE_UI_SET=<set>          `ps` lists that set's UI pair (FAKE_ENGINE_UI_PORT its published port,
+  FAKE_ENGINE_LLAMA_RUNNING=true    `ps` lists one running llama container (10.89.0.3 on the default network)
+  FAKE_ENGINE_UI=<name>           `ps` lists that UI's pair (FAKE_ENGINE_UI_PORT its published port,
                                     FAKE_ENGINE_UI_EGRESS=1 the egress label on its UI container)
   FAKE_ENGINE_CONFIG_SHA256=<digest>  `inspect` reports this config label (default: rendered digest, or empty if absent)
   FAKE_ENGINE_STATE=<status>        `inspect` reports this .State.Status
+  FAKE_ENGINE_EXEC_STATUS=<n>       `exec` exits with this status after its trace
   FAKE_ENGINE_NETWORK=<json>        `network inspect` prints this document (FAKE_ENGINE_NETWORK_<NAME> for one network)
   FAKE_ENGINE_FORWARDING=<0|1|missing|fail>  what `unshare --rootless-netns cat .../forwarding` reads (default 0)
   FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN=true   `podman compose version` names the Docker plugin
@@ -55,9 +56,11 @@ def trace(kind):
     print(
         f"{kind} stdin={stdin_kind()} project={os.environ.get('LLM_AGENT_PROJECT_DIR', 'unset')} "
         f"home={os.environ.get('TOKENCRATE_AGENT_HOME', 'unset')} "
-        f"preset={os.environ.get('TOKENCRATE_PRESET', 'unset')} "
+        f"profile={os.environ.get('TOKENCRATE_PROFILE', 'unset')} "
         f"sha={os.environ.get('TOKENCRATE_CONFIG_SHA256', 'unset')} "
-        f"skill_sets={os.environ.get('LLM_SKILL_SETS', 'unset')} "
+        f"skills={os.environ.get('TOKENCRATE_SKILLS', 'unset')} "
+        f"pids={os.environ.get('TOKENCRATE_AGENT_PIDS_LIMIT', 'unset')} "
+        f"model_list={os.environ.get('TOKENCRATE_PI_MODEL_LIST', 'unset')} "
         f"{credentials()} args=" + " ".join(shlex.quote(item) for item in arguments)
     )
 
@@ -89,9 +92,9 @@ elif first == "ps":
     )
     if os.environ.get("FAKE_ENGINE_LLAMA_RUNNING") == "true" and service in ("", "llama"):
         print("fake-llama-container")
-    ui = os.environ.get("FAKE_ENGINE_UI_SET", "")
+    ui = os.environ.get("FAKE_ENGINE_UI", "")
     if ui:
-        # The wrapper's fixed container names for the set's UI and forwarder.
+        # The wrapper's fixed container names for the UI and its forwarder.
         for role, name in (("agent-ui", f"tokencrate-ui-{ui}"), ("ui-forward", f"tokencrate-ui-forward-{ui}")):
             if service in ("", role):
                 print(name)
@@ -109,7 +112,7 @@ elif first == "inspect":
             "com.docker.compose.service": service,
         }
         if service != "llama":
-            labels["io.tokencrate.ui-set"] = os.environ.get("FAKE_ENGINE_UI_SET", "")
+            labels["io.tokencrate.ui"] = os.environ.get("FAKE_ENGINE_UI", "")
             if service == "agent-ui" and os.environ.get("FAKE_ENGINE_UI_EGRESS"):
                 labels["io.tokencrate.ui-egress"] = "1"
         port = (
@@ -133,6 +136,10 @@ elif first == "inspect":
                 }
             )
         )
+    elif arguments[2] == "{{json .NetworkSettings.Networks}}" and arguments[-1] == "fake-llama-container":
+        project = os.environ.get("COMPOSE_PROJECT_NAME", "tokencrate")
+        addresses = {"default": "10.89.0.3", "agents": "10.89.1.3"}
+        print(json.dumps({f"{project}_{network}": {"IPAddress": ip} for network, ip in addresses.items()}))
     elif "io.tokencrate.config-sha256" in arguments[2]:
         # The CLI runs from the scratch checkout; the fixture engine lives
         # in the source checkout and can also be invoked from a project dir.
@@ -181,6 +188,8 @@ elif arguments[:3] == ["unshare", "--rootless-netns", "cat"]:
     print(flag)
 elif first in ("image", "build", "run", "exec", "stop", "rm", "logs"):
     trace(first)
+    if first == "exec":
+        sys.exit(int(os.environ.get("FAKE_ENGINE_EXEC_STATUS", "0")))
 else:
     print(f"fake engine: unsupported invocation: {' '.join(arguments)}", file=sys.stderr)
     sys.exit(1)

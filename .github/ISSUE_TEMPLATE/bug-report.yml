@@ -20,9 +20,9 @@ body:
   - type: textarea
     id: pins
     attributes:
-      label: Pins and preset
-      description: Paste the output of `bash bin/tokencrate pins` and `git rev-parse --short HEAD`, and name the preset.
-      placeholder: qwen3.8-27b-q4-mtp-128k
+      label: Pins and profile
+      description: Paste the output of `bash bin/tokencrate pins` and `git rev-parse --short HEAD`, and name the profile.
+      placeholder: qwen3.8-27b-q4-mtp-2x128k
     validations:
       required: true
   - type: dropdown

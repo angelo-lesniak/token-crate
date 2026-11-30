@@ -11,7 +11,7 @@ import urllib.request
 from .. import TokenCrateError
 from .manifest import ModelFile
 
-USER_AGENT = "TokenCrate-model-set-tool/1"
+USER_AGENT = "TokenCrate-weights-tool/1"
 HUB_URL = "https://huggingface.co"
 REDIRECT_CODES = (301, 302, 303, 307, 308)
 MAX_REDIRECTS = 10
@@ -54,8 +54,12 @@ def open_url(url: str, headers: dict[str, str], token: str | None):
     raise TokenCrateError(f"too many redirects for {url}")
 
 
+def resolve_url(repository: str, revision: str, source: str) -> str:
+    return f"{HUB_URL}/{repository}/resolve/{revision}/{urllib.parse.quote(source)}"
+
+
 def file_url(model_file: ModelFile) -> str:
-    return f"{HUB_URL}/{model_file.repository}/resolve/{model_file.revision}/{urllib.parse.quote(model_file.source)}"
+    return resolve_url(model_file.repository, model_file.revision, model_file.source)
 
 
 def check_access(model_file: ModelFile, token: str | None) -> None:

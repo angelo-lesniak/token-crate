@@ -26,7 +26,7 @@ except ImportError:
     ) from None
 
 from tests.support import HOME_IN_CONTAINER, home_tmpfs_directories
-from tokencrate import PROJECT_ROOT, agenthome, agentsets, env, presets, runtime, session, uis
+from tokencrate import PROJECT_ROOT, agenthome, env, features, profiles, runtime, session, stacks, uis
 from tokencrate.cli import USAGE
 from tokencrate.env import PIN_KEYS
 
@@ -36,12 +36,12 @@ BUILD_PIN_KEYS = set(PIN_KEYS) - {"CUDA_MIN_DRIVER_MAJOR"}
 AGENT_SERVICES = ("agent-pi", "agent-omp")
 # The browser-UI service is the pi image with another command; the forwarder publishes it.
 UI_SERVICES = ("agent-ui", "ui-forward")
-# The dashboard profile: the exporter on the Node image, VictoriaMetrics, Grafana,
+# The dashboard services: the exporter on the Node image, VictoriaMetrics, Grafana,
 # and with the GPU the DCGM exporter in its own profile.
 DASHBOARD_SERVICES = ("llama-exporter", "victoriametrics", "grafana", "gpu-exporter")
-# The memory server of the hindsight set (profile `memory`).
+# The memory server of the hindsight feature (Compose profile `memory`).
 MEMORY_SERVICE = "hindsight"
-# The decision model of the judge set (profile `judge`).
+# The decision model of the judge feature (Compose profile `judge`).
 JUDGE_SERVICE = "judge"
 # What each service may carry, so a second key cannot undo a hardening one
 # (`privileged`, `pid`, `network_mode`, `cap_add`, `devices`), and its bind
@@ -71,7 +71,7 @@ SERVICE_KEYS = {
     "gpu-exporter": HARDENED_KEYS | {"image", "profiles", "environment"},
     "hindsight": HARDENED_KEYS | {"image", "profiles", "shm_size", "stop_grace_period", "environment", "volumes"},
     "judge": HARDENED_KEYS
-    | {"image", "profiles", "restart", "stop_grace_period", "entrypoint", "command", "volumes", "environment"},
+    | {"image", "build", "profiles", "restart", "stop_grace_period", "entrypoint", "command", "volumes", "environment"},
 }
 AGENT_MOUNTS = {
     "${LLM_AGENT_PROJECT_DIR:-/workspace}",
@@ -82,7 +82,7 @@ AGENT_MOUNTS = {
 MOUNT_TARGETS = {
     "llama": {
         "/models",
-        f"/etc/tokencrate/{presets.CONFIG_FILE_NAME}",
+        f"/etc/tokencrate/{profiles.CONFIG_FILE_NAME}",
         "/etc/tokencrate/chat-templates",
         "/etc/tokencrate/ui-config.json",
     },
@@ -103,7 +103,7 @@ MOUNT_TARGETS = {
 MOUNT_SOURCES = (
     "./",
     "${TOKENCRATE_ROOT:?",
-    "${LLM_MODELS_DIR:?",
+    "${LLM_WEIGHTS_DIR:?",
     "${LLM_SKILLS_DIR:?",
     "${LLM_LOCAL_SKILLS_DIR:?",
     "${LLM_AGENTS_DIR:?",
@@ -117,16 +117,27 @@ CONFIGURATION_FILES = {
     "pi": {},
     "omp": {".omp/agent/AGENTS.md": "./config/agents/omp/AGENTS.md"},
 }
+# The overlays of the model services: a GPU backend's per service
+# (compose.yaml is the CPU configuration of both), and the group that opens
+# an AMD node.
+MODEL_OVERLAYS = tuple(
+    f"compose.{service}-{kind}.yaml"
+    for service in ("llama", JUDGE_SERVICE)
+    for kind in ("cuda", "vulkan", "rocm", "render-group")
+)
 COMPOSE_FILES = (
     "compose.yaml",
-    "compose.gpu.yaml",
+    *MODEL_OVERLAYS,
     "compose.podman.yaml",
     "compose.docker.yaml",
     "compose.agent-egress.yaml",
+    "compose.agent-llama.yaml",
     "compose.agent-memory.yaml",
+    "compose.agent-render-node.yaml",
+    "compose.agent-render-group.yaml",
 )
 # The internal networks: agents and the model; the browser UI, the model, and
-# the forwarder; the dashboard profile and the model; the memory server and
+# the forwarder; the dashboard services and the model; the memory server and
 # the sessions with a route out that asked for it. ui-publish carries the
 # forwarder's published port alone, dashboard-publish Grafana's.
 INTERNAL_NETWORKS = ("agents", "ui", "dashboard", "memory")
@@ -137,10 +148,13 @@ INTERNAL_NETWORKS = ("agents", "ui", "dashboard", "memory")
 PER_START_VARIABLES = {
     "LLM_AGENT_PROJECT_DIR",
     "TOKENCRATE_AGENT_HOME",
-    "TOKENCRATE_PRESET",
-    "TOKENCRATE_AGENT_SETS_TAG",
+    "TOKENCRATE_PROFILE",
+    "TOKENCRATE_FEATURES_TAG",
+    "TOKENCRATE_AGENT_PIDS_LIMIT",
+    "TOKENCRATE_SKILLS",
+    "TOKENCRATE_PI_MODEL_LIST",
     "TOKENCRATE_CONFIG_SHA256",
-    "TOKENCRATE_UI_SET",
+    "TOKENCRATE_UI",
     "TOKENCRATE_UI_COMMAND",
     "TOKENCRATE_UI_PORT",
     "TOKENCRATE_UI_STATE",
@@ -276,9 +290,9 @@ class ProjectContractTests(unittest.TestCase):
 
     def test_the_llama_image_boots_the_rendered_configuration(self) -> None:
         self.assertIn(
-            f"/etc/tokencrate/{presets.CONFIG_FILE_NAME}",
+            f"/etc/tokencrate/{profiles.CONFIG_FILE_NAME}",
             read_text("services/llama/Dockerfile"),
-            f"services/llama/Dockerfile must boot /etc/tokencrate/{presets.CONFIG_FILE_NAME}",
+            f"services/llama/Dockerfile must boot /etc/tokencrate/{profiles.CONFIG_FILE_NAME}",
         )
 
     def test_pins_env_is_the_only_place_a_pinned_value_lives(self) -> None:
@@ -290,20 +304,72 @@ class ProjectContractTests(unittest.TestCase):
             for line in text.splitlines():
                 if line.startswith("FROM "):
                     self.assertRegex(line, PINNED_FROM_RE, f"{dockerfile} must pin the base image by tag and digest")
-        compose_strings = list(walk_strings(load_yaml("compose.yaml")))
+        compose_strings = [value for relative in COMPOSE_FILES for value in walk_strings(load_yaml(relative))]
         for key in sorted(BUILD_PIN_KEYS):
             pattern = re.compile(rf"\$\{{{re.escape(key)}:-([^}}]*)\}}")
             for value in compose_strings:
                 for match in pattern.finditer(value):
                     self.assertFalse(match.group(1), f"pinned value {key} has a duplicate Compose default ({value})")
 
+    def test_each_backend_builds_the_one_llama_image_from_its_own_pins(self) -> None:
+        # compose.yaml builds both model services from the CPU pins, and each
+        # GPU overlay replaces the image and the two build arguments with its
+        # backend's, for one service; the Dockerfile is the same for all four.
+        compose = load_yaml("compose.yaml")["services"]
+        for relative, service, backend in [
+            ("compose.yaml", "llama", "CPU"),
+            ("compose.yaml", JUDGE_SERVICE, "CPU"),
+            *(
+                (f"compose.{service}-{backend.lower()}.yaml", service, backend)
+                for service in ("llama", JUDGE_SERVICE)
+                for backend in ("CUDA", "VULKAN", "ROCM")
+            ),
+        ]:
+            with self.subTest(file=relative, service=service):
+                entry = compose[service] if relative == "compose.yaml" else load_yaml(relative)["services"][service]
+                tag, digest = (f"${{LLAMA_CPP_{backend}_{kind}:?pin it in pins.env}}" for kind in ("TAG", "DIGEST"))
+                self.assertEqual(entry["image"], f"tokencrate/llama:{tag}")
+                self.assertEqual(entry["build"]["args"], {"LLAMA_CPP_TAG": tag, "LLAMA_CPP_DIGEST": digest})
+                if relative == "compose.yaml":
+                    self.assertEqual(entry["build"]["dockerfile"], "services/llama/Dockerfile")
+                else:
+                    self.assertEqual(set(entry["build"]), {"args"}, "an overlay keeps compose.yaml's Dockerfile")
+        self.assertEqual(set(env.LLAMA_TAG_KEYS), {"cuda", "vulkan", "rocm", "cpu"})
+        # Every overlay the wrapper can name exists and is listed, and no other.
+        shipped = {path.name for path in PROJECT_ROOT.glob("compose.*-*.yaml")} - {
+            name for name in COMPOSE_FILES if name.startswith("compose.agent-")
+        }
+        self.assertEqual(shipped, set(MODEL_OVERLAYS))
+        self.assertIn('f"compose.{service}-{backend}.yaml"', read_text("tokencrate/engine.py"))
+        self.assertIn('f"compose.{service}-render-group.yaml"', read_text("tokencrate/engine.py"))
+
+    def test_a_gpu_reaches_a_model_service_only_through_its_overlay(self) -> None:
+        # NVIDIA's CDI device on the CUDA overlays (and the dashboard's GPU
+        # exporter beside llama's); the one AMD render node the wrapper
+        # found on Vulkan and ROCm, plus ROCm's compute node; nothing else.
+        expected = {
+            "cuda": ["${GPU_DEVICE:?exported by bin/tokencrate from .env}"],
+            "vulkan": ["${TOKENCRATE_AMD_RENDER_NODE:?set by bin/tokencrate}"],
+            "rocm": ["/dev/kfd", "${TOKENCRATE_AMD_RENDER_NODE:?set by bin/tokencrate}"],
+        }
+        for service in ("llama", JUDGE_SERVICE):
+            for backend, devices in expected.items():
+                overlay = load_yaml(f"compose.{service}-{backend}.yaml")["services"]
+                self.assertEqual(overlay[service]["devices"], devices, f"{service} on {backend}")
+            group = load_yaml(f"compose.{service}-render-group.yaml")["services"]
+            self.assertEqual(group, {service: {"group_add": ["${TOKENCRATE_AMD_RENDER_GROUP:?set by bin/tokencrate}"]}})
+        self.assertEqual(
+            load_yaml("compose.llama-cuda.yaml")["services"]["gpu-exporter"], {"devices": expected["cuda"]}
+        )
+        for service in ("llama", JUDGE_SERVICE):
+            cuda = load_yaml(f"compose.{service}-cuda.yaml")["services"][service]["environment"]
+            self.assertEqual(cuda.get("NVIDIA_TF32_OVERRIDE"), "0", f"{service} on CUDA keeps fp32 GEMMs exact")
+
     def test_the_llama_service_publishes_on_loopback_with_read_only_mounts(self) -> None:
         compose = load_yaml("compose.yaml")
         llama = self.service(compose, "llama")
         self.assert_hardened("llama", llama)
-        self.assertNotIn(
-            "devices", llama, "the GPU device request belongs in compose.gpu.yaml so CPU-only checks can run"
-        )
+        self.assertNotIn("devices", llama, "compose.yaml is the CPU configuration; a GPU comes from an overlay")
         ports = [str(port) for port in llama.get("ports") or []]
         self.assertTrue(
             ports and ports[0].startswith("127.0.0.1:"), f"the llama port must publish on 127.0.0.1: {ports}"
@@ -311,11 +377,11 @@ class ProjectContractTests(unittest.TestCase):
         models = find_mount(llama, "/models")
         self.assertIsNotNone(models, "the llama service must mount the model library at /models")
         self.assertTrue(
-            str(models.get("source")).startswith("${LLM_MODELS_DIR"), "the library comes from LLM_MODELS_DIR"
+            str(models.get("source")).startswith("${LLM_WEIGHTS_DIR"), "the library comes from LLM_WEIGHTS_DIR"
         )
         self.assertIs(models.get("read_only"), True, "the llama service must mount /models read-only")
         for target, source in (
-            (f"/etc/tokencrate/{presets.CONFIG_FILE_NAME}", f"./build/{presets.CONFIG_FILE_NAME}"),
+            (f"/etc/tokencrate/{profiles.CONFIG_FILE_NAME}", f"./build/{profiles.CONFIG_FILE_NAME}"),
             ("/etc/tokencrate/chat-templates", "./config/chat-templates"),
             ("/etc/tokencrate/ui-config.json", "./config/llama/ui-config.json"),
         ):
@@ -331,16 +397,8 @@ class ProjectContractTests(unittest.TestCase):
             "1",
             "the llama service must set LLAMA_ARG_OFFLINE=1 so no model server downloads files at start",
         )
-        gpu_services = load_yaml("compose.gpu.yaml").get("services", {})
-        self.assertEqual(
-            set(gpu_services), {"llama", JUDGE_SERVICE, "gpu-exporter"}, "compose.gpu.yaml covers the GPU users"
-        )
-        for name, service in gpu_services.items():
-            devices = [str(device) for device in service.get("devices") or []]
-            self.assertEqual(len(devices), 1, f"compose.gpu.yaml must request one device for {name}")
-            self.assertTrue(devices[0].startswith("${GPU_DEVICE"), f"the device of {name} is the GPU_DEVICE setting")
         exporter = self.service(compose, "gpu-exporter")
-        self.assertNotIn("devices", exporter, "the GPU exporter's device request belongs in compose.gpu.yaml")
+        self.assertNotIn("devices", exporter, "the GPU exporter's device request belongs in compose.llama-cuda.yaml")
         self.assertEqual(exporter["environment"].get("NVIDIA_VISIBLE_DEVICES"), "void")
 
     def test_the_network_layout_contains_agents_and_publishes_on_loopback_alone(self) -> None:
@@ -455,7 +513,21 @@ class ProjectContractTests(unittest.TestCase):
                 outside_home = {target for target in targets if not target.startswith(HOME_IN_CONTAINER)}
                 self.assertEqual(outside_home, MOUNT_TARGETS[name], f"{name} binds a target the contracts do not name")
         overlays = {
-            "compose.gpu.yaml": {"llama": {"devices"}, JUDGE_SERVICE: {"devices"}, "gpu-exporter": {"devices"}},
+            # A backend's image, build arguments, and device, for one model
+            # service; NVIDIA's environment; the group of an AMD node.
+            "compose.llama-cuda.yaml": {
+                "llama": {"image", "build", "devices", "environment"},
+                "gpu-exporter": {"devices"},
+            },
+            "compose.judge-cuda.yaml": {JUDGE_SERVICE: {"image", "build", "devices", "environment"}},
+            **{
+                f"compose.{service}-{backend}.yaml": {service: {"image", "build", "devices"}}
+                for service in ("llama", JUDGE_SERVICE)
+                for backend in ("vulkan", "rocm")
+            },
+            **{
+                f"compose.{service}-render-group.yaml": {service: {"group_add"}} for service in ("llama", JUDGE_SERVICE)
+            },
             "compose.podman.yaml": {name: {"userns_mode"} for name in compose["services"]},
             # The route out, and no judge name with it.
             "compose.agent-egress.yaml": {
@@ -463,6 +535,9 @@ class ProjectContractTests(unittest.TestCase):
                 "agent-omp": {"networks", "environment"},
                 "agent-ui": {"networks", "labels", "environment"},
             },
+            # One render node, and the group that opens it; the wrapper names both.
+            "compose.agent-render-node.yaml": {"agent-pi": {"devices"}, "agent-ui": {"devices"}},
+            "compose.agent-render-group.yaml": {"agent-pi": {"group_add"}, "agent-ui": {"group_add"}},
         }
         for relative, expected in overlays.items():
             overlay = load_yaml(relative)
@@ -484,6 +559,11 @@ class ProjectContractTests(unittest.TestCase):
 
     def assert_agent_service(self, name: str, service: dict, dockerfile: str) -> None:
         self.assert_hardened(name, service)
+        # A start sets the limit its selection needs; without one, the
+        # default the wrapper also starts from.
+        self.assertEqual(
+            service.get("pids_limit"), f"${{TOKENCRATE_AGENT_PIDS_LIMIT:-{features.AGENT_PIDS_LIMIT}}}", name
+        )
         for target in (
             "/opt/tokencrate/skills",
             "/opt/tokencrate/skills-local",
@@ -499,7 +579,7 @@ class ProjectContractTests(unittest.TestCase):
             read_only=False,
         )
         # The service name and the agent name the entrypoint sees are the
-        # same thing; the pi image is rendered from the agent sets, so its
+        # same thing; the pi image is rendered from the features, so its
         # service builds the rendered Dockerfile's `agent` stage on top of
         # the static `pi` stage.
         agent = "pi" if name == "agent-ui" else name.removeprefix("agent-")
@@ -507,14 +587,18 @@ class ProjectContractTests(unittest.TestCase):
         generated = find_mount(service, f"/etc/tokencrate/agent-generated/{filename}")
         self.assertIsNotNone(generated)
         self.assertTrue(generated["read_only"])
-        self.assertTrue(generated["source"].endswith(f"/build/agents/{agent}/{filename}"))
+        # pi's list is chosen per start (session.prepare): the local one, or
+        # the one without the local provider when LLM_MODEL_SERVER is false.
+        listed = f"${{TOKENCRATE_PI_MODEL_LIST:-{profiles.PI_MODEL_LIST.name}}}" if agent == "pi" else filename
+        self.assertTrue(generated["source"].endswith(f"/build/agents/{agent}/{listed}"), generated["source"])
+        self.assertEqual(profiles.PI_CLOUD_ONLY_LIST.parent, profiles.PI_MODEL_LIST.parent)
         self.assertIsNone(find_mount(service, "/etc/tokencrate/agent-generated"))
         self.assertIn(agent, agenthome.AGENTS, f"{name} is not an agent of agenthome.AGENTS")
         # The home is a per-container tmpfs. The retained directories and the
         # configuration files are its only binds, and every ancestor of a
         # bind has an owned tmpfs of its own.
         home = HOME_IN_CONTAINER
-        # The UI state directory is the set's own; compose.yaml carries the
+        # The UI state directory is the UI's own; compose.yaml carries the
         # variable, whose fallback only lets a render without the wrapper resolve.
         state = "${TOKENCRATE_UI_STATE:-.ui-state}" if name == "agent-ui" else None
         retained = session.persistent_directories(agent, state)
@@ -558,7 +642,7 @@ class ProjectContractTests(unittest.TestCase):
                 if parent.is_relative_to(home):
                     self.assertIn(str(parent), home_tmpfs, f"{name} mounts {target} below {parent} without a tmpfs")
         build = service.get("build") or {}
-        rendered = "build/agents/pi/${TOKENCRATE_AGENT_SETS_TAG:-unrendered}/Dockerfile"
+        rendered = "build/agents/pi/${TOKENCRATE_FEATURES_TAG:-unrendered}/Dockerfile"
         expected = (rendered, "agent") if agent == "pi" else ("services/agents/Dockerfile", agent)
         built = (build.get("dockerfile"), build.get("target"))
         self.assertEqual(built, expected, f"{name} must build {expected[1]} from {expected[0]}")
@@ -569,15 +653,17 @@ class ProjectContractTests(unittest.TestCase):
         # executes a ~/.profile written into the home during the session.
         self.assertEqual(str(environment.get("PI_BASH_NO_LOGIN")), "1", f"{name} must set PI_BASH_NO_LOGIN=1")
 
-    def test_the_dashboard_profile_is_hardened_pinned_and_read_only(self) -> None:
-        # The profile's services are hardened like the rest, pull pinned
+    def test_the_dashboard_services_are_hardened_pinned_and_read_only(self) -> None:
+        # The dashboard services are hardened like the rest, pull pinned
         # images, and publish Grafana alone, on the dashboard port setting.
         compose = load_yaml("compose.yaml")
         for name in DASHBOARD_SERVICES:
             service = self.service(compose, name)
             self.assert_hardened(name, service)
-            profile = "dashboard-gpu" if name == "gpu-exporter" else "dashboard"
-            self.assertEqual(service.get("profiles"), [profile], f"{name} must be in the {profile} profile")
+            compose_profile = "dashboard-gpu" if name == "gpu-exporter" else "dashboard"
+            self.assertEqual(
+                service.get("profiles"), [compose_profile], f"{name} must be in the {compose_profile} Compose profile"
+            )
             self.assertRegex(str(service.get("image")), r"@sha256:\$\{[A-Z_]+_DIGEST:\?", f"{name} must pin a digest")
             ports = [str(port) for port in service.get("ports") or []]
             if name == "grafana":
@@ -633,7 +719,7 @@ class ProjectContractTests(unittest.TestCase):
             read_only=True,
         )
 
-    def test_the_memory_server_is_hardened_pinned_offline_and_extracts_with_the_default_preset(self) -> None:
+    def test_the_memory_server_is_hardened_pinned_offline_and_extracts_with_the_default_profile(self) -> None:
         compose = load_yaml("compose.yaml")
         service = self.service(compose, MEMORY_SERVICE)
         self.assert_hardened(MEMORY_SERVICE, service)
@@ -655,7 +741,7 @@ class ProjectContractTests(unittest.TestCase):
             self.assertEqual(environment.get(key), "1", f"the memory server must set {key}=1 (its models are baked in)")
         self.assertEqual(environment.get("HINDSIGHT_API_LLM_BASE_URL"), "http://llama:8080/v1")
         self.assertEqual(
-            environment.get("HINDSIGHT_API_LLM_MODEL"), "${LLM_DEFAULT_PRESET?exported by bin/tokencrate from .env}"
+            environment.get("HINDSIGHT_API_LLM_MODEL"), "${LLM_DEFAULT_PROFILE?exported by bin/tokencrate from .env}"
         )
         self.assertEqual(environment.get("HINDSIGHT_API_LLM_MAX_CONCURRENT"), "1")
         self.assert_mount(
@@ -666,12 +752,12 @@ class ProjectContractTests(unittest.TestCase):
             read_only=False,
         )
 
-    def test_the_judge_server_is_the_llama_server_on_the_judge_model_set(self) -> None:
+    def test_the_judge_server_is_the_llama_server_on_the_judge_weights(self) -> None:
         compose = load_yaml("compose.yaml")
         llama, judge = self.service(compose, "llama"), self.service(compose, JUDGE_SERVICE)
         self.assert_hardened(JUDGE_SERVICE, judge)
         self.assertEqual(judge.get("profiles"), ["judge"])
-        for key in ("image", "environment", "tmpfs", "restart", "stop_grace_period", "pids_limit"):
+        for key in ("image", "build", "environment", "tmpfs", "restart", "stop_grace_period", "pids_limit"):
             self.assertEqual(judge.get(key), llama.get(key), f"the judge server must share llama's {key}")
         self.assertEqual(judge.get("volumes"), [find_mount(llama, "/models")], "the judge mounts the library alone")
         self.assertEqual(
@@ -680,25 +766,33 @@ class ProjectContractTests(unittest.TestCase):
             "the judge server sits with the offline sessions, the browser UIs, and on the default network",
         )
         self.assertNotIn("ports", judge)
-        self.assertNotIn("devices", judge, "the GPU device request belongs in compose.gpu.yaml")
+        self.assertNotIn("devices", judge, "compose.yaml is the CPU configuration; a GPU comes from an overlay")
         # The router's entrypoint is replaced by one server on the judge's
-        # model set, at the path the renderer would give its weights.
+        # weights, at the path the renderer would give its weights.
         self.assertEqual(judge.get("entrypoint"), ["/app/llama-server"])
         command = judge.get("command") or []
-        weights = presets.load(PROJECT_ROOT / "config", 0).model_sets[runtime.JUDGE_MODEL_SET].weights
-        self.assertEqual(command[command.index("--model") + 1], presets.model_path(weights.destination))
-        self.assertEqual(command[command.index("--port") + 1], "8080", "the judge set asks judge:8080")
-        # The judge set asks only a server whose /v1/models names this alias.
+        main_file = profiles.load(PROJECT_ROOT / "config", 0).weights_catalog[runtime.JUDGE_WEIGHTS].main
+        self.assertEqual(command[command.index("--model") + 1], profiles.model_path(main_file.destination))
+        self.assertEqual(command[command.index("--port") + 1], "8080", "the judge feature asks judge:8080")
+        # The judge feature asks only a server whose /v1/models names this alias.
         alias = command[command.index("--alias") + 1]
-        self.assertIn(f'const MODEL = "{alias}";', read_text("config/agent-sets/judge/judge/client.js"))
-        # The judge set takes the service from the environment, which names
+        self.assertIn(f'const MODEL = "{alias}";', read_text("config/features/judge/judge/client.js"))
+        # The judge feature takes the service from the environment, which names
         # it for the offline services and the browser UIs; a start with a
         # route out gets an address from the wrapper (session.judge_url).
-        self.assertIn("process.env.TOKENCRATE_JUDGE_URL", read_text("config/agent-sets/judge/judge/index.js"))
+        self.assertIn("process.env.TOKENCRATE_JUDGE_URL", read_text("config/features/judge/judge/index.js"))
+        # And how long an answer may take on the judge's device, which every
+        # Compose call sets (engine.model_files).
+        self.assertIn("process.env.TOKENCRATE_JUDGE_TIMEOUT_MS", read_text("config/features/judge/judge/index.js"))
         for name in (*AGENT_SERVICES, "agent-ui"):
             self.assertEqual(
                 self.service(compose, name).get("environment", {}).get("TOKENCRATE_JUDGE_URL"),
                 "http://judge:8080",
+                name,
+            )
+            self.assertEqual(
+                self.service(compose, name)["environment"].get("TOKENCRATE_JUDGE_TIMEOUT_MS"),
+                "${TOKENCRATE_JUDGE_TIMEOUT_MS:?set by bin/tokencrate}",
                 name,
             )
 
@@ -714,20 +808,34 @@ class ProjectContractTests(unittest.TestCase):
                 f"compose.agent-egress.yaml must put {name} on the default network only",
             )
         # A browser UI keeps the ui network for its forwarder and joins the
-        # default network; the overlay marks it for status and the check.
+        # default network first, so on rootless Podman the ui bridge is
+        # created after forwarding is on and stays off; the overlay marks
+        # it for status and the check.
         ui = egress.get("agent-ui", {})
-        self.assertEqual(ui.get("networks"), ["ui", "default"], "compose.agent-egress.yaml must add default to the UI")
+        self.assertEqual(
+            ui.get("networks"), ["default", "ui"], "compose.agent-egress.yaml must add default to the UI, first"
+        )
         self.assertEqual(ui.get("labels"), {uis.EGRESS_LABEL: "1"}, "the overlay must label an egress UI")
         self.assertNotIn("ui-forward", egress, "the forwarder never gets a route out")
         # With a route out the bare name `judge` could resolve outside, so no
         # container the overlay touches is given the name; the wrapper's
-        # `run` passes an address when the judge runs.
+        # `run` passes an address when the judge runs. TOKENCRATE_EGRESS
+        # tells the entrypoint and the check that the route exists.
         for name in (*AGENT_SERVICES, "agent-ui"):
             self.assertEqual(
                 egress.get(name, {}).get("environment"),
-                {"TOKENCRATE_JUDGE_URL": ""},
-                f"compose.agent-egress.yaml must empty the judge URL for {name}",
+                {"TOKENCRATE_JUDGE_URL": "", "TOKENCRATE_EGRESS": "1"},
+                f"compose.agent-egress.yaml must empty the judge URL and mark the route out for {name}",
             )
+        self.assertNotIn("TOKENCRATE_EGRESS", load_yaml("compose.yaml")["x-agent-environment"])
+
+    def test_the_llama_overlay_gives_every_online_session_the_model_by_address(self) -> None:
+        # Off the internal networks `llama` could resolve outside; a hosts
+        # entry keeps the name away from the resolver of the default network.
+        overlay = load_yaml("compose.agent-llama.yaml")
+        self.assertEqual(set(overlay), {"services"})
+        entry = {"extra_hosts": ["llama:${TOKENCRATE_LLAMA_ADDRESS:?set by bin/tokencrate}"]}
+        self.assertEqual(overlay["services"], {name: entry for name in (*AGENT_SERVICES, "agent-ui")})
 
     def test_the_memory_overlay_gives_one_online_session_the_server_by_address(self) -> None:
         # The server joins no network with a route out; the session joins the
@@ -749,6 +857,23 @@ class ProjectContractTests(unittest.TestCase):
         members = {name for name, service in placement.items() if "memory" in (service.get("networks") or [])}
         self.assertEqual(members, {MEMORY_SERVICE}, "the memory network holds no service that has a route out")
 
+    def test_a_device_reaches_an_agent_container_only_as_the_render_node_the_wrapper_found(self) -> None:
+        # The wrapper adds the overlay only for a selection that asks for a
+        # render node, with the node whose vendor it checked in sysfs; no
+        # other Compose file passes a device to an agent or UI container.
+        node = load_yaml("compose.agent-render-node.yaml")["services"]
+        group = load_yaml("compose.agent-render-group.yaml")["services"]
+        for name in ("agent-pi", "agent-ui"):
+            self.assertEqual(node[name], {"devices": ["${TOKENCRATE_RENDER_NODE:?set by bin/tokencrate}"]}, name)
+            self.assertEqual(group[name], {"group_add": ["${TOKENCRATE_RENDER_GROUP:?set by bin/tokencrate}"]}, name)
+        for relative in COMPOSE_FILES:
+            if relative in ("compose.agent-render-node.yaml", "compose.agent-render-group.yaml"):
+                continue
+            services = load_yaml(relative).get("services", {})
+            for name in (*AGENT_SERVICES, "agent-ui"):
+                for key in ("devices", "group_add", "device_cgroup_rules", "privileged"):
+                    self.assertNotIn(key, services.get(name) or {}, f"{relative} gives {name} {key}")
+
     def test_no_compose_file_carries_the_cloud_keys(self) -> None:
         # The keys reach a container only as the file the `run -v` of
         # `agent --cloud` binds read-only and the entrypoint exports; no
@@ -769,12 +894,12 @@ class ProjectContractTests(unittest.TestCase):
             "${TOKENCRATE_UI_PORT:-}",
             "the agent-ui service must pass the selected UI manifest port to its launcher",
         )
-        self.assertEqual(ui.get("profiles"), ["ui"], "the agent-ui service must be in the ui profile")
+        self.assertEqual(ui.get("profiles"), ["ui"], "the agent-ui service must be in the ui Compose profile")
         for name in UI_SERVICES:
             self.assertEqual(
                 self.service(compose, name).get("labels"),
-                {uis.UI_LABEL: "${TOKENCRATE_UI_SET:-}"},
-                f"{name} must carry the UI set label the wrapper finds its containers by",
+                {uis.UI_LABEL: "${TOKENCRATE_UI:-}"},
+                f"{name} must carry the UI label the wrapper finds its containers by",
             )
         self.assertTrue(
             str(ui.get("command", [""])[0]).startswith("${TOKENCRATE_UI_COMMAND"),
@@ -782,7 +907,7 @@ class ProjectContractTests(unittest.TestCase):
         )
         forward = self.service(compose, "ui-forward")
         self.assert_hardened("ui-forward", forward)
-        self.assertEqual(forward.get("profiles"), ["ui"], "the ui-forward service must be in the ui profile")
+        self.assertEqual(forward.get("profiles"), ["ui"], "the ui-forward service must be in the ui Compose profile")
         ports = [str(port) for port in forward.get("ports") or []]
         self.assertTrue(
             ports and ports[0].startswith("127.0.0.1:${TOKENCRATE_UI_HOST_PORT"),
@@ -802,7 +927,7 @@ class ProjectContractTests(unittest.TestCase):
         # wrapper gives it; a rename on one side would time out every UI start.
         self.assertEqual(
             command[2:3],
-            [uis.container_names("${TOKENCRATE_UI_SET:-}")[0]],
+            [uis.container_names("${TOKENCRATE_UI:-}")[0]],
             "ui-forward must target the UI container by the name uis.container_names spells",
         )
 
@@ -826,12 +951,15 @@ class ProjectContractTests(unittest.TestCase):
     def test_the_agent_settings_switch_telemetry_off(self) -> None:
         # The switches docs/privacy.md lists.
         pi_settings = json.loads(read_text("config/agents/pi/settings.json"))
-        for key in ("enableInstallTelemetry", "enableAnalytics"):
-            self.assertIs(pi_settings.get(key), False, f"config/agents/pi/settings.json must set {key} to false")
+        self.assertIs(
+            pi_settings.get("enableAnalytics"),
+            False,
+            "config/agents/pi/settings.json must set enableAnalytics to false",
+        )
         self.assertEqual(
             pi_settings.get("defaultProjectTrust"), "ask", "config/agents/pi/settings.json must set defaultProjectTrust"
         )
-        # MCP is pi's built-in extension; the mcp agent set brings it back.
+        # MCP is pi's built-in extension; the mcp feature brings it back.
         self.assertIn("-builtin:mcp", pi_settings.get("extensions") or [], "pi's MCP extension must be off by default")
         # pi's `idle` default sends cache-refresh requests to a cloud
         # provider for up to 30 minutes after a run.
@@ -847,25 +975,15 @@ class ProjectContractTests(unittest.TestCase):
             "config/agents/omp/config.yml must set startup.checkUpdate",
         )
 
-    def test_the_agent_images_switch_install_telemetry_off_before_installing(self) -> None:
-        dockerfile = read_text("services/agents/Dockerfile")
-        for stage, install in (("pi", "npm install --global --ignore-scripts"), ("omp", "bun install --global")):
-            section = dockerfile.split(f" AS {stage}\n", 1)[1].split("\nFROM ", 1)[0]
-            telemetry = section.find("PI_TELEMETRY=0")
-            installer = section.find(install)
-            self.assertTrue(
-                0 <= telemetry < installer, f"the {stage} image must set PI_TELEMETRY=0 before its package install"
-            )
-
-    def test_a_ui_set_declares_its_port_once(self) -> None:
+    def test_a_ui_declares_its_port_once(self) -> None:
         # The wrapper passes the manifest port to the launcher and to the
         # forwarder; a launcher that writes the number itself could drift
         # from the manifest, and the mismatch would show only as the `ui`
         # start timeout.
-        for manifest in sorted((PROJECT_ROOT / "config" / "agent-sets").glob(f"*/{agentsets.MANIFEST}")):
-            entry = agentsets.read_manifest(manifest.parent, f"config/agent-sets/{manifest.parent.name}")
-            if entry.ui is None:
-                continue
+        manifests = sorted((PROJECT_ROOT / "config" / "uis").glob(f"*/{features.UI_MANIFEST}"))
+        self.assertTrue(manifests, "config/uis ships no UI")
+        for manifest in manifests:
+            entry = features.read_manifest(manifest.parent, f"config/uis/{manifest.parent.name}", "ui")
             launcher = entry.directory / entry.ui.command
             self.assertTrue(launcher.is_file(), f"{entry.name} must ship its launcher {entry.ui.command}")
             self.assertNotIn(
@@ -898,9 +1016,9 @@ class ProjectContractTests(unittest.TestCase):
                 references.get(key, set()), {":?", "?"}, f"{key} is exported on every call, so Compose must require it"
             )
 
-    def test_every_npm_agent_set_gets_security_updates(self) -> None:
-        # A set whose package.json is not listed gets no advisory, and nothing
-        # else in the tree would say so.
+    def test_every_npm_feature_and_ui_gets_security_updates(self) -> None:
+        # A manifest directory whose package.json is not listed gets no
+        # advisory, and nothing else in the tree would say so.
         listed = {
             str(directory).strip("/")
             for entry in yaml.safe_load(read_text(".github/dependabot.yml"))["updates"]
@@ -908,26 +1026,36 @@ class ProjectContractTests(unittest.TestCase):
             for directory in entry.get("directories") or ([entry["directory"]] if entry.get("directory") else [])
         }
         present = {
-            f"config/agent-sets/{path.parent.name}"
-            for path in (PROJECT_ROOT / "config/agent-sets").glob("*/package.json")
+            f"config/{folder}/{path.parent.name}"
+            for folder in ("features", "uis")
+            for path in (PROJECT_ROOT / "config" / folder).glob("*/package.json")
         }
-        self.assertEqual(listed, present, ".github/dependabot.yml must list every agent set with a package.json")
+        self.assertEqual(listed, present, ".github/dependabot.yml must list every feature and UI with a package.json")
 
     def test_every_shipped_item_is_named_on_its_owner_page(self) -> None:
         # CONTRIBUTING.md asks a maintainer to add the row; this names the
         # page a forgotten one belongs on.
         config = PROJECT_ROOT / "config"
-        agent_sets = sorted(path.name for path in (config / "agent-sets").iterdir() if path.is_dir())
+        feature_names = sorted(path.name for path in (config / "features").iterdir() if path.is_dir())
+        ui_names = sorted(path.name for path in (config / "uis").iterdir() if path.is_dir())
         owners = (
-            ("agent set", agent_sets, "agent-sets"),
-            ("model set", sorted(path.stem for path in (config / "model-sets").glob("*.toml")), "models"),
-            ("preset", sorted(path.stem for path in (config / "presets").glob("*.toml")), "models"),
+            ("feature", feature_names, "features"),
+            ("UI", ui_names, "features"),
+            ("stack", sorted(path.stem for path in (config / "stacks").glob("*.toml")), "features"),
+            ("weights", sorted(path.stem for path in (config / "weights").glob("*.toml")), "models"),
+            ("profile", sorted(path.stem for path in (config / "profiles").glob("*.toml")), "models"),
             ("setting", sorted(env.parse_env_file(PROJECT_ROOT / ".env.example")), "configuration"),
         )
         for kind, names, page in owners:
             text = read_text(f"docs/{page}.md")
             for name in names:
                 self.assertIn(f"`{name}`", text, f"{kind} {name} is not named in docs/{page}.md")
+
+    def test_every_shipped_stack_keeps_the_default_features(self) -> None:
+        # A stack replaces LLM_FEATURES, so one without the defaults drops them.
+        default = set(env.parse_env_file(PROJECT_ROOT / ".env.example")["LLM_FEATURES"].split(","))
+        for name, entry in stacks.stacks(PROJECT_ROOT).items():
+            self.assertLessEqual(default, set(entry.features), f"stack {name} drops a default feature")
 
     def test_the_cloud_keys_template_holds_no_value(self) -> None:
         # Every line is a comment: a copy exports nothing until edited, and
@@ -936,6 +1064,22 @@ class ProjectContractTests(unittest.TestCase):
             self.assertTrue(not line.strip() or line.startswith("#"), f"cloud-keys.env.example line: {line}")
         names = re.findall(r"^# ([A-Z][A-Z0-9_]*)=", read_text("cloud-keys.env.example"), re.MULTILINE)
         self.assertIn("ANTHROPIC_API_KEY", names)
+
+    def test_no_test_builds_its_path_from_a_system_directory(self) -> None:
+        # A CI runner installs node, rg, and the tested Python outside
+        # /usr/bin and /bin, so a PATH built from them runs another program
+        # there, or none; a test names what it runs with support.tool_path.
+        system_directory = re.compile(r"(?<![\w.-])/(?:usr/)?bin(?![\w/.-])")
+        this_file = Path(__file__).resolve()
+        for path in sorted((PROJECT_ROOT / "tests").rglob("*.py")):
+            if path.resolve() == this_file:
+                continue
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                if "PATH" in line and system_directory.search(line):
+                    self.fail(
+                        f"{path.relative_to(PROJECT_ROOT)}:{number} builds PATH from a system directory; "
+                        "name the tools with tests.support.tool_path"
+                    )
 
     def test_the_documentation_links_resolve_and_index_every_page_and_usage_line(self) -> None:
         pages = {path: path.read_text(encoding="utf-8") for path in markdown_pages()}
@@ -970,21 +1114,21 @@ class ProjectContractTests(unittest.TestCase):
                 self.assertIn(line.strip(), cli_page, f"docs/cli.md must show the usage line verbatim: {line.strip()}")
 
     @unittest.skipUnless(shutil.which("node"), "node is required to run the image checks")
-    def test_image_checks_that_drive_a_sets_own_code_pass_against_the_tree(self) -> None:
-        # An image check that imports a set's extension, and nothing from
-        # node_modules, runs here too, with the set's directory in place of
+    def test_image_checks_that_drive_a_features_own_code_pass_against_the_tree(self) -> None:
+        # An image check that imports a feature's extension, and nothing from
+        # node_modules, runs here too, with the feature's directory in place of
         # its path in the image: a change to the extension that breaks the
         # check fails before an image is built.
-        sets_dir = PROJECT_ROOT / "config" / "agent-sets"
-        environment = {**os.environ, "TOKENCRATE_JUDGE_URL": "http://judge:8080"}
+        features_dir = PROJECT_ROOT / "config" / "features"
+        environment = {**os.environ, "TOKENCRATE_JUDGE_URL": "http://judge:8080", "TOKENCRATE_JUDGE_TIMEOUT_MS": "5000"}
         ran = []
-        for manifest in sorted(sets_dir.glob("*/set.toml")):
+        for manifest in sorted(features_dir.glob("*/feature.toml")):
             for command in tomllib.loads(manifest.read_text(encoding="utf-8")).get("check", []):
-                if 'import("/opt/tokencrate/sets/' not in command or "node_modules" in command:
+                if 'import("/opt/tokencrate/features/' not in command or "node_modules" in command:
                     continue
                 ran.append(manifest.parent.name)
-                local = command.replace("/opt/tokencrate/sets/", f"{sets_dir}/")
-                with self.subTest(set=manifest.parent.name, check=command[:80]):
+                local = command.replace("/opt/tokencrate/features/", f"{features_dir}/")
+                with self.subTest(feature=manifest.parent.name, check=command[:80]):
                     run = subprocess.run(
                         ["bash", "-c", local], capture_output=True, text=True, env=environment, timeout=60, check=False
                     )

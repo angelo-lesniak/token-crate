@@ -1,0 +1,23 @@
+#!/bin/sh
+# Stands at the path of Playwright's Chromium and of its headless shell,
+# whose builds are below /opt/chromium, so every launch renders WebGL
+# through ANGLE on Vulkan: Mesa's lavapipe without a GPU. A launch's own
+# --use-angle comes later and wins. Chromium blocklists llvmpipe; only
+# --disable-gpu-driver-bug-workarounds drops its Mesa texture-storage
+# workaround, which turns off WebGL 2. Compositing stays on the CPU, so
+# page screenshots equal stock Playwright's, and the GPU runs in the
+# browser process: in a GPU process, the headless shell's first
+# screenshot failed in 5 of 30 runs on lavapipe and 2 of 30 on the
+# igpu feature's RADV ("Unable to capture screenshot"). A launch that
+# enables WebGPU beside a render node keeps the GPU process, without
+# which Dawn offers WebGPU only SwiftShader.
+self=$(readlink -f -- "$0")
+in_process=--in-process-gpu
+for node in /dev/dri/renderD*; do
+  [ -e "$node" ] || continue
+  for arg; do
+    [ "$arg" = --enable-unsafe-webgpu ] && in_process=
+  done
+  break
+done
+exec "/opt/chromium${self#/opt/playwright}" --use-angle=vulkan --ignore-gpu-blocklist --disable-gpu-driver-bug-workarounds --disable-gpu-compositing ${in_process:+"$in_process"} "$@"

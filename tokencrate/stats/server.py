@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .. import TokenCrateError
 from ..env import Settings
-from ..presets import rendered_slots
+from ..profiles import rendered_slots
 from .live import LiveSampler, nvidia_smi_command
 from .page import html
 from .transcripts import Filter, read_sessions
@@ -32,7 +32,7 @@ def stats_server(
     gpu_command: list[str] | None = None,
 ) -> ThreadingHTTPServer:
     """The page on 127.0.0.1:`port`, re-reading the transcripts (through
-    `selection`) and the rendered presets on every request, and `/live`,
+    `selection`) and the rendered profiles on every request, and `/live`,
     the samples of the model server. Only the server's own loopback `Host`
     names are answered, so a page on another site cannot use the browser's
     name resolution to reach it; without CORS headers the response body
@@ -69,7 +69,7 @@ def stats_server(
             if path != "/":
                 return self.refuse(404, "the stats page is at /")
             try:
-                # The page's verdict is about the preset the last sample saw
+                # The page's verdict is about the profile the last sample saw
                 # loaded; the snapshot scrapes only when one is due anyway.
                 samples = sampler.snapshot()
                 page = html(
@@ -93,7 +93,7 @@ def stats_server(
 
 def serve(settings: Settings, port: int, selection: Filter | None = None) -> int:
     """Serve until interrupted; Ctrl-C, SIGHUP, or SIGTERM stop it."""
-    with stats_server(settings, port, selection, gpu_command=nvidia_smi_command(settings.gpu)) as server:
+    with stats_server(settings, port, selection, gpu_command=nvidia_smi_command(settings.uses("nvidia"))) as server:
         print(f"Serving the stats page at http://127.0.0.1:{server.server_address[1]}/ (Ctrl-C stops it)")
         server.serve_forever()
     return 0

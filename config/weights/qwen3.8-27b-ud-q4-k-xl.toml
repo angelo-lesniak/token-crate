@@ -1,0 +1,32 @@
+schema = 1
+description = "Qwen3.8-27B, Unsloth Dynamic 3.1 UD-Q4_K_XL (17.7 GB) with MTP heads, and the F16 vision projector (0.9 GB)"
+upstream_model = "Qwen/Qwen3.8-27B"
+model_card = "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/blob/4af51b3542f775b0a8e4b310bfb3f17e01c306c9/README.md"
+# Qwen3.8 mixes Gated DeltaNet layers with full attention; llama-server cannot
+# reuse cache chunks by KV shifting on it, so profiles use ctx_checkpoints.
+mtp = true
+# The embedded template rejects a system message after the first turn, which
+# breaks coding agents. The shipped copy renders later system messages inline.
+chat_template_file = "qwen3.8-27b-agent.jinja"
+
+[[license]]
+name = "Apache License 2.0 (Qwen3.8-27B)"
+url = "https://huggingface.co/Qwen/Qwen3.8-27B/blob/1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0/LICENSE"
+
+[[file]]
+role = "main"
+repository = "unsloth/Qwen3.8-27B-GGUF"
+revision = "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
+source = "Qwen3.8-27B-UD-Q4_K_XL.gguf"
+size = 17659407264
+sha256 = "2a5f3565f39cf885103da591182c1266da64745737b42b452fd3e675369f1211"
+
+# Every profile of these weights loads it unless it sets mmproj = false; F16,
+# as the BF16 copy is no smaller.
+[[file]]
+role = "mmproj"
+repository = "unsloth/Qwen3.8-27B-GGUF"
+revision = "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
+source = "mmproj-F16.gguf"
+size = 927607488
+sha256 = "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e"
