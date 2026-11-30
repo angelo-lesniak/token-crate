@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" role="img" aria-label="TokenCrate">
   <style>
-    .ink { fill: #1a1d21; }
+    .ink { fill: #4a3829; }
     .token { fill: #b4570a; }
     @media (prefers-color-scheme: dark) {
       .ink { fill: #f4f6f7; }
