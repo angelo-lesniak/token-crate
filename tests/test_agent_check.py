@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
-from tests.support import SOURCE_ROOT
+from tests.support import SOURCE_ROOT, free_port
 
 CHECK = SOURCE_ROOT / "services" / "agents" / "agent-check.sh"
 # `timeout 3 bash -c "exec 3<>/dev/tcp/<gateway>/1"`: the stub answers as the
@@ -186,6 +188,44 @@ class AgentCheckTests(unittest.TestCase):
         # run has one and skips them.
         egress = self.run_check(TOKENCRATE_AGENT="pi", TOKENCRATE_CHECKS_DIR=str(checks), TOKENCRATE_EGRESS="1")
         self.assertNotIn("good:", egress)
+
+    def test_no_port_forwarder_may_be_reachable(self) -> None:
+        peers = "10.89.4.2:8080 10.89.0.9:8080"
+        reached = self.run_check(TOKENCRATE_PUBLISH_PEERS=peers, FAKE_GATEWAY="open")
+        self.assertIn("[fail] the container reached port forwarder 10.89.4.2:8080", reached)
+        self.assertIn("[fail] the container reached port forwarder 10.89.0.9:8080", reached)
+        closed = self.run_check(TOKENCRATE_PUBLISH_PEERS=peers)
+        self.assertIn("[ok] port forwarder 10.89.4.2:8080 is not reachable", closed)
+        self.assertNotIn("port forwarder", self.run_check())
+
+    @unittest.skipUnless(shutil.which("node"), "node is required to run the listener")
+    def test_a_published_session_answers_the_hosts_greeting(self) -> None:
+        port = free_port()
+        marker = Path(f"/tmp/tokencrate-publish-check-{port}")
+        self.addCleanup(marker.unlink, missing_ok=True)
+        env = {
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "HOME": str(self.home),
+            "TOKENCRATE_AGENT": "omp",
+            "TOKENCRATE_PROJECT_DIR": str(self.tmp),
+            "TOKENCRATE_PUBLISH": f"47000:{port}",
+        }
+        check = subprocess.Popen(["bash", str(CHECK)], env=env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(check.kill)
+        answer = b""
+        deadline = time.monotonic() + 20
+        while not answer:
+            self.assertLess(time.monotonic(), deadline, "the listener did not answer")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=2) as connection:
+                    connection.sendall(b"tokencrate-publish-check\n")
+                    while chunk := connection.recv(256):
+                        answer += chunk
+            except OSError:
+                time.sleep(0.1)
+        self.assertEqual(answer, f"tokencrate-publish-check {port}\n".encode())
+        lines, _ = check.communicate(timeout=30)
+        self.assertIn(f"[ok] the session received the host's greeting on port {port} through the forwarder", lines)
 
     def test_the_gateway_on_podman(self) -> None:
         lines = self.run_check(

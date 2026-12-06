@@ -89,6 +89,7 @@ does not.
 | API | The model server's API and the built-in chat UI | `LLM_PORT` | `4207` |
 | Dashboard | Grafana, with `LLM_DASHBOARD=true` | `LLM_DASHBOARD_PORT`, which must differ from `LLM_PORT` | `4211` |
 | Browser UI | One UI's forwarder | `--port` of [`ui <name>`](cli.md#ui), else the manifest's `host_port` | `4224` for `pi-web` |
+| Published ports | Ports of one session or browser UI, through its port forwarder | `--publish` of [`agent`](cli.md#agent) and [`ui <name>`](cli.md#ui) | - |
 | Stats page | `stats --serve`, a host process | `--port` of [`stats`](cli.md#stats) | `4210` |
 | Display viewer | `display view`, a host process | `--port` of [`display view`](cli.md#display) | `4212` |
 

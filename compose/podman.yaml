@@ -9,6 +9,7 @@ services:
   agent-pi: *keep-id
   agent-ui: *keep-id
   ui-forward: *keep-id
+  port-forward: *keep-id
   agent-omp: *keep-id
   llama-exporter: *keep-id
   victoriametrics: *keep-id

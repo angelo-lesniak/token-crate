@@ -46,6 +46,45 @@ else
   report fail "model endpoint is not reachable: $LLAMA_URL"
 fi
 
+# With `smoke --agent --publish` the container is a published session: it
+# listens on each session port on all interfaces, as the tools note asks of
+# a server, and answers the greeting the wrapper sends from the host
+# through the forwarder (publish.reach); the wrapper reports what it
+# received. The listener runs on the image's JavaScript runtime and reads
+# TOKENCRATE_PUBLISH (<host port>:<session port> pairs) from the
+# environment: oh-my-pi's `node` is Bun's stand-in, which passes no
+# arguments to `-e`.
+publish_listener=
+publish_ports=()
+IFS=',' read -r -a publish_pairs <<< "${TOKENCRATE_PUBLISH:-}"
+for pair in "${publish_pairs[@]}"; do
+  publish_ports+=("${pair#*:}")
+done
+if ((${#publish_ports[@]})); then
+  runtime=$(command -v node || command -v bun)
+  # JavaScript, not shell: nothing in it expands.
+  # shellcheck disable=SC2016
+  "$runtime" -e '
+    const fs = require("fs");
+    const net = require("net");
+    for (const pair of process.env.TOKENCRATE_PUBLISH.split(",")) {
+      const port = pair.split(":")[1];
+      net.createServer((socket) => {
+        let data = "";
+        socket.on("error", () => {});
+        socket.on("data", (chunk) => {
+          data += chunk;
+          if (!data.endsWith("\n")) return;
+          if (data !== "tokencrate-publish-check\n") return socket.destroy();
+          fs.writeFileSync(`/tmp/tokencrate-publish-check-${port}`, "");
+          socket.end(`tokencrate-publish-check ${port}\n`);
+        });
+      }).listen(Number(port), "0.0.0.0");
+    }
+  ' &
+  publish_listener=$!
+fi
+
 # Containment is proven by routes, not names. The container sits on exactly
 # one network, so it cannot relay between two. An offline session has no
 # route through a gateway (IPv4 or IPv6; a route to the model's network is
@@ -131,6 +170,21 @@ for target in ${TOKENCRATE_UI_TARGETS:-}; do
     report fail "the container reached browser UI $target$note"
   else
     report ok "browser UI $target is not reachable"
+  fi
+done
+
+# A port forwarder sits on `port-publish`, which has a route out, and on
+# its target's network. No session reaches the `port-publish` side, an
+# offline session included: the engine keeps bridges apart, and an
+# `--egress` session must not reach an offline one's ports that way. The
+# wrapper passes that address and the ports of every running forwarder.
+for target in ${TOKENCRATE_PUBLISH_PEERS:-}; do
+  # Expanded by the inner shell; arguments stay data.
+  # shellcheck disable=SC2016
+  if timeout 3 bash -c 'exec 3<>/dev/tcp/"$1"/"$2"' _ "${target%:*}" "${target##*:}" 2>/dev/null; then
+    report fail "the container reached port forwarder $target"
+  else
+    report ok "port forwarder $target is not reachable"
   fi
 done
 
@@ -236,6 +290,23 @@ if [[ "${TOKENCRATE_AGENT:-}" == pi && -z "$egress" ]]; then
     fi
     rm -rf "$scratch"
   done
+fi
+
+# The wrapper's greeting arrives once the forwarder listens, which waits
+# for this container's address.
+if [[ -n "$publish_listener" ]]; then
+  for port in "${publish_ports[@]}"; do
+    for _ in {1..60}; do
+      [[ -e "/tmp/tokencrate-publish-check-$port" ]] && break
+      sleep 0.5
+    done
+    if [[ -e "/tmp/tokencrate-publish-check-$port" ]]; then
+      report ok "the session received the host's greeting on port $port through the forwarder"
+    else
+      report fail "the session received no greeting from the host on port $port within 30 seconds"
+    fi
+  done
+  kill "$publish_listener" 2>/dev/null
 fi
 
 printf 'Mounts (path, type):\n'

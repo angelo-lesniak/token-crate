@@ -16,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import TokenCrateError, features, profiles
+from . import TokenCrateError, features, profiles, publish
 from .engine import Engine
 from .env import Settings
 from .session import SkillRequest, plan, resolve_project_directory
@@ -49,11 +49,17 @@ def run_agent(
     cloud: bool = False,
     memory: str = "",
     skill_request: SkillRequest | None = None,
+    ports: tuple[publish.Port, ...] = (),
 ) -> int:
     """One foreground session; its status is the agent's. The CLI has
     refused `cloud` and `memory` for oh-my-pi before this. Nothing here holds the stack
     lock: the pre-flight's checks refuse on their own when the stack moves,
-    the build is content-addressed, and the session is the user's."""
+    the build is content-addressed, and the session is the user's. With
+    `ports`, the session's forwarder starts once the session has its
+    address and goes when the session ends, however it ends
+    (`publish.forwarder`)."""
+    publish.sweep(engine)
+    publish.check(engine, ports)
     project = resolve_project_directory(settings, project_dir)
     launch = plan(
         settings,
@@ -72,7 +78,8 @@ def run_agent(
     # Compose `run` replaces the image command, so name the agent binary
     # explicitly and append the user's arguments to it.
     name = f"tokencrate-agent-{secrets.token_hex(6)}"
-    return launch.run(engine, name, command=(agent, *arguments), tty=terminal_is_ours()).returncode
+    with publish.forwarder(engine, launch, name, ports) as options:
+        return launch.run(engine, name, *options, command=(agent, *arguments), tty=terminal_is_ours()).returncode
 
 
 def agent_check(
@@ -87,6 +94,7 @@ def agent_check(
     egress: bool = False,
     skill_request: SkillRequest | None = None,
     ui_name: str = "",
+    ports: tuple[publish.Port, ...] = (),
 ) -> int:
     """Prove from inside an agent container that the model is reachable and
     that there is no route out, no browser-UI peer, and on Docker no gateway
@@ -105,7 +113,16 @@ def agent_check(
     either way, so the check never carries a credential.
 
     `ui_name` builds that UI into the checked image, so its `check` lines
-    run too; the container is still a terminal agent's, not the UI's."""
+    run too; the container is still a terminal agent's, not the UI's.
+
+    With `ports` the container is published as `agent --publish` publishes
+    a session: it listens on each session port, the host connects to each
+    host port and reports what it reached and the loopback binding
+    (`publish.host_findings`). With or without, the container must reach
+    no running forwarder's `port-publish` address (`publish.peer_targets`):
+    that network has a route out."""
+    publish.sweep(engine)
+    publish.check(engine, ports)
     # A real path: the retained mounts below it refuse a linked ancestor.
     scratch = Path(os.path.realpath(tempfile.mkdtemp(prefix="tokencrate-agent-check-")))
     try:
@@ -137,18 +154,24 @@ def agent_check(
                         f"the container that creates the agents network failed (status {created.returncode})"
                     )
             gateway = "" if egress else engine.network_gateway("agents")
-            result = launch.run(
-                engine,
-                f"tokencrate-agent-check-{secrets.token_hex(6)}",
-                "-e",
-                f"TOKENCRATE_ENGINE={engine.name}",
-                "-e",
-                f"TOKENCRATE_AGENTS_GATEWAY={gateway}",
-                "-e",
-                f"TOKENCRATE_UI_TARGETS={ui_targets}",
-                command=("/usr/local/bin/tokencrate-agent-check",),
-                no_deps=True,
-            )
-        return result.returncode
+            name = f"tokencrate-agent-check-{secrets.token_hex(6)}"
+            with publish.forwarder(engine, launch, name, ports) as options, publish.host_probe(ports) as reached:
+                result = launch.run(
+                    engine,
+                    name,
+                    *options,
+                    "-e",
+                    f"TOKENCRATE_ENGINE={engine.name}",
+                    "-e",
+                    f"TOKENCRATE_AGENTS_GATEWAY={gateway}",
+                    "-e",
+                    f"TOKENCRATE_UI_TARGETS={ui_targets}",
+                    "-e",
+                    f"TOKENCRATE_PUBLISH_PEERS={publish.peer_targets(engine)}",
+                    command=("/usr/local/bin/tokencrate-agent-check",),
+                    no_deps=True,
+                )
+                failures = publish.host_findings(engine, name, ports, reached) if ports else 0
+        return result.returncode or (1 if failures else 0)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

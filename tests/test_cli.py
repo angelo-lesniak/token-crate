@@ -821,6 +821,7 @@ class CliTests(unittest.TestCase):
         self.assertRegex(
             check,
             r"-e TOKENCRATE_ENGINE=docker -e TOKENCRATE_AGENTS_GATEWAY= -e TOKENCRATE_UI_TARGETS= "
+            r"-e TOKENCRATE_PUBLISH_PEERS= "
             r"--name tokencrate-agent-check-[0-9a-f]{12} agent-pi ",
         )
         self.assertIn("profile=qwen3.8-27b-q4-mtp-160k", check)
@@ -1104,6 +1105,7 @@ class CommandTableTests(unittest.TestCase):
         "--memory": "project",
         "--container": "x",
         "--display": ":0",
+        "--publish": "5000",
     }
     FLAGS = sorted({flag for command in cli.COMMANDS for flag in command.flags} - {"--"})
 
@@ -1171,6 +1173,9 @@ class CommandTableTests(unittest.TestCase):
         with self.assertRaises(TokenCrateError) as refused:
             cli.parse(by_name["agent"], ["pi", "--profile", "a", "--profile", "b"])
         self.assertEqual(str(refused.exception), "--profile may be given once with agent")
+        # --publish repeats; each occurrence is kept for publish.parse.
+        options, _ = cli.parse(by_name["agent"], ["pi", "--publish", "5000", "--publish", "8080:80,9000"])
+        self.assertEqual(options["--publish"], ["5000", "8080:80,9000"])
         with self.assertRaises(TokenCrateError) as refused:
             cli.parse(by_name["stats"], ["extra"])
         self.assertEqual(str(refused.exception), "unexpected argument for stats: extra")

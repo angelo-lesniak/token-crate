@@ -17,7 +17,7 @@ import os
 import urllib.parse
 from pathlib import Path
 
-from . import TokenCrateError, features, profiles, runtime
+from . import TokenCrateError, features, profiles, publish, runtime
 from .engine import SERVICE_LABEL, Engine
 from .env import SERVICE_HOST, Settings
 from .localhttp import http_get
@@ -82,7 +82,11 @@ def logs(engine: Engine, name: str = "") -> int:
         if len(names) > 1:
             raise TokenCrateError("several UIs are present; name one: bash bin/tokencrate ui logs <name>")
         name = names[0] if names else ""
-    matches = [item for item in owned if name and ui_of(item) == name and not is_forwarder(item)]
+    matches = [
+        item
+        for item in owned
+        if name and ui_of(item) == name and not is_forwarder(item) and not publish.is_forwarder(item)
+    ]
     if not matches:
         raise TokenCrateError(f"no UI container found{': ' + name if name else ''}")
     return engine.command("logs", "--follow", matches[0]["Id"], check=False).returncode
@@ -91,7 +95,7 @@ def logs(engine: Engine, name: str = "") -> int:
 def print_status(engine: Engine) -> None:
     """One line per UI, from its UI container: a UI whose forwarder
     never started still holds its project, and with `--cloud` the keys."""
-    owned = containers(engine)
+    owned = [item for item in containers(engine) if not publish.is_forwarder(item)]
     forwarders = {ui_of(item): item for item in owned if is_forwarder(item)}
     for item in sorted(owned, key=ui_of):
         if is_forwarder(item):
@@ -118,6 +122,9 @@ def peer_targets(engine: Engine) -> str:
     targets = []
     default_network = f"{engine.settings.project_name}_default"
     for item in sorted(containers(engine, all_states=False), key=ui_of):
+        if publish.is_forwarder(item):
+            # Probed with every port forwarder (`publish.peer_targets`).
+            continue
         port = "8080" if is_forwarder(item) else environment(item).get("TOKENCRATE_UI_PORT", "")
         if not port:
             continue
@@ -206,18 +213,30 @@ def start(
     egress: bool = False,
     cloud: bool = False,
     skill_request: SkillRequest | None = None,
+    ports: tuple[publish.Port, ...] = (),
 ) -> int:
     """Start or replace only the named UI; keep the model and sibling UIs.
     `egress` and `cloud` mean what they mean for a terminal session
-    (`agents.run_agent`), for the UI container alone: the forwarder gets
-    neither the route out nor the keys. The stack lock covers the
-    replacement (the removal and both starts), not the image build or
-    the readiness wait."""
+    (`agents.run_agent`), for the UI container alone: the forwarders get
+    neither the route out nor the keys. With `ports`, a third container
+    publishes those ports of the UI container and goes with the pair. The
+    stack lock covers the replacement (the removal and the starts), not
+    the image build or the readiness wait."""
     entry = ui_entry(settings, ui_id)
     port = host_port(entry, port)
     resolved = resolve_project_directory(settings, project_dir)
     ui_name, forward_name = container_names(ui_id)
+    publish_name = publish.forwarder_name(ui_name)
+    if str(port) in {str(item.host) for item in ports}:
+        raise TokenCrateError(f"--publish names host port {port}, which the UI itself publishes")
+    if entry.ui.port in {item.session for item in ports}:
+        # Published plainly, the daemon would skip the forwarder's checks.
+        raise TokenCrateError(
+            f"--publish names the UI daemon's port {entry.ui.port}, which only its forwarder publishes"
+        )
+    publish.sweep(engine)
     engine.require_port(forward_name, port)
+    publish.check(engine, ports, publish_name)
     launch = plan(
         settings,
         engine,
@@ -249,19 +268,20 @@ def start(
     launch.build(engine)
     with engine.lock("ui"):
         engine.require_port(forward_name, port)
+        publish.check(engine, ports, publish_name)
         # A replace: the UI's own pair goes, nothing else. --no-deps keeps
         # Compose from touching llama or another UI. A failed target stays
         # for logs/retry/stop.
         # The names are not project-scoped: one held by another checkout's
         # UI would fail the `run`, whose unwind would then stop that UI.
-        for name in (ui_name, forward_name):
+        for name in (ui_name, forward_name, publish_name):
             if engine.foreign_container(name):
                 raise TokenCrateError(
                     f"the container {name} belongs to another checkout's UI; "
                     f"free it there with: bash bin/tokencrate ui stop {ui_id}"
                 )
         engine.remove_containers([item for item in containers(engine) if ui_of(item) == ui_id])
-        launch.run(engine, ui_name, detach=True, no_deps=True)
+        launch.run(engine, ui_name, *(publish.session_options(ports) if ports else ()), detach=True, no_deps=True)
         # The forwarder is not an agent container: no keys, no overlay.
         engine.compose(
             "run",
@@ -275,6 +295,15 @@ def start(
             compose_profiles=("ui",),
             **launch.variables,
         )
+        if ports:
+            target = engine.network_address(ui_name, "ui")
+            if not target:
+                raise TokenCrateError(
+                    f"the container {ui_name} has no address on the ui network; "
+                    f"check: bash bin/tokencrate ui logs {ui_id}"
+                )
+            publish.start(engine, ui_name, "ui", target, ports, launch.variables)
+            print(f"Published ports of {ui_id}: {publish.shown(ports)}", flush=True)
     wait_for_ui(engine, ui_id, port, UI_START_TIMEOUT)
     print(f"{ui_id} is ready at {address(entry, port, resolved)} for {resolved}")
     print(

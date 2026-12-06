@@ -16,7 +16,7 @@ on the date.
 | [ROCm: build and start without a device](#amd-device-check) | 2026-11-27, with `doctor` and `up` refusing `LLM_AMD_BACKEND=rocm` on the Radeon 610M | does not apply (no room for the image) | does not apply |
 | [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-11-29 for every feature but `igpu`, the `godot-game` stack, oh-my-pi, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web started offline, with `--egress`, and with `--cloud`, also with `LLM_MODEL_SERVER=false`; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view`; 2026-11-23 beside the memory server and with `--egress` for `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi | 2026-11-22 for `coding,guard,judge,roles,todo`, and beside the memory server for `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi, the last two also with `--egress`; 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,odin`, and `coding,guard,judge,todo,mcp,search` | 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,odin`, and oh-my-pi |
 | [Agent home check](#agent-home-check) | 2026-11-23 | 2026-11-22 | 2026-11-09 |
-| [Cross-project containment check](#cross-project-containment-check) | 2026-11-29, with pi-web started offline, with `--egress`, and with `--cloud`, also with `LLM_MODEL_SERVER=false`; 2026-11-23 with online `--memory` sessions | 2026-11-22, with an `--egress` and a `--cloud` UI and with online `--memory` sessions | 2026-09-20, with a `--cloud` UI, Engine 29.8.1 |
+| [Cross-project containment check](#cross-project-containment-check) | 2026-11-29, with pi-web started offline, with `--egress`, and with `--cloud`, also with `LLM_MODEL_SERVER=false`; 2026-11-23 with online `--memory` sessions | 2026-12-04 with `--publish`; 2026-11-22, with an `--egress` and a `--cloud` UI and with online `--memory` sessions | 2026-12-04 with `--publish`, Engine 29.10.0; 2026-09-20, with a `--cloud` UI, Engine 29.8.1 |
 | [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
 | [Cloud check](#cloud-check) | 2026-11-29, Anthropic through `agent pi --cloud`: the orchestrator, workers, and task reviewers on `qwen3.8-27b-q4-mtp-2x128k`, the milestone review on the `milestone-model` | 2026-11-29, Anthropic: the orchestrator, workers, and reviewers each on the model `work/PROJECT.md` names | 2026-09-20, `ui --cloud` with a placeholder key only, Engine 29.8.1 |
 | [Cloud-only check](#cloud-only-check) | 2026-11-29 | 2026-11-29, with a real Anthropic key | not run |
@@ -34,9 +34,11 @@ No run covers:
   model load exits ([Devices](configuration.md#devices));
 - Docker Engine with a GPU, or Docker Engine 28, the oldest `doctor`
   accepts (the runs used 29.7.2 and newer);
+- `--publish` on the GPU host;
 - on Docker Engine: the UI daemon's bind address, a `--cloud` terminal
   session and the removal of its container on `SIGTERM`, the llama API's
-  CORS setting, the dashboard services, and the memory server;
+  CORS setting, the dashboard services, the memory server, and a machine
+  on the LAN reaching a port forwarder's bridge address;
 - `glm-5.3-flash-q2-uncensored-64k`, which waits behind the
   [build gate](models.md#build-gate), and on the pinned llama.cpp build
   `qwen3.8-27b-q3-32k`, `glm-5.3-flash-q2-128k`, and the Flash-Next
@@ -220,10 +222,12 @@ skip these fixture steps and pass `--profile <id>` to every `ui` and
 `smoke --agent` command below.
 
 1. `bash bin/tokencrate up --weights ci-small`, then
-   `bash bin/tokencrate ui pi-web --dir <project-a>`.
-2. `bash bin/tokencrate smoke --agent pi`: the UI container and its
-   forwarder unreachable by name and address; on Docker, no gateway
-   address on the agents network.
+   `bash bin/tokencrate ui pi-web --publish 47000 --dir <project-a>`.
+2. `bash bin/tokencrate smoke --agent pi --publish 47001`: the UI
+   container and its forwarder unreachable by name and address, the
+   UI's port forwarder unreachable, and port 47001 reached from the
+   host on `127.0.0.1` alone; on Docker, no gateway address on the
+   agents network.
 3. `bash bin/tokencrate smoke --agent pi --egress`: a default route, and
    every UI peer still unreachable.
 4. `bash bin/tokencrate ui pi-web --egress --dir <project-a>`, then

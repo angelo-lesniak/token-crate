@@ -34,6 +34,7 @@ from . import (
     models,
     probe,
     profiles,
+    publish,
     runtime,
     session,
     skills,
@@ -76,10 +77,12 @@ Handler = Callable[[Context, Options, list[str]], int | None]
 @dataclass(frozen=True)
 class Flag:
     """One option. `what` names the value it carries (empty for a switch)
-    and `valid` accepts that value."""
+    and `valid` accepts that value; a `repeatable` flag collects the value
+    of each occurrence in a list."""
 
     what: str = ""
     valid: Callable[[str], object] = lambda raw: True
+    repeatable: bool = False
 
 
 @dataclass(frozen=True)
@@ -127,6 +130,7 @@ SINCE = Flag("a duration (30m, 12h, 7d, 2w) or an ISO date or date-time")
 MEMORY = Flag("project or global", ("project", "global").__contains__)
 CONTAINER = Flag("a container name", bool)
 DISPLAY = Flag("a display number, such as :0", re.compile(r"^:?[0-9]+$").fullmatch)
+PUBLISH = Flag(publish.SPEC, bool, repeatable=True)
 
 
 # -- Parsing -------------------------------------------------------------------
@@ -197,9 +201,9 @@ def resolve(argv: list[str]) -> tuple[Command, list[str]]:
 
 def parse(command: Command, arguments: list[str]) -> tuple[Options, list[str]]:
     """The flags of `command` with their values (True for a switch, the rest
-    of the line for `--`) and its positional arguments. A repeated flag is
-    refused rather than resolved to one occurrence, so a typo in either
-    stays visible."""
+    of the line for `--`, a list for a repeatable flag) and its positional
+    arguments. Another repeated flag is refused rather than resolved to one
+    occurrence, so a typo in either stays visible."""
     options: Options = {}
     names: list[str] = []
     least, most = command.arguments
@@ -220,7 +224,7 @@ def parse(command: Command, arguments: list[str]) -> tuple[Options, list[str]]:
         flag = command.flags.get(argument)
         if flag is None:
             raise TokenCrateError(refusal(command, argument))
-        if argument in options:
+        if argument in options and not flag.repeatable:
             raise TokenCrateError(f"{argument} may be given once with {command.name}")
         if not flag.what:
             options[argument] = True
@@ -228,7 +232,10 @@ def parse(command: Command, arguments: list[str]) -> tuple[Options, list[str]]:
             continue
         if index + 1 >= len(arguments) or not flag.valid(arguments[index + 1]):
             raise TokenCrateError(f"{argument} requires {flag.what}")
-        options[argument] = arguments[index + 1]
+        if flag.repeatable:
+            options.setdefault(argument, []).append(arguments[index + 1])
+        else:
+            options[argument] = arguments[index + 1]
         index += 2
     if len(names) < least or (most is not None and len(names) > most):
         raise usage_error(command.name)
@@ -403,6 +410,9 @@ def cmd_up(context: Context, options: Options, _names: list[str]) -> None:
     # A Docker network that keeps a gateway address must refuse before a
     # download.
     runtime.require_isolated_networks(engine)
+    # The services `up` recreates must not take a dead session's address
+    # under its forwarder.
+    publish.sweep(engine)
     if weights_catalog:
         run_weights(settings, "fetch", weights_catalog)
     runtime.start_stack(settings, engine, loaded, int(options.get("--timeout", 600)))
@@ -417,6 +427,7 @@ def cmd_status(context: Context, _options: Options, _names: list[str]) -> None:
     engine = engines.detect(context.settings, launching=False)
     runtime.print_containers(context.settings, engine)
     uis.print_status(engine)
+    publish.print_status(engine)
     runtime.print_models(context.settings, engine)
 
 
@@ -434,6 +445,7 @@ def cmd_smoke(context: Context, options: Options, _names: list[str]) -> int:
 
 
 def cmd_agent_check(context: Context, options: Options, _names: list[str]) -> int:
+    ports = publish.parse(options.get("--publish", []))
     agent = options["--agent"]
     options = apply_stack(context, options, agent)
     if "--features" in options and agent != "pi":
@@ -454,6 +466,7 @@ def cmd_agent_check(context: Context, options: Options, _names: list[str]) -> in
         egress="--egress" in options,
         skill_request=skill_request(options),
         ui_name=options.get("--ui", ""),
+        ports=ports,
     )
 
 
@@ -496,6 +509,7 @@ def cmd_transcripts(context: Context, options: Options, _names: list[str]) -> in
 
 def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
     [agent] = names
+    ports = publish.parse(options.get("--publish", []))
     if agent not in agenthome.AGENTS:
         raise TokenCrateError(f"unsupported agent: {agent} (choose pi or omp)")
     options = apply_stack(context, options, agent)
@@ -522,6 +536,7 @@ def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
         cloud="--cloud" in options,
         memory=options.get("--memory", ""),
         skill_request=skill_request(options),
+        ports=ports,
     )
 
 
@@ -546,6 +561,7 @@ def cmd_ui_list(context: Context, _options: Options, _names: list[str]) -> None:
 
 
 def cmd_ui(context: Context, options: Options, names: list[str]) -> int:
+    ports = publish.parse(options.get("--publish", []))
     settings = context.settings
     require_cloud(settings, f"ui {names[0]}", options)
     options = apply_stack(context, options, "pi")
@@ -561,6 +577,7 @@ def cmd_ui(context: Context, options: Options, names: list[str]) -> int:
         "--egress" in options,
         "--cloud" in options,
         skill_request(options),
+        ports,
     )
 
 
@@ -722,8 +739,9 @@ COMMANDS = (
     Command(
         "smoke --agent",
         "<pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] "
-        "[--skills names] [--skill-sets names] [--egress]",
-        "Prove from inside an agent container what is reachable: only the model, or with --egress also the routes out.",
+        "[--skills names] [--skill-sets names] [--egress] [--publish ports]",
+        "Prove from inside an agent container what is reachable: only the model, or with --egress also the routes out; "
+        "--publish also proves the host reaches those ports on 127.0.0.1 alone.",
         {
             "--agent": AGENT,
             "--profile": PROFILE,
@@ -733,6 +751,7 @@ COMMANDS = (
             "--skills": SKILLS,
             "--skill-sets": SKILL_SETS,
             "--egress": SWITCH,
+            "--publish": PUBLISH,
         },
         cmd_agent_check,
     ),
@@ -768,10 +787,10 @@ COMMANDS = (
     Command(
         "agent",
         "<pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] "
-        "[--dir path] [--egress] [--cloud] [--memory project|global] [-- args]",
+        "[--dir path] [--egress] [--cloud] [--memory project|global] [--publish ports] [-- args]",
         "Open a coding agent in the current (or named) project directory; "
         "--cloud (pi only) mounts LLM_CLOUD_KEYS_FILE; --memory (pi only) keeps the memory features' store "
-        "for the project or for all projects.",
+        "for the project or for all projects; --publish publishes ports of the session on 127.0.0.1.",
         {
             "--profile": PROFILE,
             "--stack": STACK,
@@ -782,6 +801,7 @@ COMMANDS = (
             "--egress": SWITCH,
             "--cloud": SWITCH,
             "--memory": MEMORY,
+            "--publish": PUBLISH,
             "--": SWITCH,
         },
         cmd_agent,
@@ -791,8 +811,9 @@ COMMANDS = (
     Command(
         "ui",
         "<name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] "
-        "[--port port] [--egress] [--cloud]",
-        "Start a browser UI for pi in the background; --cloud mounts LLM_CLOUD_KEYS_FILE into it.",
+        "[--port port] [--egress] [--cloud] [--publish ports]",
+        "Start a browser UI for pi in the background; --cloud mounts LLM_CLOUD_KEYS_FILE into it; "
+        "--publish publishes more of its ports on 127.0.0.1.",
         {
             "--profile": PROFILE,
             "--stack": STACK,
@@ -803,6 +824,7 @@ COMMANDS = (
             "--port": PORT,
             "--egress": SWITCH,
             "--cloud": SWITCH,
+            "--publish": PUBLISH,
         },
         cmd_ui,
         arguments=(1, 1),

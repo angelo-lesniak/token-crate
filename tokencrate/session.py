@@ -498,6 +498,13 @@ class Launch:
     # everyone may open.
     render_node: str = ""
 
+    @property
+    def network(self) -> str:
+        """The Compose network a terminal session sits on: `agents`, or the
+        default network under the egress overlay. A port forwarder joins
+        it (`publish.start`)."""
+        return "default" if self.egress else "agents"
+
     def build(self, engine: Engine) -> None:
         """The image, from the rendered Dockerfile. The egress overlay only
         changes networks, so a build never needs it."""

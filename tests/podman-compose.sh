@@ -414,4 +414,22 @@ if grep -Eq -- '--network=tokencrate_(agents|default)' "$network_log"; then
   exit 1
 fi
 
+# A port forwarder publishes what `run --publish` names, on loopback
+# (publish.publish_arguments), from port-publish alone; the wrapper joins it
+# to its target's network afterwards (publish.start). It carries no
+# published port of its own, and no setting reaches its run arguments.
+export TOKENCRATE_PUBLISH_TARGET=10.89.0.5 TOKENCRATE_PUBLISH=4298:5000
+run_args=(--publish 127.0.0.1:4298:5000)
+run_logged port-forward "${podman_files[@]}" --profile publish
+run_args=()
+grep -Fq -- "-p 127.0.0.1:4298:5000" "$network_log" \
+  || { printf 'podman-compose compatibility: run --publish did not publish the port forwarder on loopback\n' >&2; exit 1; }
+others=$(grep -Eo -- '--network=tokencrate_[a-z-]+' "$network_log" | grep -Ev -- '_port-publish$' || true)
+grep -Fq -- '--network=tokencrate_port-publish' "$network_log" && [[ -z "$others" ]] \
+  || { printf 'podman-compose compatibility: port-forward must join port-publish alone, joined %s\n' "$others" >&2; exit 1; }
+if [[ "$(grep -o -- '-p ' "$network_log" | wc -l)" != 1 ]]; then
+  printf 'podman-compose compatibility: port-forward published a port the run did not name\n' >&2
+  exit 1
+fi
+
 printf 'TokenCrate podman-compose 1.6 compatibility checks passed.\n'

@@ -54,6 +54,9 @@ with the slot of every loadable profile.
   UI by default ([Networks](privacy.md#networks) says which containers
   share a network). Its other host inputs are read-only: agent settings,
   its model list, and the skills.
+- It can serve the host on the ports `--publish` names
+  ([`agent`](cli.md#agent)); [Published ports](privacy.md#published-ports)
+  says who else reaches them.
 - It has no GPU or other hardware device, except with the
   [`igpu`](features.md#igpu) feature: then it can open the AMD GPU's
   render node, so the host kernel's amdgpu driver runs its commands, and

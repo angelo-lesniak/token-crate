@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tests.support import Scratch, free_port
-from tokencrate import TokenCrateError, engine, env, features, uis
+from tokencrate import TokenCrateError, engine, env, features, publish, uis
 
 
 def container(name: str, role: int = 0, port: str = "4224", project: str = "tokencrate", access: str = "") -> dict:
@@ -75,12 +75,24 @@ class UiTests(unittest.TestCase):
                     self.engine.require_port(uis.container_names("pi-web")[1], port)
             with patch.object(self.engine, "containers", return_value=[container("pi-web", 1, port)]):
                 self.engine.require_port(uis.container_names("pi-web")[1], port)
-                with self.assertRaisesRegex(TokenCrateError, "belongs to another container"):
+                with self.assertRaisesRegex(TokenCrateError, "belongs to the container tokencrate-ui-forward-pi-web"):
                     self.engine.require_port(uis.container_names("custom")[1], port)
                 # Owning another port never excuses a conflict on this port.
                 with self.assertRaisesRegex(TokenCrateError, "cannot use host port"):
                     with patch.object(self.engine, "containers", return_value=[container("pi-web", 1, "1")]):
                         self.engine.require_port(uis.container_names("pi-web")[1], port)
+
+    def test_publish_refuses_the_uis_own_ports(self):
+        # The UI's host port is its forwarder's; the daemon's port, published
+        # plainly, would skip the forwarder's checks.
+        with patch.object(self.engine, "require_port") as require:
+            for ports, message in (
+                ((publish.Port(4224, 5000),), "names host port 4224, which the UI itself publishes"),
+                ((publish.Port(9000, 8504),), "names the UI daemon's port 8504, which only its forwarder publishes"),
+            ):
+                with self.subTest(ports=ports), self.assertRaisesRegex(TokenCrateError, message):
+                    uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project), ports=ports)
+        require.assert_not_called()
 
     def test_port_preflight_allows_recently_closed_connections_but_not_live_listeners(self):
         with socket.socket() as server:
@@ -215,6 +227,34 @@ class UiTests(unittest.TestCase):
             self.assertEqual(calls[1].kwargs["TOKENCRATE_UI"], "pi-web")
             self.assertEqual(calls[2].kwargs["TOKENCRATE_UI_HOST_PORT"], "4224")
             self.assertEqual(features.load_ui(self.scratch.root, "pi-web").ui.host_port, 4224)
+            # With --publish the UI container gets the pairs, and its port
+            # forwarder joins `ui`, whatever network the launch names.
+            self.engine.compose = Mock()
+            ports = (publish.Port(5000, 5000),)
+            with (
+                patch.object(publish, "sweep"),
+                patch.object(publish, "check"),
+                patch.object(publish, "start") as started,
+                patch.object(self.engine, "network_address", return_value="10.89.0.5") as address,
+                self.assertRaisesRegex(TokenCrateError, "failed readiness"),
+            ):
+                uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project), ports=ports)
+            address.assert_called_once_with(ui_name, "ui")
+            self.assertEqual(started.call_args.args[:5], (self.engine, ui_name, "ui", "10.89.0.5", ports))
+            self.assertEqual(
+                self.engine.compose.call_args_list[1].args,
+                (
+                    "run",
+                    "--detach",
+                    "--no-deps",
+                    "-T",
+                    "-e",
+                    "TOKENCRATE_PUBLISH=5000:5000",
+                    "--name",
+                    ui_name,
+                    "agent-ui",
+                ),
+            )
 
     def test_the_printed_address_opens_the_project(self):
         entry = uis.ui_entry(self.settings, "pi-web")
@@ -252,7 +292,8 @@ class UiTests(unittest.TestCase):
             ):
                 uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project))
         self.assertEqual([call.args[0] for call in self.engine.compose.call_args_list], ["build"])
-        self.assertEqual({call.args[0] for call in self.engine.command.call_args_list}, {"inspect"})
+        # Reads only: the forwarder sweep lists, the name check inspects.
+        self.assertEqual({call.args[0] for call in self.engine.command.call_args_list}, {"ps", "inspect"})
         removed.assert_not_called()
         # A name the engine does not know, and one of this project's, pass.
         self.engine.command = Mock(return_value=Mock(returncode=1, stdout="", stderr="No such container"))

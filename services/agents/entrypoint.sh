@@ -199,6 +199,8 @@ case "$agent" in
     config_dir="$home/.omp/agent"
     mkdir -p "$config_dir"
     cp "$GENERATED_CONFIG/models.yml" "$config_dir/models.yml"
+    # oh-my-pi's global context file, which it reads from the home.
+    cp "$STATIC_CONFIG/AGENTS.md" "$config_dir/AGENTS.md"
     # oh-my-pi reads and rewrites these settings in the home, so its model
     # picker can save a choice for the session; the tmpfs drops it when the
     # container stops. The repository file stays an overlay as well, which
@@ -210,6 +212,21 @@ case "$agent" in
     export PI_CONFIG_FILES="$STATIC_CONFIG/config.yml"
     ;;
 esac
+
+# --- Published ports (`agent --publish`, which sets TOKENCRATE_PUBLISH to
+# --- <host port>:<session port> pairs): the global context file names them,
+# --- because a server that listens on localhost, Kestrel's launchSettings
+# --- default, is out of the forwarder's reach, and the user opens the host
+# --- port, not the session's.
+if [[ -n "${TOKENCRATE_PUBLISH:-}" ]]; then
+  published=
+  for pair in ${TOKENCRATE_PUBLISH//,/ }; do
+    published+="port ${pair#*:} at 127.0.0.1:${pair%%:*}, "
+  done
+  printf '%s\n' "The host reaches ${published}and no other port of this container. A server on one of them must listen on all interfaces (0.0.0.0), not on localhost or 127.0.0.1, for example \`dotnet run --urls http://0.0.0.0:<port>\` (a launchSettings.json profile sets localhost and overrides ASPNETCORE_URLS; ASPNETCORE_URLS needs \`dotnet run --no-launch-profile\`) or \`vite --host 0.0.0.0 --port <port>\`. Give the user the 127.0.0.1 address." \
+    >> "$config_dir/AGENTS.md"
+  unset published pair
+fi
 
 # --- Git identity: commits inside the container use the values from .env;
 # --- the mounted project is trusted even when its owner UID differs. git

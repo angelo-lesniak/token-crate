@@ -284,7 +284,7 @@ exit "$fail"
             refused = cli(
                 "ui", "concurrent-failure", "--features", "", "--dir", str(other), "--port", port, check=False
             )
-            assert refused.returncode and "another container" in refused.stderr, refused
+            assert refused.returncode and "belongs to the container" in refused.stderr, refused
             assert first == ui_ids("pi-web")
         finally:
             import shutil

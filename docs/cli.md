@@ -27,9 +27,10 @@ General rules:
   refused, `agent pi` and `ui` need `--cloud`, `smoke --agent pi` probes
   no model endpoint, and `doctor` skips the GPU and port checks of the
   model server.
-- Every flag that takes a value is refused when given twice. A list
-  (`--features`, `--skills`, `--skill-sets`, `--weights`, `--profiles`)
-  is comma-separated and parsed like the list settings in [The `.env`
+- Every flag that takes a value is refused when given twice, except
+  `--publish`, whose entries add up. A list (`--features`, `--skills`,
+  `--skill-sets`, `--weights`, `--profiles`) is comma-separated and
+  parsed like the list settings in [The `.env`
   file](configuration.md#the-env-file).
 - The commands that start or stop containers (`up`, `down`, `ui`, and
   `smoke --agent`) take one lock per checkout and Compose project,
@@ -134,10 +135,11 @@ bin/tokencrate down
 ```
 
 Stops and removes the model server, terminal-agent containers, all
-browser UIs, the [dashboard](configuration.md#dashboard), the memory
-server, the judge service, and the Compose networks, which ends active
-agent sessions. Images and host data are kept. `down` finds its
-containers and networks by the Compose project labels, so it works even
+browser UIs, the port forwarders, the
+[dashboard](configuration.md#dashboard), the memory server, the judge
+service, and the Compose networks, which ends active agent sessions.
+Images and host data are kept. `down` finds its containers and
+networks by the Compose project labels, so it works even
 when the pins are invalid. A network of the project's name made without
 those labels is left alone, and `up` refuses until it is removed by
 hand.
@@ -150,9 +152,10 @@ bin/tokencrate status
 
 Shows all containers of the selected Compose project, each browser UI
 with its forwarder, address, mounted project, and any `egress` or
-`cloud` flag, and, while the model server runs, the state the router
-reports for each rendered profile. It works without valid pins or
-rendered files and does not wait for a start or stop in progress.
+`cloud` flag, each port forwarder with its target and ports, and, while
+the model server runs, the state the router reports for each rendered
+profile. It works without valid pins or rendered files and does not
+wait for a start or stop in progress.
 
 ## logs
 
@@ -168,7 +171,7 @@ process's port), until interrupted.
 
 ```text
 bin/tokencrate smoke [--profile id] [--basic]
-bin/tokencrate smoke --agent <pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] [--skills names] [--skill-sets names] [--egress]
+bin/tokencrate smoke --agent <pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] [--skills names] [--skill-sets names] [--egress] [--publish ports]
 ```
 
 **Model checks:** without `--agent`, runs the API probes of
@@ -182,7 +185,8 @@ that a tiny model can still check the transport and template.
 [`agent`](#agent) does, against a scratch project and home in a
 temporary directory, and needs what `agent` needs. It checks from inside
 the container that there is no route out, no name resolution, no
-reachable browser UI, and on Docker no gateway address, plus the user,
+reachable browser UI or port forwarder, and on Docker no gateway
+address, plus the user,
 home, project, skills, and read-only root filesystem
 ([`agent-check.sh`](../services/agents/agent-check.sh) defines the
 checks). It saves no report, and it proves that the routes are absent,
@@ -193,13 +197,17 @@ feature](features.md#write-a-feature)) add one line per feature.
 too, so its `check` lines run; the container is still a terminal
 agent's. `--skills`, `--skill-sets`, and `--stack` select as for
 [`agent`](#agent).
-UI isolation is tested only while a browser UI runs.
+A browser UI or a port forwarder is probed only while it runs.
 
 `--egress` runs the same check with the route out that `agent --egress`
 and `agent --cloud` add: a default route is required, whether the
-internet answers is not probed, a reachable browser UI is still a
-failure, and the feature checks are skipped. The check never carries a
-provider key.
+internet answers is not probed, a reachable browser UI or port
+forwarder is still a failure, and the feature checks are skipped. The
+check never carries a provider key.
+
+`--publish` publishes the container as [`agent`](#agent) does and
+proves that the host reaches each port through the port forwarder,
+published on `127.0.0.1` alone.
 
 ```bash
 bash bin/tokencrate smoke
@@ -311,7 +319,7 @@ bash bin/tokencrate transcripts --follow --since 30m
 ## agent
 
 ```text
-bin/tokencrate agent <pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress] [--cloud] [--memory project|global] [-- args]
+bin/tokencrate agent <pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress] [--cloud] [--memory project|global] [--publish ports] [-- args]
 ```
 
 Opens a coding agent in a container with the project directory mounted
@@ -371,9 +379,23 @@ feature needs `LLM_MEMORY_SERVER=true` and a running server, and
 `--profile` is refused. With a route out the command warns that the
 session [can send every bank off the machine](privacy.md#networks).
 
+`--publish <ports>` publishes ports of the session on the host's
+`127.0.0.1` until the session ends. An entry is `<port>`, the same port
+on the host and in the session, or `<host port>:<session port>`; entries
+are comma-separated, and a repeated flag adds its entries. A host port
+below `net.ipv4.ip_unprivileged_port_start` is refused; rootless Podman
+also refuses a session port below `1024`. A server in the session must
+listen on `0.0.0.0`, not on `localhost`; the agent's global context
+says so, and [A published port closes the connection without an
+answer](troubleshooting.md#a-published-port-closes-the-connection-without-an-answer)
+gives the commands. [Published ports](privacy.md#published-ports) says
+who else reaches the ports.
+
 The session container is named `tokencrate-agent-<id>`. A hang-up or
-`SIGTERM` to the wrapper stops it; a `SIGKILL` leaves it running with the
-keys it exported, until `down` or the agent exits.
+`SIGTERM` to the wrapper stops it and removes its port forwarder; a
+`SIGKILL` leaves the session running with the keys it exported, until
+`down` or the agent exits, and its port forwarder until `down` or the
+next `up` or start after the session ends.
 
 The command refuses to start unless:
 
@@ -400,7 +422,7 @@ and cannot touch.
 bash bin/tokencrate agent pi --dir ~/src/my-project
 bash bin/tokencrate agent omp --profile qwen3.8-27b-q4-mtp-160k --egress --dir ~/src/my-project
 bash bin/tokencrate agent pi --dir ~/src/my-project -- -p "Summarize this repository"
-bash bin/tokencrate agent pi --stack web-game --dir ~/src/my-game
+bash bin/tokencrate agent pi --stack web-game --dir ~/src/my-game --publish 5173
 ```
 
 ## features
@@ -417,7 +439,7 @@ skills it names, then the current `LLM_FEATURES`.
 ## ui
 
 ```text
-bin/tokencrate ui <name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--port port] [--egress] [--cloud]
+bin/tokencrate ui <name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--port port] [--egress] [--cloud] [--publish ports]
 bin/tokencrate ui list
 bin/tokencrate ui stop [<name>]
 bin/tokencrate ui logs [<name>]
@@ -451,7 +473,10 @@ forwarder to answer HTTP, which does not prove that the assistant
 answers. A failed build leaves the previous UI intact; a failed start
 leaves the UI in place for `ui logs <name>`, a retry, or `ui stop <name>`.
 
-`ui stop <name>` removes that UI and its forwarder; plain `ui stop`
+`--publish <ports>` publishes further ports of the UI container, as for
+[`agent`](#agent).
+
+`ui stop <name>` removes that UI and its forwarders; plain `ui stop`
 removes every UI. Neither removes the model server, the networks, or
 saved sessions and UI state. `ui logs <name>` follows the UI daemon
 output; plain `ui logs` selects the only UI present.

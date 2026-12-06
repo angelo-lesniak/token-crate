@@ -30,7 +30,7 @@ provider.
 | `pins check` | api.github.com and ghcr.io (llama.cpp releases and images), registry.npmjs.org, hub.docker.com | Only when you run it |
 | The runtime image build | ghcr.io (the llama.cpp server image of each [device](configuration.md#devices) in use) | At `up`, when the image is missing or its inputs changed |
 | An agent image build | docker.io (the Node or Bun base image), the Debian and npm mirrors, and the `url` of every asset and Git checkout in the selected [features](features.md) and UI, with the hosts those URLs redirect to | At the first `agent`, `smoke --agent`, or `ui <name>` with that selection |
-| The forwarder's base image pull | docker.io (the Node image) | At the first `ui <name>` |
+| The forwarders' base image pull | docker.io (the Node image) | At the first `ui <name>` or `--publish` |
 | The [dashboard](configuration.md#dashboard) image pulls | docker.io (the VictoriaMetrics, Grafana, and Node images) and, with `LLM_DEVICE=nvidia`, nvcr.io (the DCGM exporter image) | At the first `up` with `LLM_DASHBOARD=true` |
 | The memory server's image pull | ghcr.io (the Hindsight API image) | At the first `up` with `LLM_MEMORY_SERVER=true` |
 | `--egress` and `--cloud` sessions and browser UIs | Whatever the agent, the UI, or your commands contact | Only when you ask for it |
@@ -40,11 +40,12 @@ provider.
 Commands not listed above reach only loopback ports or use no network;
 requests to local APIs bypass host HTTP proxy settings.
 
-The llama container and the UI forwarders have a route out through the
-networks that publish their loopback ports; forwarders send requests
-only to their UI backend. With the shipped profiles, the model
-server and its built-in chat UI make no outbound requests of their own;
-the chat UI keeps conversations in the browser. llama.cpp runs in
+The llama container, the UI forwarders, and the port forwarders have a
+route out through the networks that publish their loopback ports; each
+forwarder connects only to its UI backend or its target. With the
+shipped profiles, the model server and its built-in chat UI make no
+outbound requests of their own; the chat UI keeps conversations in the
+browser. llama.cpp runs in
 offline mode (`LLAMA_ARG_OFFLINE=1` in `compose.yaml`), which stops
 model downloads at startup, and the profile renderer passes only a short
 list of `[server.extra]` options through, so a profile cannot enable the
@@ -86,9 +87,10 @@ download of a tree-sitter grammar it does not bundle (unpkg.com).
 Every host port listens on `127.0.0.1` only, and no setting exposes it
 on another address ([Ports](configuration.md#ports) lists them). Access
 from another machine needs a reverse proxy with authentication and TLS
-on this host; TokenCrate ships none, and no run covers one. The
-forwarder, the stats server, and Grafana check the `Host` header; the
-llama API does not ([llama API](#llama-api)).
+on this host; TokenCrate ships none, and no run covers one. A browser
+UI's forwarder, the stats server, and Grafana check the `Host` header; the
+llama API ([llama API](#llama-api)) and the ports `--publish` names
+([Published ports](#published-ports)) do not.
 
 ### Browser UIs
 
@@ -122,6 +124,24 @@ and sends no diagram. The UI daemon listens only on the container's
 not reach it past the forwarder; on Docker Engine no run covers this
 ([Known gaps](validation.md#known-gaps)).
 
+### Published ports
+
+`--publish` ([`agent`](cli.md#agent), [`ui`](cli.md#ui)) starts one
+port forwarder for the session or UI, on the `port-publish` network,
+which only port forwarders join, and on its target's network. It
+forwards plain TCP to that one container, makes no other connection, and
+carries no keys. The target's network peers reach it too, but nothing
+through it that they do not reach directly: a server on `0.0.0.0`
+answers every container on its network ([Networks](#networks)). No
+session reaches the `port-publish` side.
+
+Plain TCP means no `Host` check: a published app answers every process
+on the host, those of other local users included, and a web page in
+your browser whose name resolves to `127.0.0.1` (DNS rebinding). Publish
+a port only while you need it, and let an app that matters check `Host`
+itself. The [settled
+decisions](../CONTRIBUTING.md#settled-decisions) give the reason.
+
 ### llama API
 
 The llama API on `LLM_PORT` has no `Host` check; its CORS setting
@@ -148,7 +168,9 @@ joins the default network as well, so while it runs every other running
 UI, of any project, has a transitive route out through the shared `ui`
 network (a [settled decision](../CONTRIBUTING.md#settled-decisions)).
 Browser UIs are not isolated from each other: treat them as trusted
-peers with access to their mounted projects.
+peers with access to their mounted projects. A [port
+forwarder](#published-ports) shares its target's network and has a route
+out.
 
 An `--egress` or `--cloud` session or UI keeps the address `llama` had
 at its start. When `up` recreates the llama container, that address can
@@ -240,7 +262,8 @@ in use.
 
 ```bash
 bash bin/tokencrate smoke --agent pi            # no route out of the agent container
-bash bin/tokencrate smoke --agent pi --egress   # a route out, no UI peer (run it while a UI runs)
+bash bin/tokencrate smoke --agent pi --egress   # a route out, no UI peer or port forwarder (run it while a UI and a published session run)
+bash bin/tokencrate smoke --agent pi --publish 5173   # the host reaches 5173, published on 127.0.0.1 alone
 podman network inspect tokencrate_agents tokencrate_ui --format '{{.Internal}}'   # true, true
 podman network inspect tokencrate_dashboard --format '{{.Internal}}'              # true (with the dashboard)
 docker network inspect tokencrate_agents --format '{{json .IPAM.Config}}'         # Docker only: no Gateway

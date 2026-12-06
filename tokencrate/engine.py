@@ -33,7 +33,8 @@ def publishes(container: dict, port: str) -> bool:
     ports = (container.get("NetworkSettings") or {}).get("Ports") or {}
     return any(
         bound.get("HostIp") == "127.0.0.1" and str(bound.get("HostPort")) == port
-        for bound in ports.get("8080/tcp") or []
+        for bindings in ports.values()
+        for bound in bindings or []
     )
 
 
@@ -407,14 +408,16 @@ class Engine:
     def require_port(self, name: str, port: str) -> None:
         """Accept an occupied port only when the named service or container
         publishes it (llama is one service; a UI forwarder is one container
-        of the shared `ui-forward` service)."""
+        of the shared `ui-forward` service); an empty name accepts none."""
         for item in self.containers(all_states=False):
             if publishes(item, port):
-                if name in (item["Config"]["Labels"].get(SERVICE_LABEL), (item.get("Name") or "").lstrip("/")):
+                holder = (item.get("Name") or "").lstrip("/")
+                if name and name in (item["Config"]["Labels"].get(SERVICE_LABEL), holder):
                     return
-                raise TokenCrateError(f"host port {port} belongs to another container; choose another port")
+                raise TokenCrateError(f"host port {port} belongs to the container {holder}; choose another port")
         if cause := loopback_bind_error(port):
-            raise TokenCrateError(f"cannot use host port {port}: {cause}")
+            advice = "choose a higher one" if cause.endswith(UNPRIVILEGED_HINT) else "choose another port"
+            raise TokenCrateError(f"cannot use host port {port}: {cause}; {advice}")
 
     def container_ids(self, service: str, *, all_states: bool = False) -> list[str]:
         """The running container(s) of one service of this Compose project
@@ -520,6 +523,10 @@ class Engine:
         return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "removed"
 
 
+# A refused bind keeps its cause: a security module can refuse one too.
+UNPRIVILEGED_HINT = "as for a port below net.ipv4.ip_unprivileged_port_start"
+
+
 def loopback_bind_error(port: str) -> str:
     """Bind the loopback port the way a publish will, and say what prevents
     it: an empty string when the port is free. `doctor` reports on it and
@@ -530,6 +537,8 @@ def loopback_bind_error(port: str) -> str:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind(("127.0.0.1", int(port)))
+        except PermissionError as error:
+            return f"{error}, {UNPRIVILEGED_HINT}"
         except OSError as error:
             return str(error)
     return ""

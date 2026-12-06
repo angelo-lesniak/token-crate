@@ -88,6 +88,20 @@ open. Open it directly, not through a page of another site.
 [Forwarder](privacy.md#forwarder) lists the values a reverse proxy must
 pass on.
 
+## A published port closes the connection without an answer
+
+`curl` reports `Empty reply from server`: no server in the session
+listens on that session port on all interfaces. A server bound to
+`localhost` or `127.0.0.1` is out of the port forwarder's reach: `vite`
+without `--host`, or `dotnet run` with a `launchSettings.json` profile,
+whose `applicationUrl` also overrides `ASPNETCORE_URLS`. Start it on
+`0.0.0.0`, for example `vite --host 0.0.0.0 --port <port>`, `dotnet run
+--urls http://0.0.0.0:<port>`, or
+`ASPNETCORE_URLS=http://0.0.0.0:<port> dotnet run --no-launch-profile`,
+then open `http://127.0.0.1:<host port>` again. An Aspire AppHost
+ignores `--urls`; start its dashboard with
+`ASPNETCORE_URLS=http://0.0.0.0:<port> ASPIRE_ALLOW_UNSECURED_TRANSPORT=true dotnet run --no-launch-profile`.
+
 ## pi reports `Summarization failed` and refuses the next prompt
 
 After a turn that fills the profile's slot ends with `length`, pi's

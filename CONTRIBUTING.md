@@ -85,8 +85,8 @@ elsewhere:
   the permission model of an agent container, except its network part.
 - `docs/projects.md`: `work/`, `/project`, the work extension, and
   models per role.
-- `docs/privacy.md`: the network layout, the forwarder, and their
-  limits.
+- `docs/privacy.md`: the network layout, the forwarders, published
+  ports, and their limits.
 - `docs/validation.md#status`: the only statement of what is validated;
   a validated claim needs a date there. Findings go to the page that owns
   the fact.
@@ -293,6 +293,18 @@ against its reason.
   providers](docs/agents.md#cloud-providers) states the consequences).
   Reconsider when a per-session gate costs less than those consequences
   and is proven on both engines.
+- **A published port goes through a plain TCP forwarder of its own, on
+  shared networks.** Docker publishes no port of a container that sits
+  only on internal networks, and one forwarder serves both engines.
+  Plain TCP carries any protocol, at the price of no `Host` check
+  ([Published ports](docs/privacy.md#published-ports)). The forwarder
+  joins its target's network instead of a per-session one, so that
+  network holds one more container with a route out. It listens on all
+  its addresses, because rootless Podman 6.2 delivers a published
+  connection to either of them. Reconsider if Docker publishes ports
+  from internal networks, if a published app needs a `Host` check, or
+  if a session must not share its network with a container that has a
+  route out.
 - **Sessions and UIs start with `compose run`, under fixed names.** One
   Compose core carries the hardening, mounts, keys file, and egress
   overlay for every container. Reconsider if a provider stops honoring

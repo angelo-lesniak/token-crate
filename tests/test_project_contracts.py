@@ -36,6 +36,8 @@ BUILD_PIN_KEYS = set(PIN_KEYS) - {"CUDA_MIN_DRIVER_MAJOR"}
 AGENT_SERVICES = ("agent-pi", "agent-omp")
 # The browser-UI service is the pi image with another command; the forwarder publishes it.
 UI_SERVICES = ("agent-ui", "ui-forward")
+# Publishes the ports a terminal session or a browser UI names (`--publish`).
+PUBLISH_SERVICE = "port-forward"
 # The dashboard services: the exporter on the Node image, VictoriaMetrics, Grafana,
 # and with the GPU the DCGM exporter in its own profile.
 DASHBOARD_SERVICES = ("llama-exporter", "victoriametrics", "grafana", "gpu-exporter")
@@ -65,6 +67,8 @@ SERVICE_KEYS = {
     "agent-omp": AGENT_KEYS,
     "agent-ui": AGENT_KEYS | {"labels", "command"},
     "ui-forward": HARDENED_KEYS | {"image", "profiles", "labels", "ports", "environment", "volumes", "command"},
+    # Its ports are `run --publish` arguments, one per published port.
+    "port-forward": HARDENED_KEYS | {"image", "profiles", "labels", "environment", "volumes", "command"},
     "llama-exporter": HARDENED_KEYS | {"image", "profiles", "environment", "volumes", "command"},
     "victoriametrics": HARDENED_KEYS | {"image", "profiles", "volumes", "command"},
     "grafana": HARDENED_KEYS | {"image", "profiles", "ports", "environment", "volumes"},
@@ -90,6 +94,7 @@ MOUNT_TARGETS = {
     "agent-omp": AGENT_MOUNTS | {"/etc/tokencrate/agent-generated/models.yml"},
     "agent-ui": AGENT_MOUNTS | {"/etc/tokencrate/agent-generated/models.json"},
     "ui-forward": {"/etc/tokencrate/ui-forward.js"},
+    "port-forward": {"/etc/tokencrate/port-forward.js"},
     "llama-exporter": {"/etc/tokencrate/llama-exporter.js"},
     "victoriametrics": {"/etc/tokencrate/scrape.yaml", "/victoria-metrics-data"},
     "grafana": {"/etc/tokencrate/provisioning"},
@@ -110,13 +115,6 @@ MOUNT_SOURCES = (
     "${LLM_AGENT_PROJECT_DIR:-",
     "${TOKENCRATE_AGENT_HOME:-",
 )
-# oh-my-pi reads its global context file from the home, so the repository's
-# copy is bound there read-only. Both agents take their settings from
-# /etc/tokencrate through the entrypoint, which writes them into the home.
-CONFIGURATION_FILES = {
-    "pi": {},
-    "omp": {".omp/agent/AGENTS.md": "./config/agents/omp/AGENTS.md"},
-}
 # The overlays of the model services: a GPU backend's per service
 # (compose.yaml is the CPU configuration of both), and the group that opens
 # an AMD node.
@@ -159,6 +157,8 @@ PER_START_VARIABLES = {
     "TOKENCRATE_UI_PORT",
     "TOKENCRATE_UI_STATE",
     "TOKENCRATE_UI_HOST_PORT",
+    "TOKENCRATE_PUBLISH_TARGET",
+    "TOKENCRATE_PUBLISH",
 }
 # Optional settings: commented out in .env.example, so the wrapper exports
 # them only when .env names them.
@@ -408,10 +408,15 @@ class ProjectContractTests(unittest.TestCase):
         # are the only services with a route out that are not publishers,
         # the judge so that sessions with a route out reach it by address,
         # as they reach the model; a publisher sits alone on
-        # its publish network and holds no agent; a terminal agent reaches the
-        # model and the other offline sessions; a browser UI reaches the model and its
-        # forwarder; the dashboard reaches the model and itself; every
-        # published port binds the loopback address.
+        # its publish network and holds no agent; the port forwarder sits on
+        # `port-publish` alone here, and `publish.start` connects it to its
+        # target's network at run time, which makes it, on `agents`, a third
+        # container with a route out after the model and the judge: it
+        # connects only to the one address it is given, and no session
+        # reaches its `port-publish` side (`smoke --agent`); a terminal
+        # agent reaches the model and the other offline sessions; a browser
+        # UI reaches the model and its forwarder; the dashboard reaches the
+        # model and itself; every published port binds the loopback address.
         compose = load_yaml("compose.yaml")
         networks = compose.get("networks") or {}
         internal = {name for name, network in networks.items() if (network or {}).get("internal")}
@@ -423,9 +428,17 @@ class ProjectContractTests(unittest.TestCase):
         services = compose.get("services") or {}
         self.assertEqual(
             set(services),
-            {"llama", *AGENT_SERVICES, *UI_SERVICES, *DASHBOARD_SERVICES, MEMORY_SERVICE, JUDGE_SERVICE},
-            "compose.yaml must define exactly the llama, agent, UI, dashboard, memory, and judge services; "
-            "helpers run in-process",
+            {
+                "llama",
+                *AGENT_SERVICES,
+                *UI_SERVICES,
+                PUBLISH_SERVICE,
+                *DASHBOARD_SERVICES,
+                MEMORY_SERVICE,
+                JUDGE_SERVICE,
+            },
+            "compose.yaml must define exactly the llama, agent, UI, port forwarder, dashboard, memory, and judge "
+            "services; helpers run in-process",
         )
         placement = {name: set(service.get("networks") or ["default"]) for name, service in services.items()}
         for name, joined in placement.items():
@@ -435,7 +448,11 @@ class ProjectContractTests(unittest.TestCase):
             return {other for other, joined in placement.items() if other != name and joined & placement[name]}
 
         self.assertEqual({name for name, joined in placement.items() if "default" in joined}, {"llama", JUDGE_SERVICE})
-        publishers = {name for name, service in services.items() if service.get("ports")}
+        # The port forwarder's ports are `run --publish` arguments
+        # (publish.publish_arguments, which tests/test_publish.py pins to
+        # 127.0.0.1).
+        self.assertNotIn("ports", services[PUBLISH_SERVICE])
+        publishers = {name for name, service in services.items() if service.get("ports")} | {PUBLISH_SERVICE}
         for network in publish:
             members = {name for name, joined in placement.items() if network in joined}
             self.assertEqual(len(members), 1, f"{network} must carry exactly one service: {sorted(members)}")
@@ -443,12 +460,13 @@ class ProjectContractTests(unittest.TestCase):
             self.assertIn(member, publishers, f"{member} sits on {network} and publishes nothing")
             self.assertNotIn(member, (*AGENT_SERVICES, "agent-ui"), f"an agent ({member}) must not sit on {network}")
             self.assertNotIn("agents", placement[member], f"{member} has a route out and sits with terminal agents")
+        self.assertEqual(placement[PUBLISH_SERVICE], {"port-publish"})
         self.assertEqual(
             publishers,
             {"llama", *(name for name in publishers if placement[name] & publish)},
             "only publishers publish",
         )
-        for name in publishers:
+        for name in publishers - {PUBLISH_SERVICE}:
             for port in services[name]["ports"]:
                 self.assertTrue(str(port).startswith("127.0.0.1:"), f"{name} must publish on 127.0.0.1 alone: {port}")
         for name in AGENT_SERVICES:
@@ -594,15 +612,15 @@ class ProjectContractTests(unittest.TestCase):
         self.assertEqual(profiles.PI_CLOUD_ONLY_LIST.parent, profiles.PI_MODEL_LIST.parent)
         self.assertIsNone(find_mount(service, "/etc/tokencrate/agent-generated"))
         self.assertIn(agent, agenthome.AGENTS, f"{name} is not an agent of agenthome.AGENTS")
-        # The home is a per-container tmpfs. The retained directories and the
-        # configuration files are its only binds, and every ancestor of a
-        # bind has an owned tmpfs of its own.
+        # The home is a per-container tmpfs. The retained directories are its
+        # only binds (both agents take their configuration from /etc/tokencrate
+        # through the entrypoint, which writes it into the home), and every
+        # ancestor of a bind has an owned tmpfs of its own.
         home = HOME_IN_CONTAINER
         # The UI state directory is the UI's own; compose.yaml carries the
         # variable, whose fallback only lets a render without the wrapper resolve.
         state = "${TOKENCRATE_UI_STATE:-.ui-state}" if name == "agent-ui" else None
         retained = session.persistent_directories(agent, state)
-        configuration = CONFIGURATION_FILES[agent]
         home_mounts = {
             mount["target"]: mount
             for mount in service.get("volumes") or []
@@ -610,14 +628,12 @@ class ProjectContractTests(unittest.TestCase):
         }
         self.assertEqual(
             set(home_mounts),
-            {f"{home}/{relative}" for relative in (*retained, *configuration)},
-            f"{name} must bind exactly the retained home directories and the configuration files",
+            {f"{home}/{relative}" for relative in retained},
+            f"{name} must bind exactly the retained home directories",
         )
         for relative in retained:
             source = f"${{TOKENCRATE_AGENT_HOME:-./data/agents/{agent}}}/{relative}"
             self.assert_mount(name, service, f"{home}/{relative}", source, read_only=False)
-        for relative, source in configuration.items():
-            self.assert_mount(name, service, f"{home}/{relative}", source, read_only=True)
         home_tmpfs = dict(
             item.split(":", 1)
             for item in service.get("tmpfs") or []
