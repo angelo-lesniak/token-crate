@@ -27,6 +27,26 @@ ENGINES = ("podman", "docker")
 # Both Docker Compose and podman-compose apply these labels.
 PROJECT_LABEL = "com.docker.compose.project"
 SERVICE_LABEL = "com.docker.compose.service"
+# On a session network (`Engine.create_network`): the wrapper process that
+# created it (`process_mark`), so `stale.sweep` leaves its start alone.
+WRAPPER_LABEL = "io.tokencrate.wrapper"
+
+
+def process_mark(pid: int) -> str:
+    """`<pid>:<start time>` of a running process (its start in clock ticks
+    after boot, /proc/<pid>/stat), which no later process with a reused
+    PID shares; empty for a process that is gone, a zombie included."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return ""
+    return f"{pid}:{fields[19]}" if len(fields) > 19 and fields[0] != "Z" else ""
+
+
+def process_alive(mark: str) -> bool:
+    """Whether the process a `process_mark` names still runs."""
+    pid = mark.partition(":")[0]
+    return pid.isdigit() and process_mark(int(pid)) == mark
 
 
 def publishes(container: dict, port: str) -> bool:
@@ -36,6 +56,14 @@ def publishes(container: dict, port: str) -> bool:
         for bindings in ports.values()
         for bound in bindings or []
     )
+
+
+def addresses(container: dict) -> dict[str, str]:
+    """A listed container's (`Engine.containers`) IPv4 address on each
+    network it is attached to, by the network's engine name; one container
+    by ID on one network is `Engine.network_address`."""
+    networks = (container.get("NetworkSettings") or {}).get("Networks") or {}
+    return {network: str(value["IPAddress"]) for network, value in networks.items() if (value or {}).get("IPAddress")}
 
 
 def _run(command: list[str], env: dict[str, str], **kwargs) -> subprocess.CompletedProcess:
@@ -245,9 +273,7 @@ class Engine:
         self,
         *args: str,
         compose_profiles: tuple[str, ...] = (),
-        egress: bool = False,
-        llama_host: bool = False,
-        memory_network: bool = False,
+        overlays: tuple[str, ...] = (),
         render_node: str = "",
         model_overlays: bool = False,
         capture: bool = False,
@@ -258,25 +284,23 @@ class Engine:
         """Run `engine compose` with the wrapper's file list, from the repository
         root: compose.yaml, with `model_overlays` (the builds and starts of
         `up`) the model services' device overlays (`model_files`), the
-        engine's overlay, and the agent overlays. `stdin` is passed to the
+        engine's overlay, and `overlays`, the agent and session-proxy
+        overlays of a start by name (compose/<name>.yaml), in the order the
+        start chose (`session.Launch`). `stdin` is passed to the
         subprocess (`subprocess.DEVNULL` keeps a terminal the wrapper may not
         read from away from the container). `render_node` is the GPU render
         node an agent container gets (`session.render_node`), with the group
         that opens it (`render_group`)."""
-        overlays, variables = model_files(self.name, self.settings, model_overlays)
+        device_files, variables = model_files(self.name, self.settings, model_overlays)
         files = ["--file", "compose.yaml"]
-        for overlay in overlays:
+        for overlay in device_files:
             files += ["--file", overlay]
         if self.name == "podman":
             files += ["--file", "compose/podman.yaml"]
         elif self.name == "docker":
             files += ["--file", "compose/docker.yaml"]
-        if egress:
-            files += ["--file", "compose/agent-egress.yaml"]
-        if llama_host:
-            files += ["--file", "compose/agent-llama.yaml"]
-        if memory_network:
-            files += ["--file", "compose/agent-memory.yaml"]
+        for overlay in overlays:
+            files += ["--file", f"compose/{overlay}.yaml"]
         group = render_group(self.name, render_node) if render_node else ""
         if render_node:
             files += ["--file", "compose/agent-render-node.yaml"]
@@ -487,6 +511,58 @@ class Engine:
         except json.JSONDecodeError:
             return ""
         return str((networks.get(f"{self.settings.project_name}_{network}") or {}).get("IPAddress") or "")
+
+    def network_subnets(self, network: str) -> list[str]:
+        """The subnets of one Compose network of this project, as the
+        engine reports them (Docker: `IPAM.Config[].Subnet`; Podman:
+        `subnets[].subnet`)."""
+        document = self.network_document(network) or {}
+        subnets = (document.get("IPAM") or {}).get("Config") or document.get("subnets") or []
+        return [str(item.get("Subnet") or item.get("subnet")) for item in subnets if isinstance(item, dict)]
+
+    def create_network(self, network: str) -> None:
+        """An internal network of this project that no Compose file
+        creates, isolated as compose/docker.yaml isolates Compose's: the
+        project label lets `down` remove it with the others, and the
+        wrapper label (this process) keeps `stale.sweep` away from it
+        while the start that created it runs."""
+        options = [
+            "--label",
+            f"{PROJECT_LABEL}={self.settings.project_name}",
+            "--label",
+            f"{WRAPPER_LABEL}={process_mark(os.getpid())}",
+            "--internal",
+        ]
+        if self.name == "docker":
+            options += [
+                "--opt",
+                "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+                "--opt",
+                "com.docker.network.bridge.gateway_mode_ipv6=isolated",
+            ]
+        self.command("network", "create", *options, f"{self.settings.project_name}_{network}", capture=True)
+
+    def remove_network(self, network: str) -> None:
+        """Remove one network of this project; one the engine does not know
+        is gone already."""
+        name = f"{self.settings.project_name}_{network}"
+        result = self.command("network", "rm", name, capture=True, check=False)
+        detail = (result.stderr or "").strip()
+        if result.returncode and not any(text in detail.lower() for text in ("no such network", "not found")):
+            raise TokenCrateError(f"{self.name} network rm {name} failed: {detail or result.returncode}")
+
+    def remove_network_id(self, network_id: str) -> bool:
+        """Remove the network with this ID (`network rm` takes an ID on both
+        engines), and say whether this call removed it: False when the
+        engine no longer knows it, as after a start removed it and created
+        another under the same name."""
+        result = self.command("network", "rm", network_id, capture=True, check=False)
+        detail = (result.stderr or "").strip()
+        if not result.returncode:
+            return True
+        if any(text in detail.lower() for text in ("no such network", "not found")):
+            return False
+        raise TokenCrateError(f"{self.name} network rm {network_id} failed: {detail or result.returncode}")
 
     def bridge_forwarding(self, interface: str) -> tuple[str, str]:
         """(flag, cause): the IPv4 `forwarding` flag ("0" or "1") of a bridge

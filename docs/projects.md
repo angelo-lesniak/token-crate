@@ -58,10 +58,11 @@ mistakes, not a hostile project: any role with `bash` can start pi.
 A change to the models in `work/PROJECT.md` applies from your next
 prompt.
 
-A cloud model needs a `--cloud` session with its provider's key ([Cloud
-providers](agents.md#cloud-providers)) and a provider built into pi. A model without a key or an
-id pi does not know is marked in the status and in one message to the
-session, and its role runs on its default model. [What leaves the
+A cloud model needs a `--cloud` session with its provider's key and
+allowlist ([Cloud providers](agents.md#cloud-providers)) and a provider
+built into pi. A model without a key or an id pi does not know is marked
+in the status and in one message to the session, and its role runs on
+its default model. [What leaves the
 machine](privacy.md#what-leaves-the-machine) lists what a cloud child
 sends.
 

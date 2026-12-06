@@ -284,7 +284,8 @@ services:
   # A browser UI for pi (`ui <name>`): the agent-pi image with the command
   # of the UI's manifest instead of `pi`, on the internal `ui`
   # network, shared with the model and all browser UI pairs; the egress
-  # overlay adds the default network for `ui --egress` and `ui --cloud`.
+  # overlay adds the default network for `ui --egress all` and the session
+  # overlay a network shared with its session proxy for an allowlist.
   # The host reaches it through ui-forward. The wrapper starts one pair
   # per UI with `compose run` under fixed container names; the label
   # names the UI, which is how `ui stop`, `ui logs`, and `status` find
@@ -320,8 +321,8 @@ services:
 
   # Publishes the UI on loopback. A container that sits only on an internal
   # network cannot publish a port on Docker, so this one also joins
-  # `ui-publish`, a network of its own that no agent can reach (an `--egress`
-  # session joins `default`, not this one), and forwards to the UI's
+  # `ui-publish`, a network of its own that no agent can reach (an
+  # `--egress all` session joins `default`, not this one), and forwards to the UI's
   # container by its name (`uis.container_names`); the
   # script also refuses requests for another host name, from another web
   # origin, or from another site (services/agents/ui-forward.js).
@@ -351,7 +352,7 @@ services:
   # loopback, for the same reason ui-forward exists: Docker publishes no
   # port of a container that sits only on internal networks. It starts on
   # `port-publish`, which no agent joins, and the wrapper then connects it
-  # to its target's network, whichever that is (publish.start). It forwards
+  # to one network of its target (session.Launch.network). It forwards
   # plain TCP to the one address the wrapper passes and makes no other
   # connection (services/agents/port-forward.js). The wrapper starts one per
   # target with `compose run`, names its ports with `--publish 127.0.0.1:...`
@@ -363,6 +364,9 @@ services:
     <<: *hardened
     pids_limit: 64
     networks: [port-publish]
+    # It also sits on its target's network, internal and often a session's
+    # own, so its namespace routes nothing between the two.
+    sysctls: ["net.ipv4.ip_forward=0"]
     # A UI's forwarder carries the UI's name, so `ui stop` and a new launch
     # of that UI remove it with the pair; a session's carries an empty one.
     labels: *ui-label
@@ -424,6 +428,44 @@ services:
         read_only: true
       - *agent-skills-mount
       - *agent-local-skills-mount
+
+  # The session proxy (Compose profile `session-proxy`): one Squid per
+  # session that needs one, started by the wrapper before the session's
+  # agent container and removed with it (a browser UI's with the UI). It
+  # relays the model services to a session on a network of its own and,
+  # for a filtered or report session, is that session's only route out
+  # (services/egress/squid.conf). compose/session-proxy.yaml adds the
+  # session's network, its rendered configuration, and its log, and
+  # compose/session-proxy-offline.yaml moves an offline session's relay to
+  # `agents`. The labels name the UI a proxy belongs to (`ui stop`) and
+  # the model server's address a proxy on the default network relays to
+  # (`up` names a proxy whose address went stale).
+  session-proxy:
+    # Built by the wrapper before a proxied start (services/egress/Dockerfile).
+    image: "tokencrate/session-proxy:node${NODE_TAG:?pin it in pins.env}"
+    build:
+      context: .
+      dockerfile: services/egress/Dockerfile
+      args:
+        NODE_TAG: "${NODE_TAG:?pin it in pins.env}"
+        NODE_DIGEST: "${NODE_DIGEST:?pin it in pins.env}"
+    profiles: ["session-proxy"]
+    <<: *hardened
+    pids_limit: 64
+    networks: [default]
+    # The proxy's namespace routes nothing: a session reaches the outside
+    # only as requests the proxy makes.
+    sysctls: ["net.ipv4.ip_forward=0"]
+    labels:
+      io.tokencrate.ui: "${TOKENCRATE_UI:-}"
+      io.tokencrate.llama-address: "${TOKENCRATE_LLAMA_ADDRESS:-}"
+    tmpfs:
+      - "/tmp:rw,nosuid,nodev,mode=1777,size=16m"
+    volumes:
+      - type: bind
+        source: ./services/egress
+        target: /etc/tokencrate/egress
+        read_only: true
 
   # --- The dashboard services (LLM_DASHBOARD=true): the model server's
   # --- counters over weeks. The exporter reads them from the router for the
@@ -609,6 +651,11 @@ networks:
     internal: true
   # The memory server, and the pi sessions with a route out that asked for it.
   memory:
+    internal: true
+  # Filtered terminal sessions, which see each other here unless started
+  # with --no-peers (compose/agent-peers.yaml); no proxy and no model
+  # service joins it, so it has no route out.
+  filtered:
     internal: true
   # All browser UIs, the model, and their forwarders; no terminal agent.
   ui:

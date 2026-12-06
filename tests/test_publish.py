@@ -1,5 +1,5 @@
 """Per-session port publishing: the `--publish` parser, the refusals before a
-start, the forwarder's lifecycle around a session, the sweep, the status
+start, the forwarder's lifecycle around a session, the status
 and containment lines, and the forwarder script itself
 (services/agents/port-forward.js)."""
 
@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 from tests.support import SOURCE_ROOT, Scratch, free_port
-from tokencrate import TokenCrateError, agents, engine, env, publish, uis
+from tokencrate import TokenCrateError, agents, engine, env, publish, stale, uis
 from tokencrate.publish import Port
 
 FORWARDER = SOURCE_ROOT / "services" / "agents" / "port-forward.js"
@@ -171,17 +171,6 @@ class StatusTests(EngineTestCase):
 
 
 class SweepTests(EngineTestCase):
-    def test_a_forwarder_whose_target_is_not_running_is_removed(self) -> None:
-        live, dead = forwarder("tokencrate-publish-agent-1"), forwarder("tokencrate-publish-agent-2")
-        states = {"tokencrate-agent-1": "running", "tokencrate-agent-2": "removed"}
-        with (
-            patch.object(self.docker, "containers", return_value=[live, dead]),
-            patch.object(self.docker, "container_state", side_effect=states.get),
-            patch.object(publish, "remove") as removed,
-        ):
-            publish.sweep(self.docker)
-        removed.assert_called_once_with(self.docker, "tokencrate-publish-agent-2")
-
     def test_every_start_sweeps_before_it_checks(self) -> None:
         # A killed wrapper's forwarder still publishes its ports; the same
         # command run again must find them free.
@@ -194,7 +183,7 @@ class SweepTests(EngineTestCase):
                 "pi",
                 profile="",
                 project_dir=project,
-                egress=False,
+                egress="",
                 arguments=[],
                 ports=ports,
             ),
@@ -208,7 +197,7 @@ class SweepTests(EngineTestCase):
             order.check.side_effect = TokenCrateError("checked")
             with (
                 self.subTest(command=command),
-                patch.object(publish, "sweep", order.sweep),
+                patch.object(stale, "sweep", order.sweep),
                 patch.object(publish, "check", order.check),
                 self.assertRaisesRegex(TokenCrateError, "^checked$"),
             ):
@@ -256,7 +245,7 @@ class LifecycleTests(unittest.TestCase):
         self.engine = Mock()
         self.engine.network_address.side_effect = ["", "", "10.89.3.4"]
         self.engine.container_state.return_value = "running"
-        self.launch = SimpleNamespace(network="agents", variables={"X": "1"})
+        self.launch = SimpleNamespace(network=lambda name: "agents", variables={"X": "1"})
         self.ports = (Port(18080, 80),)
         for name in ("start", "remove", "warn"):
             patcher = patch.object(publish, name)

@@ -51,8 +51,9 @@ subagents, each on the model you name ([Long projects](docs/projects.md)).
 
 The agent sees one project directory, its root filesystem is read-only,
 and it has no route to the internet unless the session asks for one with
-`--egress` or `--cloud`. On cloud models alone, every session has that
-route, and it is not limited to your provider ([Privacy and
+`--egress` or `--cloud`: to the hosts of the allowlists it names, through
+a proxy of its own, or to everything. On cloud models alone, every
+session has a route out, at least to your provider ([Privacy and
 containment](docs/privacy.md)).
 
 ## Start here
@@ -107,14 +108,16 @@ cp cloud-keys.env.example local/cloud-keys.env && chmod 600 local/cloud-keys.env
 Set your provider's key in `local/cloud-keys.env`; the template lists
 the variable each provider reads. A `--cloud` session sends the whole
 conversation, the project files the agent reads included, to the
-provider, and its route out is not limited to that provider: start it
-only in a project you trust ([Cloud
-providers](docs/agents.md#cloud-providers)).
+provider, and every process in it can read every key in the file:
+start it only in a project you trust ([Cloud
+providers](docs/agents.md#cloud-providers)). Replace `anthropic`
+below with your provider's allowlist; `bash bin/tokencrate allowlists
+list` prints them.
 
 ```bash
 bash bin/tokencrate doctor
 bash bin/tokencrate smoke --agent pi
-bash bin/tokencrate agent pi --cloud --dir ~/src/my-project
+bash bin/tokencrate agent pi --cloud anthropic --dir ~/src/my-project
 ```
 
 `doctor` must finish without a `[fail]` line; read any warnings. The
@@ -178,11 +181,13 @@ as [Use cloud models only](#use-cloud-models-only) shows, but leave
 skills](docs/agents.md#what-the-container-can-and-cannot-do)). Then start
 pi with a stack, here the one for browser games, in a new Git
 repository. The stack's first start builds its own image, with
-Playwright's browsers about 2 GB larger:
+Playwright's browsers about 2 GB larger. `--cloud anthropic,web` reaches
+your provider and, through the `web` feature's allowlist, the npm
+registry:
 
 ```bash
 git init ~/src/my-game
-bash bin/tokencrate agent pi --stack web-game --cloud --dir ~/src/my-game
+bash bin/tokencrate agent pi --stack web-game --cloud anthropic,web --dir ~/src/my-game
 ```
 
 In the session, pick a cloud model with `/model`, then describe the

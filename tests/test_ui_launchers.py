@@ -166,9 +166,47 @@ class UiLauncherTests(unittest.TestCase):
                     link.unlink()
                     target.unlink(missing_ok=True)
 
+    def address(self, interfaces: dict[str, str], default_route: str = "", proxy: str = "") -> tuple[int, str]:
+        """What ui_address prints for these interfaces (name: CIDR), one
+        route table whose default route uses `default_route`, and the
+        session proxy's address, with node's view of both stubbed."""
+        source = LAUNCHER.read_text()
+        function = re.search(r"^ui_address\(\) \{\n.*?^\}\n", source, re.DOTALL | re.MULTILINE).group(0)
+        routes = "Iface\tDestination\tGateway\tFlags\n" + "".join(
+            f"{name}\t{'00000000' if name == default_route else '0059000A'}\t00000000\t0001\n" for name in interfaces
+        )
+        stub = self.root / "stub.js"
+        stub.write_text(
+            f"""const fs = require("fs"), os = require("os");
+const read = fs.readFileSync;
+fs.readFileSync = (path, ...rest) => path === "/proc/net/route" ? {json.dumps(routes)} : read(path, ...rest);
+os.networkInterfaces = () => Object.fromEntries(Object.entries({json.dumps(interfaces)}).map(([name, cidr]) =>
+  [name, [{{ family: "IPv4", internal: false, address: cidr.split("/")[0], cidr }}]]));
+"""
+        )
+        result = subprocess.run(
+            ["bash", "-c", function + "ui_address"],
+            env={**os.environ, "NODE_OPTIONS": f"--require {stub}", "TOKENCRATE_SESSION_PROXY": proxy},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode, (result.stdout + result.stderr).strip()
+
+    def test_the_ui_network_address_is_chosen_among_the_interfaces(self) -> None:
+        ui, default, session = "10.89.6.5/24", "10.89.3.9/24", "10.89.8.3/24"
+        self.assertEqual(self.address({"eth0": ui}), (0, "10.89.6.5"))
+        self.assertEqual(self.address({"eth0": default, "eth1": ui}, default_route="eth0"), (0, "10.89.6.5"))
+        # A filtered UI: no default route, and its session network holds the proxy.
+        self.assertEqual(self.address({"eth0": ui, "eth1": session}, proxy="10.89.8.2"), (0, "10.89.6.5"))
+        self.assertEqual(self.address({"eth0": session, "eth1": ui}, proxy="10.89.8.2"), (0, "10.89.6.5"))
+        status, output = self.address({"eth0": ui, "eth1": session})
+        self.assertEqual(status, 1)
+        self.assertIn("expected one interface without a default route, found 2", output)
+
     def test_the_server_binds_the_ui_network_address_only(self) -> None:
         # The server listens on the one address the discovery prints, never
-        # on every interface: with --egress or --cloud the container has a
+        # on every interface: with --egress all or --cloud all the container has a
         # second interface, on the default network, which the forwarder's
         # Host check does not cover.
         source = LAUNCHER.read_text()

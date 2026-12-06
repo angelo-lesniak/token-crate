@@ -11,6 +11,11 @@ upstream software under its own licenses:
   (`@earendil-works/pi-coding-agent`, MIT) or oh-my-pi
   (`@oh-my-pi/pi-coding-agent`, MIT with vendored components under their own
   licenses);
+- the [session proxy](docs/privacy.md#session-proxy) image contains
+  Node.js, Debian packages, and Debian's Squid package (Squid,
+  GPL-2.0-or-later, <https://github.com/squid-cache/squid>); its
+  configuration and error page under `services/egress/` are TokenCrate's
+  own;
 - the pi image adds what its selected features and its UI pin, listed
   below; a private feature or UI under `local/` is the user's own.
 

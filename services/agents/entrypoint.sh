@@ -251,7 +251,10 @@ export USER=agent LOGNAME=agent
 # --- Node options, the directories pi and the features read their seeded
 # --- configuration from, the addresses pi-web's skill search and pi's
 # --- login callback use, the memory features' store and server, which `agent
-# --- pi --memory` sets) are refused; every other name is the user's choice.
+# --- pi --memory` sets, and the proxy settings, which would move a filtered
+# --- session's requests off its allowlist proxy or past it) are refused;
+# --- every other name is the user's choice. Lower-case names fail the
+# --- NAME check already.
 if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
   [[ -f "$CLOUD_KEYS" ]] || die "the cloud keys file is not mounted as a regular file at $CLOUD_KEYS"
   number=0
@@ -264,7 +267,8 @@ if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
     case "$name" in
       PATH | HOME | USER | LOGNAME | IFS | BASH_ENV | ENV | TOKENCRATE_* | LD_* | GIT_CONFIG_GLOBAL | PI_CONFIG_FILES | PI_BASH_NO_LOGIN \
         | PI_CODING_AGENT_DIR | XDG_* | PI_SKIP_VERSION_CHECK | PI_OFFLINE | PI_LENS_* | PILENS_* | DOTNET_* | NUGET_* | NPM_CONFIG_* | NODE_OPTIONS | BUN_INSTALL \
-        | PI_MEMORY_* | HINDSIGHT_* | PI_WEB_* | NEXT_* | SKILLS_API_URL | PI_OAUTH_CALLBACK_HOST)
+        | PI_MEMORY_* | HINDSIGHT_* | PI_WEB_* | NEXT_* | SKILLS_API_URL | PI_OAUTH_CALLBACK_HOST \
+        | HTTP_PROXY | HTTPS_PROXY | NO_PROXY | ALL_PROXY | NODE_USE_ENV_PROXY | PLAYWRIGHT_MCP_PROXY_*)
         die "cloud keys file line $number sets $name, which the agent image owns" ;;
     esac
     value=${line#*=}

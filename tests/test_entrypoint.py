@@ -242,6 +242,15 @@ class EntrypointTests(unittest.TestCase):
             ("NEXT_PRIVATE_DEBUG=1\n", "sets NEXT_PRIVATE_DEBUG"),
             ("SKILLS_API_URL=https://example.invalid\n", "sets SKILLS_API_URL"),
             ("PI_OAUTH_CALLBACK_HOST=0.0.0.0\n", "sets PI_OAUTH_CALLBACK_HOST"),
+            # The proxy settings, which would take a filtered session's
+            # requests past or off its session proxy.
+            ("HTTPS_PROXY=http://example.invalid:3128\n", "sets HTTPS_PROXY"),
+            ("HTTP_PROXY=http://example.invalid:3128\n", "sets HTTP_PROXY"),
+            ("NO_PROXY=*\n", "sets NO_PROXY"),
+            ("ALL_PROXY=socks5://example.invalid\n", "sets ALL_PROXY"),
+            ("NODE_USE_ENV_PROXY=0\n", "sets NODE_USE_ENV_PROXY"),
+            ("PLAYWRIGHT_MCP_PROXY_BYPASS=*\n", "sets PLAYWRIGHT_MCP_PROXY_BYPASS"),
+            ("https_proxy=http://example.invalid:3128\n", "line 1 is not NAME=value"),
         ):
             with self.subTest(content=content):
                 keys.write_text(content)

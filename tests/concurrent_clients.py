@@ -257,7 +257,7 @@ exit "$fail"
                     "-c",
                     probe_script,
                     compose_profiles=(f"agent-{name}",),
-                    egress=egress,
+                    overlays=("agent-egress",) if egress else (),
                     capture=True,
                     **extra,
                 )

@@ -128,17 +128,17 @@ jobs:
         # An explicit bash adds pipefail, so the wrapper's status survives `tee`.
         shell: bash
         run: |
-          bash bin/tokencrate agent pi --cloud --dir "$RUNNER_TEMP/project" -- --list-models < /dev/null | tee models.txt
+          bash bin/tokencrate agent pi --cloud all --dir "$RUNNER_TEMP/project" -- --list-models < /dev/null | tee models.txt
           grep -q '^openai ' models.txt
           if grep -q '^tokencrate ' models.txt; then exit 1; fi
           printf '{"type":"get_state","id":"1"}\n' \
-            | timeout 300 bash bin/tokencrate agent pi --cloud --dir "$RUNNER_TEMP/project" -- --mode rpc --no-session \
+            | timeout 300 bash bin/tokencrate agent pi --cloud all --dir "$RUNNER_TEMP/project" -- --mode rpc --no-session \
             | tee state.txt
           grep -q '"command":"get_state","success":true,"data":{"model":{[^}]*"provider":"openai"' state.txt
 
       - name: Start and stop pi-web
         run: |
-          bash bin/tokencrate ui pi-web --cloud --dir "$RUNNER_TEMP/project" < /dev/null
+          bash bin/tokencrate ui pi-web --cloud all --dir "$RUNNER_TEMP/project" < /dev/null
           curl -fsS -o /dev/null http://127.0.0.1:4224/
           bash bin/tokencrate ui stop pi-web
 

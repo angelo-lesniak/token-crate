@@ -9,10 +9,12 @@
 # Podman the first non-internal network turns IPv4 forwarding on for every
 # bridge that exists, so a UI that starts with no llama service
 # (LLM_MODEL_SERVER=false) would otherwise make its `ui` bridge forward,
-# which every later start refuses (measured on Podman 6.2.0). The wrapper includes this file for `--egress` and
-# `--cloud` only, the only ways to grant a route out. The tag replaces the
-# base list instead of merging into it; it is written per service because
-# podman-compose cannot print a tag that survives in an extension anchor.
+# which every later start refuses (measured on Podman 6.2.0). The wrapper
+# includes this file for `--egress all` and `--cloud all` only, the only
+# ways to grant a route out of the session's own, and refuses them with
+# `--no-peers`. The tag replaces the base list instead of merging into it;
+# it is written per service because podman-compose cannot print a tag that
+# survives in an extension anchor.
 # A container with a route out never looks the judge up by name: off the
 # internal networks the bare name `judge` could resolve outside through
 # the host's resolver, and whoever answered would receive the session's

@@ -1,0 +1,9 @@
+# Opt-in overlay, after compose/agent-session.yaml: a filtered or report
+# terminal session started without --no-peers also joins `filtered`, the
+# internal network of those sessions, so they see each other as offline
+# sessions do on `agents`. No proxy and no model service is on it.
+services:
+  agent-pi:
+    networks: [filtered]
+  agent-omp:
+    networks: [filtered]

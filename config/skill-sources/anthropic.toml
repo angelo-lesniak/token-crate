@@ -15,7 +15,7 @@ license = "Apache-2.0"
 # needs Python Playwright with Chromium only, where the browser feature
 # ships playwright/playwright-cli for the installed CLI.
 # frontend-design overlaps skill-crate/ux-design: select one of them.
-# mcp-builder tells the agent to fetch SDK documentation (needs --egress),
+# mcp-builder tells the agent to fetch SDK documentation (needs --egress with its hosts),
 # and its evaluation script needs ANTHROPIC_API_KEY and defaults to a
 # retired model id (pass -m).
 

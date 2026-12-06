@@ -1,0 +1,6 @@
+# Opt-in overlay, after compose/agent-session.yaml: an offline pi session
+# with --no-peers that asked for the memory server reaches it through its
+# session proxy's relay, whose address the wrapper read at start.
+services:
+  agent-pi:
+    extra_hosts: ["hindsight:${TOKENCRATE_MEMORY_ADDRESS:?set by bin/tokencrate}"]

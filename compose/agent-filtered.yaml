@@ -1,0 +1,32 @@
+# Opt-in overlay, after compose/agent-session.yaml: a filtered or report
+# start, whose session proxy is its only route out. The proxy variables in
+# both spellings, since curl reads only the lower-case one; Node reads them
+# only with NODE_USE_ENV_PROXY, and Playwright's browsers only through its
+# own two. NO_PROXY names exactly what the session reaches without the
+# forward proxy: loopback, the model services by name (on the relay or on
+# `ui`), and the relay's address, where the judge is (exact entries, since
+# .NET has no wildcards and Node no address ranges). A browser UI's
+# launcher tells its session interface from its UI one by the proxy's
+# address (TOKENCRATE_SESSION_PROXY). TOKENCRATE_EGRESS stays unset: the
+# session has no route out of its own, so pi-warden keeps trusting the
+# service names.
+x-proxy-environment: &proxy-environment
+  TOKENCRATE_EGRESS_PROXY: &proxy "${TOKENCRATE_EGRESS_PROXY:?set by bin/tokencrate}"
+  TOKENCRATE_SESSION_PROXY: &proxy-address "${TOKENCRATE_PROXY_ADDRESS:?set by bin/tokencrate}"
+  http_proxy: *proxy
+  HTTP_PROXY: *proxy
+  https_proxy: *proxy
+  HTTPS_PROXY: *proxy
+  no_proxy: &no-proxy "localhost,127.0.0.1,::1,llama,judge,hindsight,${TOKENCRATE_PROXY_ADDRESS:?set by bin/tokencrate}"
+  NO_PROXY: *no-proxy
+  NODE_USE_ENV_PROXY: "1"
+  PLAYWRIGHT_MCP_PROXY_SERVER: *proxy
+  PLAYWRIGHT_MCP_PROXY_BYPASS: "localhost,127.0.0.1,::1"
+
+services:
+  agent-pi:
+    environment: *proxy-environment
+  agent-omp:
+    environment: *proxy-environment
+  agent-ui:
+    environment: *proxy-environment

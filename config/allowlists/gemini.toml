@@ -1,0 +1,4 @@
+schema = 1
+description = "Google Gemini's API, as pi's bundled provider catalogue calls it"
+class = "full"
+hosts = ["generativelanguage.googleapis.com"]

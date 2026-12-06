@@ -86,20 +86,23 @@ with the slot of every loadable profile.
   `Author identity unknown`.
 
 When a task needs the network, for example to install packages, start
-the session with `--egress`; [Egress](privacy.md#egress) says what else
-the session then reaches.
+the session with `--egress` and the allowlists or features it needs,
+such as `--egress pypi` ([`agent`](cli.md#agent) gives the values);
+[Egress](privacy.md#egress) says what an allowlist limits.
 
 ## Cloud providers
 
-`agent pi --cloud` and `ui <name> --cloud` offer cloud models beside the
-local profile. The keys live in the file that `LLM_CLOUD_KEYS_FILE`
-names; the wrapper mounts it read-only into that one session or UI and
-never opens it. Start from the template, which lists the variables the
-pinned pi reads for single-key providers:
+`agent pi --cloud <allowlist>` and `ui <name> --cloud <allowlist>`
+offer cloud models beside the local profile; the value names the
+provider's [allowlist](privacy.md#allowlists), such as `anthropic`, or
+`all`. The keys live in the file that `LLM_CLOUD_KEYS_FILE` names; the
+wrapper mounts it read-only into that one session or UI and never opens
+it. Start from the template, which lists the variables the pinned pi
+reads for single-key providers:
 
 ```bash
 cp cloud-keys.env.example local/cloud-keys.env && chmod 600 local/cloud-keys.env
-bash bin/tokencrate agent pi --cloud --dir ~/src/my-project
+bash bin/tokencrate agent pi --cloud anthropic --dir ~/src/my-project
 ```
 
 Each line is `NAME=value` with an upper-case name; blank lines and
@@ -107,7 +110,8 @@ lines starting with `#` are skipped, and matching quotes around a value
 are removed. The container's entrypoint exports each key without
 expanding anything. It refuses a line with a carriage return and a name
 the agent image owns, such as `PATH`, `LD_*`, `TOKENCRATE_*`, a
-telemetry switch, or the memory features' `PI_MEMORY_*` and `HINDSIGHT_*`;
+telemetry switch, the memory features' `PI_MEMORY_*` and `HINDSIGHT_*`,
+or a proxy variable such as `HTTPS_PROXY` or `NO_PROXY`;
 the refusal names the line and the variable, and the `case` list in
 [`entrypoint.sh`](../services/agents/entrypoint.sh) is the full set.
 
@@ -117,7 +121,8 @@ orchestrator and reviewer run on the session's model, its scout and
 worker on the local profile, unless `work/PROJECT.md` names a model for
 the role ([Long projects](projects.md)). A provider is offered as soon as its key variable
 is set, with the regional and plan variants that read the same
-variable; `HF_TOKEN` in the file enables pi's Hugging Face provider.
+variable, and answers when the `--cloud` value reaches its host;
+`HF_TOKEN` in the file enables pi's Hugging Face provider.
 The wrapper does not set up a provider that needs a login or a second
 variable, such as pi's ChatGPT subscription (`openai-codex`).
 
@@ -126,11 +131,14 @@ Use `--cloud` only in a project you trust:
 - The whole conversation leaves the machine, the turns the local model
   answered included ([What leaves the
   machine](privacy.md#what-leaves-the-machine)).
-- Every process in the session can read the keys and use the route
-  out, so a project whose `AGENTS.md` or scripts ask for the keys can
-  send them anywhere. A key printed into a transcript stays in the
-  project's agent home, which later sessions and browser UIs of that
-  project mount.
+- Every process in the session can read every key in the file and use
+  the route out, so a project whose `AGENTS.md` or scripts ask for the
+  keys can send them to any host the session reaches. The `--cloud`
+  value limits where the session connects, not which keys it holds, and
+  a provider's API is itself a way out: data sent there with another
+  person's key reaches that person's account. A key printed into a
+  transcript stays in the project's agent home, which later sessions and
+  browser UIs of that project mount.
 - A browser UI started with `--cloud` holds the keys until it stops
   ([`ui`](cli.md#ui) says what stops it), and whatever reaches its port
   can use them, every local process and every other browser UI
@@ -141,21 +149,22 @@ Use `--cloud` only in a project you trust:
   its configuration root, and the project (`.env`, `.env.local`,
   `.env.development`, `.env.development.local`), so a project could
   send a key and every prompt to a server of its choosing. For the same
-  reason, an oh-my-pi session with `--egress` in a project whose `.env`
-  holds a provider key reaches that provider.
+  reason, an oh-my-pi session whose `--egress` value reaches a provider
+  in a project whose `.env` holds that provider's key reaches that
+  provider.
 
 ### Without a local model
 
 On a host that cannot run llama.cpp, set `LLM_MODEL_SERVER=false` in
 `.env`: no model server starts, `up` is not needed, and pi with its
 features, stacks, skills, and browser UIs runs on cloud models only.
-Every `agent pi` and `ui` start then needs `--cloud` and the keys file
-above. pi starts on its own default model of the first provider with a
-key, `/model` or `-- --model <provider>/<model>` picks another, and
-every `roles` subagent runs on the session's model. What needs the
-local model is refused: oh-my-pi, the judge service, the memory server
-(so `--memory` with the `hindsight` feature), the dashboard, and the
-commands [CLI reference](cli.md) lists.
+Every `agent pi` and `ui` start then needs `--cloud` with the provider's
+allowlist or `all`, and the keys file above. pi starts on its own
+default model of the first provider with a key, `/model` or `-- --model
+<provider>/<model>` picks another, and every `roles` subagent runs on
+the session's model. What needs the local model is refused: oh-my-pi,
+the judge service, the memory server (so `--memory` with the `hindsight`
+feature), the dashboard, and the commands [CLI reference](cli.md) lists.
 
 ## Skills
 
@@ -185,9 +194,10 @@ Skills come from sources:
     `frontend-design`, for a landing or marketing page, and `mcp-builder`,
     for writing an MCP server. `frontend-design` and `ux-design` give
     opposite advice for an app, so select one of them. `mcp-builder`
-    fetches the SDK documentation, which needs `--egress`; its evaluation
-    step installs Python packages and calls the Anthropic API, so it runs
-    only in a `--cloud` session with an Anthropic key.
+    fetches the SDK documentation, which needs `--egress` with the
+    documentation's hosts; its evaluation step installs Python packages
+    and calls the Anthropic API, so it runs only in a session started
+    with `--cloud anthropic,pypi` and an Anthropic key.
 
   No shipped skill set selects the `superpowers` or `anthropic` skills;
   select them with `LLM_SKILLS` or `--skills`.
@@ -266,7 +276,7 @@ exposure: it declares one `tool_search` tool, where pi's default
 
 A stdio server's command runs in the container, so a
 [feature](features.md#write-a-feature) must install it in the image;
-`npx` and remote servers need `--egress`.
+`npx` needs `--egress npm`, and a remote server `--egress` with its host.
 
 ## Browser UIs
 

@@ -319,7 +319,9 @@ class CliTests(unittest.TestCase):
         self.expect_failure("no profile selected", "agent", "pi", "--dir", project)
         self.expect_failure("unsupported agent", "agent", "claude")
         # A host with no model server yet learns of the cloud-only setting.
-        cloud_only = "or, to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud"
+        cloud_only = (
+            "or, to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud and"
+        )
         self.expect_failure(
             f"is not rendered as loadable; fetch its weights (bash bin/tokencrate weights fetch "
             f"qwen3.8-27b-ud-q4-k-xl) and run: bash bin/tokencrate up; {cloud_only}",
@@ -434,12 +436,13 @@ class CliTests(unittest.TestCase):
             "--dir",
             project,
             "--egress",
+            "all",
             "--",
             "--help",
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
         self.assertIn("compose/agent-egress.yaml", session)
-        self.assertIn("internet access (egress enabled)", session)
+        self.assertIn("internet access (--egress all)", session)
         self.assertIn(f"project={project}", session)
         self.assertRegex(session, r"run --rm -T --name tokencrate-agent-[0-9a-f]{12} agent-omp omp --help")
         # A pi session renders the selected features first and tags the
@@ -486,6 +489,17 @@ class CliTests(unittest.TestCase):
         listing = self.succeed("features", "list")
         self.assertIn("coding - ", listing)
         self.assertIn("odin - ", listing)
+        private = self.scratch.root / "local" / "allowlists" / "corp.toml"
+        private.parent.mkdir(parents=True)
+        private.write_text('schema = 1\ndescription = "Ours"\nclass = "uploads"\nhosts = ["*.corp.example"]\n')
+        listing = self.succeed("allowlists", "list", PATH=self.scratch.tools)
+        self.assertIn("nuget [downloads] - ", listing)
+        self.assertIn(": api.nuget.org\n", listing)
+        self.assertIn("corp [local] [uploads] - Ours: *.corp.example\n", listing)
+        self.assertTrue(listing.endswith("private allowlists go below local/allowlists.\n"), listing)
+        private.write_text("schema = 1\n")
+        doctor = self.scratch.run("doctor", LLM_DEVICE="cpu")
+        self.assertIn("[warn] the allowlists do not load (allowlist corp:", doctor.stdout)
         plain = self.succeed(
             "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING="true"
         )
@@ -744,12 +758,13 @@ class CliTests(unittest.TestCase):
                 "--port",
                 port,
                 "--egress",
+                "all",
                 **common,
             )
         ui_run, forward_run = (line for line in egress.splitlines() if " run --detach " in line)
         self.assertIn("--file compose/agent-egress.yaml --file compose/agent-llama.yaml --profile ui", ui_run)
         self.assertNotIn("compose/agent-egress.yaml", forward_run)
-        self.assertIn("internet access (egress enabled)", egress)
+        self.assertIn("internet access (--egress all)", egress)
         # --cloud mounts the keys file on the UI run alone, with the overlay,
         # and the forwarder run gets neither.
         keys = self.scratch.tmp / "cloud-keys.env"
@@ -766,6 +781,7 @@ class CliTests(unittest.TestCase):
                 "--port",
                 port,
                 "--cloud",
+                "all",
                 **{**common, "LLM_CLOUD_KEYS_FILE": str(keys)},
             )
         ui_run, forward_run = (line for line in cloud.splitlines() if " run --detach " in line)
@@ -786,7 +802,9 @@ class CliTests(unittest.TestCase):
             ),
             self.succeed("status", **marked),
         )
-        check = self.succeed("smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--egress", **marked)
+        check = self.succeed(
+            "smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--egress", "all", **marked
+        )
         self.assertIn(
             "-e 'TOKENCRATE_UI_TARGETS=egress:tokencrate-ui-pi-web:8504 tokencrate-ui-forward-pi-web:8080'", check
         )
@@ -820,7 +838,8 @@ class CliTests(unittest.TestCase):
         # into the check; the fake reports none (Docker's isolated mode).
         self.assertRegex(
             check,
-            r"-e TOKENCRATE_ENGINE=docker -e TOKENCRATE_AGENTS_GATEWAY= -e TOKENCRATE_UI_TARGETS= "
+            r"-e TOKENCRATE_ENGINE=docker -e TOKENCRATE_CHECK_ACCESS=offline -e TOKENCRATE_SESSION_PROXY= "
+            r"-e TOKENCRATE_AGENTS_GATEWAY= -e TOKENCRATE_UI_TARGETS= -e TOKENCRATE_PEER_TARGETS= "
             r"-e TOKENCRATE_PUBLISH_PEERS= "
             r"--name tokencrate-agent-check-[0-9a-f]{12} agent-pi ",
         )
@@ -888,16 +907,30 @@ class CliTests(unittest.TestCase):
             (("smoke",), "smoke needs the local model server"),
             (("bench",), "bench needs the local model server"),
             (("smoke", "--agent", "omp"), "smoke --agent omp needs the local model server"),
-            (("agent", "omp", "--dir", project), "is false; oh-my-pi takes no cloud keys; use agent pi --cloud"),
-            (("agent", "pi", "--dir", project), "so agent pi has no local model; add --cloud for the cloud providers"),
+            (
+                ("agent", "omp", "--dir", project),
+                "is false; oh-my-pi takes no cloud keys; use agent pi --cloud anthropic",
+            ),
+            (
+                ("agent", "pi", "--dir", project),
+                "so agent pi has no local model; add --cloud and the provider's allowlist",
+            ),
+            (("agent", "pi", "--cloud", "--dir", project), cli.session.CLOUD_NEEDS_EGRESS),
+            # Before the agent's name, --cloud takes no value: it names the agent.
+            (("agent", "--cloud", "pi", "--dir", project), cli.session.CLOUD_NEEDS_EGRESS),
+            (("ui", "--cloud", "pi-web", "--dir", project), cli.session.CLOUD_NEEDS_EGRESS),
+            (
+                ("agent", "pi", "--cloud", "nowhere", "--dir", project),
+                "unknown allowlist or feature: nowhere (run: bash bin/tokencrate allowlists list)",
+            ),
             (("ui", "pi-web", "--dir", project), "LLM_MODEL_SERVER is false, so ui pi-web has no local model"),
             (("doctor", "--profile", "qwen3.8-27b-q4-mtp-2x128k"), "--profile names a local profile"),
             (
-                ("agent", "pi", "--cloud", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project),
+                ("agent", "pi", "--cloud", "all", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project),
                 "--profile names a local profile, and LLM_MODEL_SERVER is false; omit it",
             ),
             (
-                ("agent", "pi", "--cloud", "--features", "hindsight", "--memory", "project", "--dir", project),
+                ("agent", "pi", "--cloud", "all", "--features", "hindsight", "--memory", "project", "--dir", project),
                 "the hindsight feature needs the memory server",
             ),
         ):
@@ -909,13 +942,25 @@ class CliTests(unittest.TestCase):
         for running in ("", "true"):
             with self.subTest(running=running):
                 session = self.succeed(
-                    "agent", "pi", "--cloud", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING=running, **off
+                    "agent", "pi", "--cloud", "all", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING=running, **off
                 )
                 self.assertIn("profile= ", session)
                 self.assertIn("model_list=models-cloud-only.json ", session)
                 self.assertIn(f"key_file={keys} ", session)
                 self.assertIn("compose/agent-egress.yaml", session)
         self.assertEqual(json.loads((pi_lists / "models-cloud-only.json").read_text()), {"providers": {}})
+        # A route out of its own is no isolated session network.
+        self.expect_failure(
+            "--no-peers needs a session without a route out",
+            "agent",
+            "pi",
+            "--cloud",
+            "all",
+            "--no-peers",
+            "--dir",
+            project,
+            **off,
+        )
         self.assertEqual((pi_lists / "models.json").read_text(), local)
         self.assertEqual(profiles.rendered_model_ids(self.scratch.root / "build"), {"qwen3.8-27b-q4-mtp-2x128k"})
         # The containment check needs no model and no key.
@@ -1106,6 +1151,7 @@ class CommandTableTests(unittest.TestCase):
         "--container": "x",
         "--display": ":0",
         "--publish": "5000",
+        "--egress": "all",
     }
     FLAGS = sorted({flag for command in cli.COMMANDS for flag in command.flags} - {"--"})
 
@@ -1150,6 +1196,52 @@ class CommandTableTests(unittest.TestCase):
                         str(refused.exception),
                         rf"^{re.escape(flag)} (is only valid with|applies to|is not valid with) ",
                     )
+
+    def test_egress_needs_a_value_and_cloud_takes_one_when_one_follows(self) -> None:
+        agent = cli.BY_NAME["agent"]
+        for arguments, expected in (
+            (["pi", "--cloud", "--dir", "x"], {"--cloud": True, "--dir": "x"}),
+            (["pi", "--cloud", "--", "-p"], {"--cloud": True, "--": ["-p"]}),
+            (["pi", "--cloud"], {"--cloud": True}),
+            (["pi", "--cloud", "all"], {"--cloud": "all"}),
+            (["pi", "--cloud", "a,b", "--egress", "c"], {"--cloud": "a,b", "--egress": "c"}),
+            (["pi", "--no-peers", "--egress", "report"], {"--no-peers": True, "--egress": "report"}),
+        ):
+            with self.subTest(arguments=arguments):
+                options, _ = cli.parse(agent, arguments)
+                self.assertEqual(options, expected)
+        # Until the positional argument is there, the next word is that
+        # argument, not --cloud's value.
+        for command, arguments, expected, names in (
+            ("agent", ["--cloud", "pi"], {"--cloud": True}, ["pi"]),
+            ("agent", ["--cloud", "pi", "--egress", "all"], {"--cloud": True, "--egress": "all"}, ["pi"]),
+            ("agent", ["pi", "--cloud", "anthropic"], {"--cloud": "anthropic"}, ["pi"]),
+            ("ui", ["--cloud", "pi-web", "--egress", "x"], {"--cloud": True, "--egress": "x"}, ["pi-web"]),
+            ("ui", ["pi-web", "--cloud", "x"], {"--cloud": "x"}, ["pi-web"]),
+        ):
+            with self.subTest(command=command, arguments=arguments):
+                self.assertEqual(cli.parse(cli.BY_NAME[command], arguments), (expected, names))
+        with self.assertRaises(TokenCrateError) as refused:
+            cli.parse(agent, ["pi", "--cloud", ""])
+        self.assertEqual(
+            str(refused.exception),
+            "--cloud requires all (the full route out), report (every host, logged), or a comma-separated list "
+            "of allowlists, features, and hosts",
+        )
+        self.assertEqual(cli.egress_value({"--cloud": "a,b", "--egress": "c"}), "c,a,b")
+        self.assertEqual(cli.egress_value({"--cloud": True, "--egress": "c"}), "c")
+        self.assertEqual(cli.egress_value({"--cloud": True}), "")
+        for arguments in (["pi", "--egress"], ["pi", "--egress", "--dir", "x"], ["pi", "--egress", ""]):
+            with self.subTest(arguments=arguments), self.assertRaises(TokenCrateError) as refused:
+                cli.parse(agent, arguments)
+            self.assertEqual(
+                str(refused.exception),
+                "--egress requires all (the full route out), report (every host, logged), or a comma-separated list "
+                "of allowlists, features, and hosts",
+            )
+        self.assertEqual(
+            cli.refusal(cli.BY_NAME["ui"], "--no-peers"), "--no-peers is only valid with smoke --agent or agent"
+        )
 
     def test_the_refusals_the_documentation_quotes_are_generated_unchanged(self) -> None:
         by_name = cli.BY_NAME
@@ -1196,6 +1288,18 @@ class SignalTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as exited:
             signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
         self.assertEqual(exited.exception.code, 128 + signal.SIGTERM)
+
+    def test_the_first_signal_ignores_the_next_so_the_unwind_runs_to_its_end(self) -> None:
+        previous = {signum: signal.getsignal(signum) for signum in (signal.SIGHUP, signal.SIGTERM)}
+        self.addCleanup(lambda: [signal.signal(signum, handler) for signum, handler in previous.items()])
+        for signum in previous:
+            signal.signal(signum, signal.SIG_DFL)
+        cli.install_signal_handlers()
+        with self.assertRaises(SystemExit) as exited:
+            signal.getsignal(signal.SIGHUP)(signal.SIGHUP, None)
+        self.assertEqual(exited.exception.code, 128 + signal.SIGHUP)
+        self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
 
 
 if __name__ == "__main__":

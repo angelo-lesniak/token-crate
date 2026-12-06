@@ -27,11 +27,12 @@ it does. `compose.yaml` is the base Compose file; `engine.compose` adds
 the overlays under `compose/` for the engine, devices, and agent options.
 
 `session.plan` prepares every agent container start: terminal sessions,
-browser UIs, and the agent check. Add a new start as a caller of `plan`
-and its `Launch.build` and `Launch.run`, so it inherits the mounts,
-egress, keys-file checks, and cleanup. `Settings.storage` in `env.py` is
-the shared list of host paths; `doctor` and `runtime` iterate it instead
-of naming directories.
+browser UIs, and the agent check. Add a new start as a caller of
+`stale.sweep`, then of `plan` and its `Launch.build`, `Launch.session`,
+and `Launch.run`, so it inherits the mounts, egress, session proxy,
+keys-file checks, and cleanup. `Settings.storage` in `env.py` is the
+shared list of host paths; `doctor` and `runtime` iterate it instead of
+naming directories.
 
 ## Tests
 
@@ -86,7 +87,7 @@ elsewhere:
 - `docs/projects.md`: `work/`, `/project`, the work extension, and
   models per role.
 - `docs/privacy.md`: the network layout, the forwarders, published
-  ports, and their limits.
+  ports, the session proxy, the allowlists, and their limits.
 - `docs/validation.md#status`: the only statement of what is validated;
   a validated claim needs a date there. Findings go to the page that owns
   the fact.
@@ -208,12 +209,14 @@ the linked page holds the mechanism. Challenge one only with evidence
 against its reason.
 
 - **The nouns are profile, weights, feature, UI, skill source, skill
-  set, and stack.** Their flags (`--profile`, `--weights`, `--features`,
-  `--skills`, `--skill-sets`, `--stack`) repeat no flag of pi, which owns
-  `--model`, `--models`, and `--skill`; an agent's own flags follow `--`
-  on the same command line. `--skills` also names an oh-my-pi flag,
-  accepted because `--` separates the two. Reconsider if pi takes one of
-  these flag names.
+  set, stack, and allowlist.** Their flags (`--profile`, `--weights`,
+  `--features`, `--skills`, `--skill-sets`, `--stack`) repeat no flag of
+  pi, which owns `--model`, `--models`, and `--skill`; an agent's own
+  flags follow `--` on the same command line. `--skills` also names an
+  oh-my-pi flag, accepted because `--` separates the two. An allowlist
+  has no flag of its own: the value of `--egress` or `--cloud` names it,
+  so one value says how far a start reaches. Reconsider if pi takes one
+  of these flag names.
 - **Features select pi's tools at build time.** The image is the
   reviewed artifact and the container has no route out, so a new
   toolchain is a manifest in the existing step vocabulary
@@ -287,24 +290,32 @@ against its reason.
 - **The browser UI is agegr's pi-web.** It has the largest community of
   the pi UIs; its exact pi pin holds back `PI_VERSION`. Reconsider if
   pi-web lags pi releases by weeks or pi ships its own browser UI.
-- **Shared networks and targeted hardening, not per-session networks.**
-  Sessions share `agents`, UIs share `ui`, and `--egress` or `--cloud`
+- **Shared networks, and a network of its own only beside a session
+  proxy.** Offline sessions share `agents`, UIs share `ui`, filtered
+  terminal sessions share `filtered`, and `--egress all` or `--cloud all`
   adds the default network with no gate ([Cloud
-  providers](docs/agents.md#cloud-providers) states the consequences).
-  Reconsider when a per-session gate costs less than those consequences
-  and is proven on both engines.
-- **A published port goes through a plain TCP forwarder of its own, on
-  shared networks.** Docker publishes no port of a container that sits
-  only on internal networks, and one forwarder serves both engines.
-  Plain TCP carries any protocol, at the price of no `Host` check
-  ([Published ports](docs/privacy.md#published-ports)). The forwarder
-  joins its target's network instead of a per-session one, so that
-  network holds one more container with a route out. It listens on all
-  its addresses, because rootless Podman 6.2 delivers a published
-  connection to either of them. Reconsider if Docker publishes ports
-  from internal networks, if a published app needs a `Host` check, or
-  if a session must not share its network with a container that has a
-  route out.
+  providers](docs/agents.md#cloud-providers) states the consequences). A
+  session proxy shares a network with its one session, and with that
+  session's port forwarder when it publishes ports, so it needs no token;
+  `--no-peers` leaves the shared network for that one. It is refused
+  with `--egress all`: rootless Podman passes UDP from a route out into
+  every internal network ([Rootless
+  Podman](docs/privacy.md#rootless-podman)). Reconsider if a session
+  network fails on either engine, if netavark isolates internal bridges,
+  or if allowlists pooled through `filtered` cost more than sessions
+  seeing each other is worth.
+- **A published port goes through a plain TCP forwarder of its own.**
+  Docker publishes no port of a container that sits only on internal
+  networks, and one forwarder serves both engines. Plain TCP carries any
+  protocol, at the price of no `Host` check ([Published
+  ports](docs/privacy.md#published-ports)). The forwarder joins one
+  network of its target, the session network when there is one, and
+  routes nothing: that network then holds one more container with a
+  route out. It listens on all its addresses, because rootless Podman
+  6.2 delivers a published connection to either of them. Reconsider if
+  Docker publishes ports from internal networks, if a published app
+  needs a `Host` check, or if a session must not share its network with
+  a container that has a route out.
 - **Sessions and UIs start with `compose run`, under fixed names.** One
   Compose core carries the hardening, mounts, keys file, and egress
   overlay for every container. Reconsider if a provider stops honoring
@@ -373,12 +384,25 @@ against its reason.
   and a stack names no profile, which depends on the GPU, not the
   project ([Stacks](docs/features.md#stacks)). Reconsider if starts
   often need a stack plus one more feature or skill.
-- **Cloud sessions are egress sessions, not filtered ones.** A `--cloud`
-  session has the full route out of `--egress`: Node clients honor proxy
-  variables only by opt-in, so only a network-level filter would filter,
-  and a leaky filter is worse than stating what the session can reach
-  ([Egress](docs/privacy.md#egress)).
-  Reconsider when a network-level allowlist is proven on both engines.
+- **Filtered egress is a Squid forward proxy per session, the session's
+  only route out.** The agent container stays on internal networks, so a
+  client that ignores the proxy settings gets no connection instead of a
+  bypass; the proxy terminates no TLS and has no denylist mode ([Session
+  proxy](docs/privacy.md#session-proxy)). The same proxy relays the
+  model and the judge, so a proxied session needs no network shared with
+  them. Squid has the largest community of the forward proxies
+  considered; its image is Debian's package on the agents' base image,
+  because a default rootless Podman cannot pull the prebuilt one.
+  Reconsider when a credential-injecting sidecar or TLS termination is
+  needed, when Squid loses a behavior `squid.conf` relies on, or when
+  the relay slows or breaks long requests.
+- **`--cloud` names its route out and has no default.** A bare `--cloud`
+  is refused: an allowlist limits where the session connects while the
+  keys file stays mounted whole ([Cloud
+  providers](docs/agents.md#cloud-providers)), and a default would need
+  the provider table the wrapper does not keep.
+  Reconsider a default when [Validation](docs/validation.md#status)
+  dates a real-key answer through an allowlist on every engine column.
 - **Cloud keys in a file the wrapper never reads.** The wrapper checks
   the file, never its contents, and keeps no provider table, because
   pi's variable names change with `PI_VERSION`
@@ -417,11 +441,11 @@ against its reason.
   adds a container and extraction requests on the default profile.
   Reconsider if most sessions use `--memory`.
 - **Hindsight online, over a network of its own.** A `--memory` session
-  with a route out is the user's choice, so the wrapper warns and does
-  not refuse. The server never joins the default network: its API
-  registers webhooks to public addresses, so any offline session could
-  send data out through it. Reconsider if Hindsight separates access per
-  bank.
+  with a route out, an allowlist included, is the user's choice, so the
+  wrapper joins it to `memory`, warns, and does not refuse. The server
+  never joins the default network: its API registers webhooks to public
+  addresses, so any offline session could send data out through it.
+  Reconsider if Hindsight separates access per bank.
 - **llama-server router mode.** The router loads profiles, routes by
   `model`, loads the default at startup, and serves the built-in chat UI;
   a separate proxy would add a pinned component, a configuration format,

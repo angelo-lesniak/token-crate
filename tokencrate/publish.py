@@ -4,11 +4,12 @@ publishes them on loopback.
 
 A session container sits only on internal networks, where Docker programs
 no published port, so a forwarder of its own publishes them, as a browser
-UI's does. It starts on `port-publish`, joins its target's network, and
-forwards plain TCP to that one container (services/agents/port-forward.js).
-It lives as long as its target: `forwarder` removes it when a session
-ends, `uis.start` and `ui stop` with its UI, `down` with the rest, and
-`sweep` once its target is gone.
+UI's does. It starts on `port-publish`, joins its target's network
+(`session.Launch.network`), and forwards plain TCP to that one container
+(services/agents/port-forward.js). It lives as long as its target:
+`forwarder` removes it when a session ends, `uis.start` and `ui stop`
+with its UI, `down` with the rest, and `stale.sweep` once its target is
+gone.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import threading
 from dataclasses import dataclass
 
 from . import TokenCrateError, warn
-from .engine import SERVICE_LABEL, Engine
+from .engine import SERVICE_LABEL, Engine, addresses
 from .env import PORT_RE
 from .session import Launch
 
@@ -70,8 +71,9 @@ def check(engine: Engine, ports: tuple[Port, ...], owner: str = "") -> None:
     below 1024, where no process in a container may listen; then a host
     port another process or container holds, naming the container, or one
     the user may not bind. The container named `owner`, a UI's own
-    forwarder that a launch replaces, may hold its ports. Run `sweep`
-    first, so that a forwarder whose target is gone holds nothing."""
+    forwarder that a launch replaces, may hold its ports. Run
+    `stale.sweep` first, so that a forwarder whose target is gone holds
+    nothing."""
     if engine.name == "podman":
         for port in ports:
             if port.session < 1024:
@@ -81,17 +83,6 @@ def check(engine: Engine, ports: tuple[Port, ...], owner: str = "") -> None:
                 )
     for port in ports:
         engine.require_port(owner, str(port.host))
-
-
-def sweep(engine: Engine) -> None:
-    """Remove each forwarder whose target is not running (its wrapper was
-    killed): the target's address passes to the next container started on
-    that network, published or not. `up` and every session and UI start
-    run this."""
-    for item in forwarders(engine):
-        name = (item.get("Name") or "").lstrip("/")
-        if engine.container_state(target_name(name)) != "running":
-            remove(engine, name)
 
 
 def forwarder_name(target: str) -> str:
@@ -138,10 +129,11 @@ def start(
     variables: dict[str, str],
 ) -> None:
     """Start the forwarder of the container `target`, at `address` on the
-    Compose network `network`, and join it to that network: whichever one
-    the target sits on, so the forwarder follows its target. It gets
-    neither keys nor addresses beyond its target's, and neither the
-    terminal nor the output of a session that already runs."""
+    project's network `network` (`Launch.network`: a Compose network or a
+    session network), and join it to that network, so the forwarder
+    follows its target. It gets neither keys nor addresses beyond its
+    target's, and neither the terminal nor the output of a session that
+    already runs."""
     name = forwarder_name(target)
     engine.compose(
         "run",
@@ -172,14 +164,15 @@ def forwarder(engine: Engine, launch: Launch, session: str, ports: tuple[Port, .
     soon as the session has its address, while the block runs the session
     in the foreground. The forwarder is removed when the block ends; the
     wrapper turns a hang-up and SIGTERM into an unwind
-    (`cli.install_signal_handlers`), and `sweep` removes a forwarder that a
-    second signal or SIGKILL left behind. A forwarder that fails to start
+    (`cli.install_signal_handlers`), and `stale.sweep` removes a forwarder
+    that a second signal or SIGKILL left behind. A forwarder that fails to start
     stops the session and is the block's error; one that exited while the
     session ran is reported with its last output."""
     if not ports:
         yield ()
         return
     name = forwarder_name(session)
+    network = launch.network(session)
     stop = threading.Event()
     started = threading.Event()
     failure: list[TokenCrateError] = []
@@ -187,13 +180,13 @@ def forwarder(engine: Engine, launch: Launch, session: str, ports: tuple[Port, .
     def publish_when_running() -> None:
         address = ""
         while not stop.is_set() and not address:
-            address = engine.network_address(session, launch.network)
+            address = engine.network_address(session, network)
             if not address:
                 stop.wait(0.2)
         if not address:
             return
         try:
-            start(engine, session, launch.network, address, ports, launch.variables)
+            start(engine, session, network, address, ports, launch.variables)
             started.set()
         except TokenCrateError as error:
             failure.append(error)
@@ -254,9 +247,9 @@ def peer_targets(engine: Engine) -> str:
     network = f"{engine.settings.project_name}_{NETWORK}"
     targets = []
     for item in forwarders(engine, all_states=False):
-        settings = item.get("NetworkSettings") or {}
-        if address := ((settings.get("Networks") or {}).get(network) or {}).get("IPAddress"):
-            targets += [f"{address}:{key.split('/')[0]}" for key in settings.get("Ports") or {}]
+        if address := addresses(item).get(network):
+            ports = (item.get("NetworkSettings") or {}).get("Ports") or {}
+            targets += [f"{address}:{key.split('/')[0]}" for key in ports]
     return " ".join(targets)
 
 

@@ -579,30 +579,47 @@ class StaleLlamaEntryTests(unittest.TestCase):
         self.addCleanup(scratch.close)
         engine = Engine("podman", env.load(scratch.root, scratch.environment()))
 
-        def container(name: str, *hosts: str) -> dict:
-            return {"Name": name, "HostConfig": {"ExtraHosts": list(hosts)}}
+        def container(name: str, *hosts: str, labels: dict | None = None, address: str = "") -> dict:
+            networks = {"tokencrate_session-x": {"IPAddress": address}} if address else {}
+            return {
+                "Name": name,
+                "Config": {"Labels": labels or {}},
+                "HostConfig": {"ExtraHosts": list(hosts)},
+                "NetworkSettings": {"Networks": networks},
+            }
+
+        def proxy(name: str, relays_to: str, address: str) -> dict:
+            labels = {"com.docker.compose.service": "session-proxy", runtime.LLAMA_ADDRESS_LABEL: relays_to}
+            return container(name, labels=labels, address=address)
 
         running = [
             container("tokencrate-llama-1"),
             container("tokencrate-agent-pi-run-1", "llama:10.89.0.5"),
             container("/tokencrate-ui-pi-web", "llama=10.89.0.5"),
+            proxy("tokencrate-proxy-agent-a", "10.89.0.5", "10.90.0.2"),
             container("tokencrate-agent-pi-run-2", "llama:10.89.0.9"),
             container("tokencrate-agent-pi-run-3"),
             container("tokencrate-agent-omp-run-1", "llamas:10.89.0.5"),
+            # A session on a relay holds the relay's address; an offline
+            # relay names the server, so its label is empty.
+            container("tokencrate-agent-b", "llama:10.90.1.2"),
+            proxy("tokencrate-proxy-agent-b", "", "10.90.1.2"),
         ]
         with (
             mock.patch.object(engine, "running_llama_id", return_value="llama-1"),
-            mock.patch.object(engine, "network_address", return_value="10.89.0.9") as address,
+            mock.patch.object(engine, "network_address", return_value="10.89.0.9"),
             mock.patch.object(engine, "containers", return_value=running),
             mock.patch.object(runtime, "warn") as warn,
         ):
             runtime.warn_about_stale_llama_entries(engine)
-            address.assert_called_once_with("llama-1", "default")
             (message,), _ = warn.call_args
             self.assertIn("llama is at 10.89.0.9 now", message)
-            self.assertIn(": tokencrate-agent-pi-run-1, tokencrate-ui-pi-web; end each and start it again", message)
+            self.assertIn(
+                ": tokencrate-agent-pi-run-1, tokencrate-proxy-agent-a, tokencrate-ui-pi-web; end each and start it",
+                message,
+            )
             warn.reset_mock()
-            running[1:3] = []
+            running[1:4] = []
             runtime.warn_about_stale_llama_entries(engine)
             warn.assert_not_called()
 
@@ -659,7 +676,7 @@ class IsolatedNetworkTests(unittest.TestCase):
         engine.network_document.return_value = None
         runtime.require_isolated_networks(engine)
         asked = [call.args[0] for call in engine.network_document.call_args_list]
-        self.assertEqual(sorted(asked), ["agents", "dashboard", "memory", "ui"])
+        self.assertEqual(sorted(asked), ["agents", "dashboard", "filtered", "memory", "ui"])
 
     def test_a_bridge_with_forwarding_off_passes_silently(self) -> None:
         with mock.patch.object(runtime, "warn") as warn:
@@ -689,7 +706,8 @@ class IsolatedNetworkTests(unittest.TestCase):
                 )
             )
         warn.assert_called_once_with(
-            "could not read the forwarding flag of bridge podman1: Error: cannot join the rootless network namespace"
+            "could not read the forwarding flag of the agents network's bridge podman1: Error: cannot join the "
+            "rootless network namespace"
         )
 
 

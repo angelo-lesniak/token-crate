@@ -25,23 +25,35 @@ readonly SAVE_INTERVAL=5
 
 # The address the server listens on: the container's address on the UI
 # network, where the forwarder reaches it by name. A UI started with
-# --egress or --cloud has a second interface, on the default network,
-# which carries the default route; a server on every interface would
-# answer there too, past the forwarder's Host check (the host on Docker,
-# egress sessions on both engines). The image has no `ip`, so node reads
-# the route table and the interfaces.
+# --egress all or --cloud all has a second interface, on the default
+# network, which carries the default route, and a filtered one an
+# interface on its session network, the one that holds its session
+# proxy's address (TOKENCRATE_SESSION_PROXY); a server on every interface
+# would answer there too, past the forwarder's Host check (the host on
+# Docker, egress sessions on both engines). The image has no `ip`, so node
+# reads the route table and the interfaces.
 ui_address() {
   node -e '
     const routes = require("fs").readFileSync("/proc/net/route", "utf8").trim().split("\n").slice(1);
     const egress = new Set(routes.map((line) => line.trim().split(/\s+/)).filter((fields) => fields[1] === "00000000").map((fields) => fields[0]));
+    const proxy = process.env.TOKENCRATE_SESSION_PROXY || "";
+    const number = (address) => address.split(".").reduce((value, part) => value * 256 + Number(part), 0);
+    const holds = ({ cidr }) => {
+      const [base, bits] = cidr.split("/");
+      const size = 2 ** (32 - Number(bits));
+      return proxy !== "" && Math.floor(number(base) / size) === Math.floor(number(proxy) / size);
+    };
     const interfaces = Object.entries(require("os").networkInterfaces())
-      .map(([name, entries]) => [name, entries.filter((entry) => entry.family === "IPv4" && !entry.internal).map((entry) => entry.address)])
-      .filter(([, addresses]) => addresses.length > 0);
+      .map(([name, entries]) => [name, entries.filter((entry) => entry.family === "IPv4" && !entry.internal)])
+      .filter(([, entries]) => entries.length > 0);
     // No network at all (network_mode none): loopback is the only place
     // to listen. One interface: the UI network, whatever its routes. More:
-    // the UI network is the one without the default route.
-    const candidates = interfaces.length <= 1 ? interfaces : interfaces.filter(([name]) => !egress.has(name));
-    const addresses = candidates.flatMap(([, entries]) => entries);
+    // the UI network is the one without the default route and without
+    // the session proxy.
+    const candidates = interfaces.length <= 1
+      ? interfaces
+      : interfaces.filter(([name, entries]) => !egress.has(name) && !entries.some(holds));
+    const addresses = candidates.flatMap(([, entries]) => entries.map((entry) => entry.address));
     if (interfaces.length === 0) {
       console.log("127.0.0.1");
     } else if (addresses.length === 1) {

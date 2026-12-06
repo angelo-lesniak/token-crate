@@ -1,0 +1,4 @@
+schema = 1
+description = "DeepSeek's API, as pi's bundled provider catalogue calls it"
+class = "full"
+hosts = ["api.deepseek.com"]

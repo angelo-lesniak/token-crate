@@ -10,10 +10,10 @@ import os
 import socket
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from tests.support import Scratch, free_port
-from tokencrate import TokenCrateError, engine, env, features, publish, uis
+from tokencrate import TokenCrateError, engine, env, features, publish, stale, uis
 
 
 def container(name: str, role: int = 0, port: str = "4224", project: str = "tokencrate", access: str = "") -> dict:
@@ -128,15 +128,24 @@ class UiTests(unittest.TestCase):
         with patch.object(uis, "containers", return_value=owned), contextlib.redirect_stdout(io.StringIO()) as output:
             uis.print_status(self.engine)
         lines = output.getvalue().splitlines()
-        self.assertEqual(lines[0], "UI custom: forwarder unknown http://127.0.0.1:4444/ project=unknown cloud")
+        self.assertEqual(lines[0], "UI custom: forwarder unknown http://127.0.0.1:4444/ project=unknown cloud egress")
         self.assertEqual(lines[1], "UI pi-web: forwarder running http://127.0.0.1:4224/ project=/projects/selected")
         self.assertEqual(uis.access(container("web", access="egress")), "egress")
+        # A filtered or report UI has no egress label; its proxy variables say which.
+        filtered = container("web")
+        filtered["Config"]["Env"] += [
+            "TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-ui-web:3128",
+            "TOKENCRATE_CLOUD=1",
+        ]
+        self.assertEqual(uis.access(filtered), "cloud filtered")
+        filtered["Config"]["Env"].append("TOKENCRATE_EGRESS_REPORT=1")
+        self.assertEqual(uis.access(filtered), "cloud report")
         # A UI whose forwarder never started (the second `run` failed) still
         # holds its project and, with --cloud, the keys: it must show.
         orphan = [container("other", access="cloud")]
         with patch.object(uis, "containers", return_value=orphan), contextlib.redirect_stdout(io.StringIO()) as output:
             uis.print_status(self.engine)
-        self.assertEqual(output.getvalue(), "UI other: forwarder missing project=unknown cloud\n")
+        self.assertEqual(output.getvalue(), "UI other: forwarder missing project=unknown cloud egress\n")
 
     def test_label_discovery_keeps_the_ui_containers_of_the_project(self):
         # The engine lists the project's containers; the UI label picks the
@@ -174,6 +183,10 @@ class UiTests(unittest.TestCase):
             self.assertEqual(
                 [call.args[1] for call in self.engine.command.call_args_list if call.args[0] == "stop"],
                 list(uis.container_names("pi-web")),
+            )
+            # A filtered UI's session network goes with it.
+            self.engine.command.assert_any_call(
+                "network", "rm", "tokencrate_session-ui-pi-web", capture=True, check=False
             )
             self.engine.command.reset_mock()
             with self.assertRaisesRegex(TokenCrateError, "several UIs"):
@@ -213,26 +226,26 @@ class UiTests(unittest.TestCase):
             # The UI's own pair is replaced after the build; the UI and the
             # forwarder start under their fixed names, the UI alone under
             # the overlay when asked; a failed pair stays for logs.
-            removed.assert_called_once_with(running)
+            self.assertEqual(removed.call_args_list, [call([item]) for item in running])
             calls = self.engine.compose.call_args_list
             ui_name, forward_name = uis.container_names("pi-web")
             self.assertEqual(calls[1].args, ("run", "--detach", "--no-deps", "-T", "--name", ui_name, "agent-ui"))
-            self.assertFalse(calls[1].kwargs["egress"])
+            self.assertEqual(calls[1].kwargs["overlays"], ())
             self.assertEqual(
                 calls[2].args,
                 ("run", "--detach", "--no-deps", "-T", "--service-ports", "--name", forward_name, "ui-forward"),
             )
-            self.assertNotIn("egress", calls[2].kwargs)
+            self.assertNotIn("overlays", calls[2].kwargs)
             self.assertFalse(any("down" in call.args for call in calls))
             self.assertEqual(calls[1].kwargs["TOKENCRATE_UI"], "pi-web")
             self.assertEqual(calls[2].kwargs["TOKENCRATE_UI_HOST_PORT"], "4224")
             self.assertEqual(features.load_ui(self.scratch.root, "pi-web").ui.host_port, 4224)
             # With --publish the UI container gets the pairs, and its port
-            # forwarder joins `ui`, whatever network the launch names.
+            # forwarder joins `ui`, the network the launch names.
             self.engine.compose = Mock()
             ports = (publish.Port(5000, 5000),)
             with (
-                patch.object(publish, "sweep"),
+                patch.object(stale, "sweep"),
                 patch.object(publish, "check"),
                 patch.object(publish, "start") as started,
                 patch.object(self.engine, "network_address", return_value="10.89.0.5") as address,
@@ -292,8 +305,9 @@ class UiTests(unittest.TestCase):
             ):
                 uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project))
         self.assertEqual([call.args[0] for call in self.engine.compose.call_args_list], ["build"])
-        # Reads only: the forwarder sweep lists, the name check inspects.
-        self.assertEqual({call.args[0] for call in self.engine.command.call_args_list}, {"ps", "inspect"})
+        # Reads only: the sweep lists containers and networks, the name
+        # check inspects.
+        self.assertEqual({call.args[0] for call in self.engine.command.call_args_list}, {"ps", "inspect", "network"})
         removed.assert_not_called()
         # A name the engine does not know, and one of this project's, pass.
         self.engine.command = Mock(return_value=Mock(returncode=1, stdout="", stderr="No such container"))
@@ -312,8 +326,23 @@ class UiTests(unittest.TestCase):
             [(name,) for name in uis.container_names("pi-web")],
         )
 
+    def test_a_ui_session_proxy_is_no_ui_container_of_its_own(self):
+        proxy = container("custom")
+        proxy["Id"] = proxy["Name"] = "tokencrate-proxy-ui-custom"
+        proxy["Config"]["Labels"][engine.SERVICE_LABEL] = "session-proxy"
+        owned = [container("custom"), container("custom", 1), proxy]
+        with patch.object(uis, "containers", return_value=owned), contextlib.redirect_stdout(io.StringIO()) as output:
+            uis.print_status(self.engine)
+        self.assertEqual(output.getvalue().count("UI custom:"), 1)
+        with patch.object(self.engine, "containers", return_value=owned):
+            self.assertNotIn("proxy", uis.peer_targets(self.engine))
+        self.engine.command = Mock(return_value=Mock(returncode=0))
+        with patch.object(uis, "containers", return_value=[proxy, *owned[:2]]):
+            uis.logs(self.engine, "custom")
+        self.engine.command.assert_called_once_with("logs", "--follow", "tokencrate-ui-custom", check=False)
+
     def test_all_ui_names_and_addresses_are_containment_targets(self):
-        # A UI started with --egress or --cloud marks its name
+        # A UI started with --egress all or --cloud all marks its name
         # and its default-network address for expected DNS resolution.
         # Every target must still refuse TCP connections.
         owned = [container("custom", access="egress"), container("custom", 1), container("other", 1)]

@@ -90,6 +90,25 @@ render --file compose.yaml --file compose/podman.yaml --profile dashboard
 render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml --profile dashboard \
   --profile dashboard-gpu
 render --file compose.yaml --file compose/podman.yaml --profile memory
+TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-agent-x:3128 \
+  TOKENCRATE_PROXY_ADDRESS=10.90.0.2 TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 \
+  render --file compose.yaml --file compose/podman.yaml --file compose/agent-session.yaml \
+  --file compose/agent-filtered.yaml --file compose/agent-peers.yaml --file compose/agent-llama.yaml \
+  --file compose/agent-memory.yaml --profile agent-pi --profile agent-omp --profile ui
+TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
+  TOKENCRATE_MEMORY_ADDRESS=10.90.0.2 render --file compose.yaml --file compose/podman.yaml \
+  --file compose/agent-session.yaml --file compose/agent-llama.yaml --file compose/agent-relay-memory.yaml \
+  --profile agent-pi --profile agent-omp
+TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
+  render --file compose.yaml --file compose/podman.yaml \
+  --file compose/agent-egress.yaml --file compose/agent-session.yaml --file compose/agent-llama.yaml \
+  --profile agent-pi --profile agent-omp
+TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR=/tmp \
+  TOKENCRATE_PROXY_LOG=/dev/null render --file compose.yaml --file compose/podman.yaml \
+  --file compose/session-proxy.yaml --profile session-proxy
+TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR=/tmp render --file compose.yaml \
+  --file compose/podman.yaml --file compose/session-proxy.yaml --file compose/session-proxy-offline.yaml \
+  --profile session-proxy
 TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render --file compose.yaml \
   --file compose/podman.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
   --file compose/agent-memory.yaml --profile agent-pi
@@ -244,6 +263,85 @@ grep -Eq -- '--add-host[= ]hindsight:10\.89\.9\.2' "$network_log" \
   || { printf 'podman-compose compatibility: an online memory session has no hosts entry for the server\n' >&2; exit 1; }
 grep -Eq -- '--add-host[= ]llama:10\.89\.0\.3' "$network_log" \
   || { printf 'podman-compose compatibility: an online memory session lost the hosts entry for llama\n' >&2; exit 1; }
+
+# A session on its own network (tokencrate/session.py, Launch.session):
+# the network the wrapper created, shared with the session's proxy alone.
+# The variables are the ones the wrapper derives for one start.
+export TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR="$TEST_ROOT/session"
+export TOKENCRATE_PROXY_LOG="$TEST_ROOT/egress.jsonl" TOKENCRATE_PROXY_ADDRESS=10.90.0.2
+export TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-agent-x:3128
+export TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2
+mkdir -p "$TOKENCRATE_SESSION_DIR"
+touch "$TOKENCRATE_PROXY_LOG"
+# networks <service> <expected...>: the service joined exactly these
+# networks (by their names after `tokencrate_`), in this order.
+networks() {
+  local service=$1 joined
+  shift
+  joined=$(grep -- ' run ' "$network_log" | grep -oE -- '--network=tokencrate_[a-z0-9-]+' | sed 's/--network=tokencrate_//' \
+    | paste -sd' ')
+  [[ "$joined" == "$*" ]] \
+    || { printf 'podman-compose compatibility: %s joined [%s], expected [%s]\n' "$service" "$joined" "$*" >&2; exit 1; }
+}
+has() {
+  grep -Eq -- "$2" "$network_log" || { printf 'podman-compose compatibility: %s\n' "$1" >&2; exit 1; }
+}
+lacks() {
+  if grep -Eq -- "$2" "$network_log"; then printf 'podman-compose compatibility: %s\n' "$1" >&2; exit 1; fi
+}
+filtered=(--file compose/agent-session.yaml --file compose/agent-filtered.yaml)
+# A filtered or report terminal session: its session network, the peers'
+# network, the memory network for the memory server, nothing with a
+# route out; the proxy variables, the relay's address for llama, and no
+# TOKENCRATE_EGRESS.
+run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --file compose/agent-peers.yaml \
+  --file compose/agent-llama.yaml --file compose/agent-memory.yaml --profile agent-pi
+networks agent-pi session-agent-x filtered memory
+has 'a filtered session has no forward proxy' '(-e|--env)[ =]https_proxy=http://tokencrate-proxy-agent-x:3128'
+# The log quotes each argument (`printf %q`), a comma as `\,`.
+has 'a filtered session sends the relay to the forward proxy' \
+  '(-e|--env)[ =]NO_PROXY=localhost\\,127\.0\.0\.1\\,::1\\,llama\\,judge\\,hindsight\\,10\.90\.0\.2( |$)'
+has 'a filtered session has no hosts entry for the relay' '--add-host[= ]llama:10\.90\.0\.2'
+has 'a filtered memory session has no hosts entry for the server' '--add-host[= ]hindsight:10\.89\.9\.2'
+has 'a filtered session kept the judge name' '(-e|--env)[ =]TOKENCRATE_JUDGE_URL=( |$)'
+lacks 'a filtered session claims a route out of its own' 'TOKENCRATE_EGRESS='
+run_logged agent-omp "${podman_files[@]}" "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-omp
+networks agent-omp session-agent-x filtered
+run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --profile agent-pi
+networks agent-pi session-agent-x
+# A filtered browser UI keeps `ui`, where its forwarder, the model, and the
+# judge reach it, and the judge's name.
+run_logged agent-ui "${podman_files[@]}" "${filtered[@]}" --profile ui
+networks agent-ui ui session-agent-x
+has 'a filtered UI has no forward proxy' '(-e|--env)[ =]HTTPS_PROXY=http://tokencrate-proxy-agent-x:3128'
+has 'a filtered UI lost the judge name' '(-e|--env)[ =]TOKENCRATE_JUDGE_URL=http://judge:8080'
+has 'a filtered UI cannot tell its session interface' '(-e|--env)[ =]TOKENCRATE_SESSION_PROXY=10\.90\.0\.2( |$)'
+# An offline session with --no-peers: its session network alone, the
+# model and the memory server through the relay.
+TOKENCRATE_MEMORY_ADDRESS=10.90.0.2 run_logged agent-pi "${podman_files[@]}" --file compose/agent-session.yaml \
+  --file compose/agent-llama.yaml --file compose/agent-relay-memory.yaml --profile agent-pi
+networks agent-pi session-agent-x
+has 'a relayed session has no hosts entry for the memory server' '--add-host[= ]hindsight:10\.90\.0\.2'
+lacks 'an offline relayed session got a forward proxy' 'https?_proxy='
+# The session proxy: the default network first, so its session's bridge is
+# created after forwarding was switched on, then the session network;
+# hardened like every service, with IPv4 forwarding off in its namespace;
+# the session's log for a proxy that forwards, /dev/null for a relay alone.
+run_logged session-proxy "${podman_files[@]}" --file compose/session-proxy.yaml --profile session-proxy
+networks session-proxy default session-agent-x
+has 'the session proxy is not read-only' '--read-only'
+has 'the session proxy does not use keep-id' 'keep-id'
+has 'the session proxy forwards IPv4' '--sysctl[= ]net\.ipv4\.ip_forward=0( |$)'
+lacks 'the session proxy replaces its image entrypoint' '--entrypoint'
+lacks 'the session proxy binds a file its image holds' 'ERR_TOKENCRATE_DENIED'
+has 'the session proxy has no configuration' "$TOKENCRATE_SESSION_DIR:/etc/tokencrate/egress-session:ro"
+has 'the session proxy has no log' "$TOKENCRATE_PROXY_LOG:/var/log/tokencrate/egress.jsonl( |$)"
+TOKENCRATE_PROXY_LOG='' run_logged session-proxy "${podman_files[@]}" --file compose/session-proxy.yaml \
+  --file compose/session-proxy-offline.yaml --profile session-proxy
+networks session-proxy agents session-agent-x
+has 'a relay alone has no stand-in for its log' '/dev/null:/var/log/tokencrate/egress\.jsonl( |$)'
+unset TOKENCRATE_SESSION_NETWORK TOKENCRATE_SESSION_DIR TOKENCRATE_PROXY_LOG TOKENCRATE_PROXY_ADDRESS
+unset TOKENCRATE_EGRESS_PROXY TOKENCRATE_LLAMA_ADDRESS TOKENCRATE_MEMORY_ADDRESS
 
 # The memory server: the internal agents and memory networks, read-only, keep-id.
 run_logged hindsight "${podman_files[@]}" --profile memory

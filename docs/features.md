@@ -38,11 +38,11 @@ hold the pinned versions. What decides a selection:
 | `todo` | A todo list for multi-step work, shown above the editor |
 | `memory` | Notes the model keeps in its system prompt, with no server ([Memory](agents.md#memory-between-sessions)) |
 | `hindsight` | Memories the memory server (`LLM_MEMORY_SERVER=true`) extracts and recalls; extraction runs on the default profile's slot ([Memory](agents.md#memory-between-sessions)) |
-| `search` | Web search and page extracts, which need `--egress` |
+| `search` | Web search and page extracts, which need `--egress search` for the search providers, plus each page's host for an extract |
 | `mcp` | pi's MCP client ([MCP servers](agents.md#mcp-servers)) |
 | `debug` | A `debug` tool over the debug adapters of `dotnet` or `odin`, so select one of them too |
-| `dotnet` | .NET; NuGet restores from a read-only cache warmed with four project templates, and other packages need `--egress`, an explicit source, and a writable `NUGET_PACKAGES` |
-| `web` | TypeScript and Vue; `npm install` needs `--egress` |
+| `dotnet` | .NET; NuGet restores from a read-only cache warmed with four project templates, and other packages need `--egress dotnet`, an explicit source, and a writable `NUGET_PACKAGES` |
+| `web` | TypeScript and Vue; `npm install` needs `--egress web` |
 | `browser` | Checking web pages in Chromium, Firefox, and WebKit with `playwright-cli` and its skill, and end-to-end tests with `@playwright/test` ([browser](#browser)) |
 | `metrics` | The [`stats`](cli.md#stats) Timings table; it adds no tool; also in `roles` children |
 | `odin` | Odin with SDL2, raylib, and Vulkan; without `display`, SDL uses its dummy drivers and windowed programs cannot run |
@@ -347,7 +347,7 @@ shipped feature needs beyond that. Manifest keys:
 | `asset` | Release assets, each with `url`, `sha256` or `sha512`, and an absolute `into`; a `.tar.gz`, `.tgz`, `.zip`, or `.tpz` (Godot's zip) is extracted into `into` (`strip`, for a tarball only, drops leading path components; `members`, for a zip only, extracts only the listed paths, so that the rest of a large archive reaches no image layer), any other file is installed at `into` with `mode` (default `0644`) |
 | `npm` | Installs the feature directory's `package.json` and `package-lock.json` with `npm ci --ignore-scripts` and `npm audit signatures`, which the build retries for up to 7.5 minutes while the registry answers an attestation request with something other than JSON (`FETCH_ERROR`); `omit_peer = true` for pi extensions, whose peers pi provides |
 | `build` | Lines of one Bash script, run with `errexit` and `pipefail` in the feature directory after its files are copied into the image; it installs the feature's own files and Git checkouts (see the `debug` feature) |
-| `check` | Lines of one Bash script that `smoke --agent` runs as the container user without a route out (an `--egress` check skips it), in `$CHECK_DIR`; the last line it prints is the report line. Every shipped feature needs the key, an empty list when nothing can be probed |
+| `check` | Lines of one Bash script that `smoke --agent` runs as the container user without a route out of its own (an `--egress all` check skips it), in `$CHECK_DIR`; the last line it prints is the report line. Every shipped feature needs the key, an empty list when nothing can be probed |
 | `pi_packages` | Directories below the feature directory that pi loads as packages |
 | `pi_lens` | Merged into pi-lens's configuration, for example a language server under `lsp.servers` |
 | `brings` | What the feature puts in the container, in a few words; the tools note pi loads as global context lists it under "This container has:", after its fixed lines on the network and on `rg`, `fd`, and `jq`, in the order the image holds the features; written as the paragraphs below say |
@@ -356,6 +356,7 @@ shipped feature needs beyond that. Manifest keys:
 | `skills` | Skills that load with the feature, each `<source>/<skill>`, as a skill set names them ([Skills](agents.md#skills)) |
 | `pids_limit` | The process limit of the agent container, from 512 (the default) to 32768; a start uses the highest value of the selection |
 | `render_node` | `"amd"`, the only value: the agent container gets the host's AMD render node ([igpu](#igpu)); no manifest can pass another vendor's GPU or any other device |
+| `egress` | [Allowlists](privacy.md#allowlists) a start reaches when its `--egress` or `--cloud` value names the feature, for the hosts the feature's tools call; selecting the feature adds none. `--egress <feature>` is refused for a feature without the key |
 
 Write a note as triggers, "when X, run Y", with the exact command or
 tool name: "After editing .vue files, run `vue-tsc --noEmit`." The model
@@ -392,9 +393,10 @@ on host port 4224.
 
 A UI is a directory containing `ui.toml` under `config/uis/<name>/`, or
 `local/uis/<name>/` for a private one. The manifest takes the keys of
-[Write a feature](#write-a-feature) except `requires`, `skills`, and
-`brings`, and a required `[ui]` table, which a feature may not have; the
-image holds the directory at `/opt/tokencrate/uis/<name>`. `--features`
+[Write a feature](#write-a-feature) except `requires`, `skills`,
+`brings`, and `egress`, and a required `[ui]` table, which a feature
+may not have; the image holds the directory at
+`/opt/tokencrate/uis/<name>`. `--features`
 refuses a UI's name, and a feature and a UI never share one. The name goes into
 container names, so it is lowercase letters, digits, and hyphens, at
 most 41 characters, not starting with `forward-`, and not `list`,

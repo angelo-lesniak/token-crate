@@ -1,0 +1,1 @@
+TokenCrate: the session proxy refuses %H (403): it is not on this session's allowlist, or the request names an address, a name that does not resolve, a private host, or a port other than 443 and 80. Do not retry unless the name failed to resolve and may resolve later; name the host to the user.

@@ -23,10 +23,10 @@ General rules:
   profile.
 - With `LLM_MODEL_SERVER=false` ([Without a local
   model](agents.md#without-a-local-model)), `up`, `logs`, `smoke`,
-  `bench`, `agent omp`, `smoke --agent omp`, and `--profile` are
-  refused, `agent pi` and `ui` need `--cloud`, `smoke --agent pi` probes
-  no model endpoint, and `doctor` skips the GPU and port checks of the
-  model server.
+  `bench`, `agent omp`, `smoke --agent omp`, `--profile`, and an offline
+  `--no-peers` start are refused, `agent pi` and `ui` need
+  [`--cloud`](#agent), `smoke --agent pi` probes no model endpoint, and
+  `doctor` skips the GPU and port checks of the model server.
 - Every flag that takes a value is refused when given twice, except
   `--publish`, whose entries add up. A list (`--features`, `--skills`,
   `--skill-sets`, `--weights`, `--profiles`) is comma-separated and
@@ -85,17 +85,18 @@ In order:
    stops on a `[fail]` line.
 2. Refuses, before downloading, an existing internal network that
    breaks the [internal-network rule](privacy.md#internal-networks).
-3. Downloads and verifies only the weights named with `--weights`.
+3. Removes what a killed wrapper left ([`agent`](#agent)).
+4. Downloads and verifies only the weights named with `--weights`.
    Plain `up` downloads nothing, and the default profile's files must be
    present or startup fails.
-4. Renders every profile whose files are present into `build/`: the
+5. Renders every profile whose files are present into `build/`: the
    llama.cpp preset file `models.ini` and the agent model lists. A profile
    behind the [build gate](models.md#build-gate) is left out.
-5. Builds the runtime image when it is missing or its inputs changed.
-6. Under the lock, starts the llama container and records the engine in
+6. Builds the runtime image when it is missing or its inputs changed.
+7. Under the lock, starts the llama container and records the engine in
    `build/stack.json`. Compose recreates the container only when the
    rendered `models.ini` or service configuration changed.
-7. Waits for the router to answer and for `LLM_DEFAULT_PROFILE` to be
+8. Waits for the router to answer and for `LLM_DEFAULT_PROFILE` to be
    ready. On a model server that was already running, if another profile
    occupies the slot, `up` reports it and leaves the default to load on
    first request; with `LLM_JUDGE_SERVER=true` and the judge on the
@@ -105,17 +106,17 @@ In order:
    meanwhile, since the build and the wait run without the lock), the
    profile's llama-server process exits while loading, or the timeout
    expires.
-8. With `LLM_DASHBOARD=true`, starts the
+9. With `LLM_DASHBOARD=true`, starts the
    [dashboard](configuration.md#dashboard) services (pulling their pinned
    images on the first start).
-9. Starts the [memory server and the judge
-   service](configuration.md#memory-server-and-judge-service) that
-   `LLM_MEMORY_SERVER` and `LLM_JUDGE_SERVER` switch on, and waits until
-   the judge answers. That wait fails if the judge container stops (as
-   when Kev-4B does not fit beside the default profile) or the timeout
-   expires.
-10. Names each running `--egress` or `--cloud` session and UI that
-    holds another address for `llama` than the running server's
+10. Starts the [memory server and the judge
+    service](configuration.md#memory-server-and-judge-service) that
+    `LLM_MEMORY_SERVER` and `LLM_JUDGE_SERVER` switch on, and waits until
+    the judge answers. That wait fails if the judge container stops (as
+    when Kev-4B does not fit beside the default profile) or the timeout
+    expires.
+11. Names each running session, UI, and session proxy that holds
+    another address for `llama` than the running server's
     ([Networks](privacy.md#networks) says why to restart it).
 
 | Flag | Meaning |
@@ -135,14 +136,14 @@ bin/tokencrate down
 ```
 
 Stops and removes the model server, terminal-agent containers, all
-browser UIs, the port forwarders, the
+browser UIs, the port forwarders, the session proxies, the
 [dashboard](configuration.md#dashboard), the memory server, the judge
-service, and the Compose networks, which ends active agent sessions.
-Images and host data are kept. `down` finds its containers and
-networks by the Compose project labels, so it works even
-when the pins are invalid. A network of the project's name made without
-those labels is left alone, and `up` refuses until it is removed by
-hand.
+service, the Compose networks and session networks, and
+`build/sessions/`, which ends active agent sessions. Images and host
+data, the proxy logs included, are kept. `down` finds its containers and
+networks by the Compose project labels, so it works even when the pins
+are invalid. A network of the project's name made without those labels
+is left alone, and `up` refuses until it is removed by hand.
 
 ## status
 
@@ -151,9 +152,10 @@ bin/tokencrate status
 ```
 
 Shows all containers of the selected Compose project, each browser UI
-with its forwarder, address, mounted project, and any `egress` or
-`cloud` flag, each port forwarder with its target and ports, and, while
-the model server runs, the state the router reports for each rendered
+with its forwarder, address, mounted project, and its access: `cloud`
+for the keys file, and `egress` (`all`), `filtered` (an allowlist), or
+`report`; each port forwarder with its target and ports; and, while the
+model server runs, the state the router reports for each rendered
 profile. It works without valid pins or rendered files and does not
 wait for a start or stop in progress.
 
@@ -171,7 +173,7 @@ process's port), until interrupted.
 
 ```text
 bin/tokencrate smoke [--profile id] [--basic]
-bin/tokencrate smoke --agent <pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] [--skills names] [--skill-sets names] [--egress] [--publish ports]
+bin/tokencrate smoke --agent <pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] [--skills names] [--skill-sets names] [--egress all|report|<allowlists,features,hosts>] [--no-peers] [--publish ports]
 ```
 
 **Model checks:** without `--agent`, runs the API probes of
@@ -186,33 +188,41 @@ that a tiny model can still check the transport and template.
 temporary directory, and needs what `agent` needs. It checks from inside
 the container that there is no route out, no name resolution, no
 reachable browser UI or port forwarder, and on Docker no gateway
-address, plus the user,
-home, project, skills, and read-only root filesystem
-([`agent-check.sh`](../services/agents/agent-check.sh) defines the
-checks). It saves no report, and it proves that the routes are absent,
-not what the reachable model does. For pi, `--features` overrides
-`LLM_FEATURES`, and each selected feature's `check` lines ([Write a
-feature](features.md#write-a-feature)) add one line per feature.
-`--ui <name>` builds that [UI](features.md#uis) into the checked image
-too, so its `check` lines run; the container is still a terminal
-agent's. `--skills`, `--skill-sets`, and `--stack` select as for
-[`agent`](#agent).
-A browser UI or a port forwarder is probed only while it runs.
+address, plus the user, home, project, skills, and read-only root
+filesystem ([`agent-check.sh`](../services/agents/agent-check.sh)
+defines the checks). It saves no report, and it proves that the routes
+are absent, not what the reachable model does. For pi, `--features`
+overrides `LLM_FEATURES`, and each selected feature's `check` lines
+([Write a feature](features.md#write-a-feature)) add one line per
+feature. `--ui <name>` builds that [UI](features.md#uis) into the
+checked image too, so its `check` lines run; the container is still a
+terminal agent's. `--skills`, `--skill-sets`, and `--stack` select as
+for [`agent`](#agent). A browser UI or a port forwarder is probed only
+while it runs.
 
-`--egress` runs the same check with the route out that `agent --egress`
-and `agent --cloud` add: a default route is required, whether the
-internet answers is not probed, a reachable browser UI or port
-forwarder is still a failure, and the feature checks are skipped. The
-check never carries a provider key.
+`--egress`, `--no-peers`, and `--publish` place the container as they
+place an [`agent`](#agent) session, and the check never carries a
+provider key:
 
-`--publish` publishes the container as [`agent`](#agent) does and
-proves that the host reaches each port through the port forwarder,
-published on `127.0.0.1` alone.
+- `--egress all`: a default route is required, whether the internet
+  answers is not probed, a reachable browser UI or port forwarder is
+  still a failure, and the feature checks are skipped.
+- An allowlist or `report`: a connection that ignores the [session
+  proxy](privacy.md#session-proxy) must fail, the proxy must answer
+  `403` for an address, the model by name, port 22, and, with an
+  allowlist, an unlisted name, and the model must answer through the
+  relay. Which listed host answers is not probed.
+- `--no-peers`: no TCP connection to the agents and session proxies of
+  other running sessions; with no other session running, the check says
+  so in a warning.
+- `--publish`: the host must reach each port through the session's port
+  forwarder, published on `127.0.0.1` alone.
 
 ```bash
 bash bin/tokencrate smoke
 bash bin/tokencrate smoke --agent pi
-bash bin/tokencrate smoke --agent pi --egress
+bash bin/tokencrate smoke --agent pi --egress all
+bash bin/tokencrate smoke --agent pi --egress npm --no-peers
 ```
 
 ## bench
@@ -319,7 +329,7 @@ bash bin/tokencrate transcripts --follow --since 30m
 ## agent
 
 ```text
-bin/tokencrate agent <pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress] [--cloud] [--memory project|global] [--publish ports] [-- args]
+bin/tokencrate agent <pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress all|report|<allowlists,features,hosts>] [--cloud [all|report|<allowlists,features,hosts>]] [--no-peers] [--memory project|global] [--publish ports] [-- args]
 ```
 
 Opens a coding agent in a container with the project directory mounted
@@ -358,26 +368,58 @@ worktree's `commondir`, or a repository above the project, below your
 home directory or its `LLM_PROJECT_ROOTS` entry; choose the repository
 root or a standalone clone.
 
+Without `--egress` or `--cloud`, the session has no route out.
+`--egress <value>` gives it one, and `--egress` without a value is
+refused:
+
+- `all`: the full route out, on the default network;
+- `report`: every public host name, through the session's proxy, which
+  logs each request; the session is unfiltered while it runs;
+- a comma-separated list of [allowlists](privacy.md#allowlists),
+  features, which add the allowlists of their `egress` key, and hosts,
+  each a token with a dot. The session reaches those hosts through its
+  [session proxy](privacy.md#session-proxy) and nothing else.
+
+`all` absorbs every other token of the value, and `report` absorbs the
+allowlists and hosts. The start prints each allowlist with its class and
+the log file, and warns about lists of class `full`;
+[Egress](privacy.md#egress) says what an allowlist limits and what it
+does not.
+
 `--cloud` (pi only) also mounts the cloud keys file that
-`LLM_CLOUD_KEYS_FILE` names, read-only, into this one session, and
-implies `--egress`. The wrapper warns that the conversation and file
-contents sent to a cloud model leave this machine and that every process
-in the session can read the keys. `--cloud` refuses a file that is
-missing, not a regular file, not private to your user, carries `:` or
-`,` in its path, or lies inside the project, a storage directory,
-`config/`, `local/features/`, `services/`, or `build/agents/pi/`, which
-containers mount or image builds read. The entrypoint then refuses a
-line it cannot use, naming it; [Cloud
-providers](agents.md#cloud-providers) states the line rule. `--egress`
-alone hands the container no key.
+`LLM_CLOUD_KEYS_FILE` names, read-only, into this one session. Its value
+takes the form of `--egress`, so `--cloud anthropic` is `--cloud
+--egress anthropic`; with both values the session reaches both.
+`--cloud` without a value needs `--egress <value>`. Put the value after
+the agent's name: in `agent --cloud pi` the flag has none. The wrapper
+warns that every process in the session can read every key in the file
+and that the conversation and file contents sent to a cloud model leave
+this machine. `--cloud` refuses a file that is missing, not a regular
+file, not private to your user, carries `:` or `,` in its path, or lies
+inside the project, a storage directory, `config/`, `local/features/`,
+`services/`, or `build/agents/pi/`, which containers mount or image
+builds read. The entrypoint then refuses a line it cannot use, naming
+it; [Cloud providers](agents.md#cloud-providers) states the line rule.
+`--egress` alone hands the container no key.
+
+`--no-peers` puts the session on a network of its own beside its session
+proxy, so no other session connects to it: an offline session reaches
+the model through the proxy, and a filtered or `report` session leaves
+`filtered`. On rootless Podman a session or UI started with `--egress
+all` can still send it UDP datagrams ([Rootless
+Podman](privacy.md#rootless-podman)); for the same reason `--no-peers`
+is refused with `--egress all` and `--cloud all`, so name the hosts
+instead. With the `hindsight` feature's memory server, `--no-peers`
+works only offline: a route out joins the shared `memory` network.
 
 `--memory project|global` needs the `memory` or `hindsight` feature
 ([Memory between sessions](agents.md#memory-between-sessions)). Both
-features work with `--egress` and `--cloud` too. The `hindsight`
-feature needs `LLM_MEMORY_SERVER=true` and a running server, and
-`LLM_DEFAULT_PROFILE`, which the server extracts with: another
-`--profile` is refused. With a route out the command warns that the
-session [can send every bank off the machine](privacy.md#networks).
+features work with `--egress` and `--cloud` too, with any value. The
+`hindsight` feature needs `LLM_MEMORY_SERVER=true` and a running server,
+and `LLM_DEFAULT_PROFILE`, which the server extracts with: another
+`--profile` is refused. With a route out, an allowlist included, the
+command warns that the session [can send every bank off the
+machine](privacy.md#networks).
 
 `--publish <ports>` publishes ports of the session on the host's
 `127.0.0.1` until the session ends. An entry is `<port>`, the same port
@@ -391,11 +433,14 @@ answer](troubleshooting.md#a-published-port-closes-the-connection-without-an-ans
 gives the commands. [Published ports](privacy.md#published-ports) says
 who else reaches the ports.
 
-The session container is named `tokencrate-agent-<id>`. A hang-up or
-`SIGTERM` to the wrapper stops it and removes its port forwarder; a
-`SIGKILL` leaves the session running with the keys it exported, until
-`down` or the agent exits, and its port forwarder until `down` or the
-next `up` or start after the session ends.
+The session container is named `tokencrate-agent-<id>`, its session
+proxy `tokencrate-proxy-agent-<id>`, and its port forwarder
+`tokencrate-publish-agent-<id>`. A hang-up, `SIGTERM`, or Ctrl-C to the
+wrapper stops the session and removes the proxy, the forwarder, and the
+session network. A `SIGKILL` leaves the session running with the keys
+it exported until `down` or the agent exits; the next `up` or `agent`,
+`smoke --agent`, or `ui` start after that removes the forwarder, the
+proxy, and the session network the wrapper left.
 
 The command refuses to start unless:
 
@@ -420,7 +465,8 @@ and cannot touch.
 
 ```bash
 bash bin/tokencrate agent pi --dir ~/src/my-project
-bash bin/tokencrate agent omp --profile qwen3.8-27b-q4-mtp-160k --egress --dir ~/src/my-project
+bash bin/tokencrate agent omp --profile qwen3.8-27b-q4-mtp-160k --egress npm,github --dir ~/src/my-project
+bash bin/tokencrate agent pi --cloud anthropic,web --dir ~/src/my-project
 bash bin/tokencrate agent pi --dir ~/src/my-project -- -p "Summarize this repository"
 bash bin/tokencrate agent pi --stack web-game --dir ~/src/my-game --publish 5173
 ```
@@ -436,10 +482,22 @@ with its description and, in brackets, the features it requires and the
 skills it names, then the current `LLM_FEATURES`.
 [Features](features.md) says what a feature is and how to write one.
 
+## allowlists
+
+```text
+bin/tokencrate allowlists list
+```
+
+Prints every allowlist under `config/allowlists` and `local/allowlists`
+(marked `[local]`) with its class, description, hosts, and denied hosts.
+[Allowlists](privacy.md#allowlists) says what a class means and how to
+write a list; `--egress` and `--cloud` name lists for one start
+([`agent`](#agent)).
+
 ## ui
 
 ```text
-bin/tokencrate ui <name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--port port] [--egress] [--cloud] [--publish ports]
+bin/tokencrate ui <name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--port port] [--egress all|report|<allowlists,features,hosts>] [--cloud [all|report|<allowlists,features,hosts>]] [--publish ports]
 bin/tokencrate ui list
 bin/tokencrate ui stop [<name>]
 bin/tokencrate ui logs [<name>]
@@ -476,21 +534,23 @@ leaves the UI in place for `ui logs <name>`, a retry, or `ui stop <name>`.
 `--publish <ports>` publishes further ports of the UI container, as for
 [`agent`](#agent).
 
-`ui stop <name>` removes that UI and its forwarders; plain `ui stop`
-removes every UI. Neither removes the model server, the networks, or
-saved sessions and UI state. `ui logs <name>` follows the UI daemon
+`ui stop <name>` removes that UI, its forwarders, and its session proxy
+and session network, if any; plain `ui stop` removes every UI. Neither
+removes the model server, the shared networks, the proxy log, or saved
+sessions and UI state. `ui logs <name>` follows the UI daemon
 output; plain `ui logs` selects the only UI present.
 
-`--egress` and `--cloud` grant the UI container the access described for
-[`agent`](#agent); the forwarder receives neither internet access nor
-keys. The UI holds its access until `ui stop <name>`, `down`, or a launch
-of the UI without the flag. [Cloud providers](agents.md#cloud-providers)
-explains who can use the keys while the UI runs; [Egress](privacy.md#egress)
-explains its network access.
+`--egress` and `--cloud` take the values and grant the UI container the
+access described for [`agent`](#agent); the forwarder receives neither
+internet access nor keys. The UI holds its access until `ui stop
+<name>`, `down`, or a launch of the UI without the flag. [Cloud
+providers](agents.md#cloud-providers) explains who can use the keys
+while the UI runs; [Egress](privacy.md#egress) explains its network
+access.
 
 ```bash
 bash bin/tokencrate ui pi-web --dir ~/src/my-project
-bash bin/tokencrate ui pi-web --cloud --dir ~/src/my-project
+bash bin/tokencrate ui pi-web --cloud anthropic --dir ~/src/my-project
 bash bin/tokencrate ui stop pi-web
 ```
 

@@ -14,5 +14,5 @@ establish a private channel.
 Keep cloud provider keys in the file
 [Cloud providers](docs/agents.md#cloud-providers) describes. Keep the
 Hugging Face token in `.env`. Never place credentials in profiles,
-weights, skill-source, or skill-set manifests, feature or UI
+weights, skill-source, skill-set, or allowlist manifests, feature or UI
 directories, image build arguments, logs, or reports.

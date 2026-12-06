@@ -17,3 +17,4 @@ services:
   gpu-exporter: *keep-id
   hindsight: *keep-id
   judge: *keep-id
+  session-proxy: *keep-id
