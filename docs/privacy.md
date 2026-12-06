@@ -33,7 +33,7 @@ provider.
 | The runtime image build | ghcr.io (the llama.cpp server image of each [device](configuration.md#devices) in use) | At `up`, when the image is missing or its inputs changed |
 | An agent image build | docker.io (the Node or Bun base image), the Debian and npm mirrors, and the `url` of every asset and Git checkout in the selected [features](features.md) and UI, with the hosts those URLs redirect to | At the first `agent`, `smoke --agent`, or `ui <name>` with that selection |
 | The session proxy's image build | The Debian mirrors (the Squid package), and docker.io when the Node base image is missing | At the first `agent`, `ui`, or `smoke --agent` start with an allowlist, `report`, or `--no-peers`, and after a `NODE_TAG` change |
-| The forwarders' base image pull | docker.io (the Node image) | At the first `ui <name>` or `--publish` |
+| The forwarders' base image pull | docker.io (the Node image) | At the first `up`, `ui <name>`, or `--publish` |
 | The [dashboard](configuration.md#dashboard) image pulls | docker.io (the VictoriaMetrics, Grafana, and Node images) and, with `LLM_DEVICE=nvidia`, nvcr.io (the DCGM exporter image) | At the first `up` with `LLM_DASHBOARD=true` |
 | The memory server's image pull | ghcr.io (the Hindsight API image) | At the first `up` with `LLM_MEMORY_SERVER=true` |
 | `--egress` and `--cloud` sessions and browser UIs | With `all` or `report`, whatever the agent, the UI, or your commands contact; with an allowlist, its hosts ([Egress](#egress)) | Only when you ask for it |
@@ -43,14 +43,18 @@ provider.
 Commands not listed above reach only loopback ports or use no network;
 requests to local APIs bypass host HTTP proxy settings.
 
-The llama container, the UI forwarders, and the port forwarders have a
-route out through the networks that publish their loopback ports; each
-forwarder connects only to its UI backend or its target. The [session
-proxy](#session-proxy) of a filtered or `report` session is on the
-default network too, and forwards only that session's requests. With the
-shipped profiles, the model server, the judge, and the built-in chat UI
-make no outbound requests of their own; the chat UI keeps conversations
-in the browser. llama.cpp runs in offline mode (`LLAMA_ARG_OFFLINE=1` in
+The model server and the judge sit on internal networks alone and have
+no route out; their forwarders ([Networks](#networks)), the UI
+forwarders, and the port forwarders have one, and each forwarder
+connects only to its target. The [session proxy](#session-proxy) of a
+filtered or `report` session is on the default network too, and forwards
+only that session's requests. With the shipped profiles, the model
+server, the judge, and the built-in chat UI make no outbound requests of
+their own. llama-server downloads an image URL that a chat request
+names, and no option turns that off; with no route out and no public
+name resolving, the download fails. [`smoke --agent`](cli.md#smoke)
+checks both, and sends no image URL. The chat UI keeps conversations in
+the browser. llama.cpp runs in offline mode (`LLAMA_ARG_OFFLINE=1` in
 `compose.yaml`), which stops model downloads at startup, and the profile
 renderer passes only a short list of `[server.extra]` options through,
 so a profile cannot enable the server's tools, MCP proxy, file serving,
@@ -161,6 +165,20 @@ rendered `[*]` section).
 
 ### Networks
 
+The model server, the judge, and their forwarders, `llama-forward` and
+`judge-forward`, share the internal `model` network, which no other
+container joins. Each forwarder is also on the default network, where
+`llama-forward` publishes the llama API on `LLM_PORT` and both carry the
+requests of the sessions, UIs, and session proxies there. A forwarder
+routes nothing (`net.ipv4.ip_forward=0`) and listens on port 8080
+alone. For each connection it looks up its service by name, so it
+follows a recreated container, and dials the answer only on `model`:
+on a network that is not loopback and does not carry its default route.
+Any other answer, or none while the service is down, closes the
+connection. While the service is down, the engine passes that lookup on
+to the host's resolvers, which see the bare name (`llama` or `judge`)
+once per connection.
+
 Offline terminal sessions share the internal `agents` network with each
 other and the model, so sessions of different projects reach each
 other's listeners. Terminal sessions started with an allowlist or
@@ -192,13 +210,14 @@ The networks of each start, besides `port-publish` for a port forwarder:
 
 A session or UI started with `--egress all` or `--cloud all`, and the
 session proxy of a filtered or `report` terminal session, keep the
-address `llama` had at their start. When `up` recreates the llama
-container, that address can pass to another container on the default
-network, which then receives the session's conversation; `up` names each
-running session, UI, and session proxy that holds another address than
-the server's: end the session or UI and start it again. An offline
-`--no-peers` session's proxy follows the new server by name, after up
-to a minute of failed model requests.
+address `llama-forward` had at their start. When `up` recreates
+`llama-forward`, that address can pass to another container on the
+default network, which then receives the session's conversation; `up`
+names each running session, UI, and session proxy that holds another
+address than the forwarder's: end the session or UI and start it again.
+An offline `--no-peers` session's proxy reaches llama by name on
+`agents`, and reaches a recreated llama after up to a minute of failed
+model requests.
 
 The memory server (`hindsight`) is on the internal `agents` and
 `memory` networks, has no route out, and calls only the model. An
@@ -210,14 +229,14 @@ change every bank. An online one can therefore send every
 bank off the machine, what offline sessions stored included, and web
 content can plant memories that offline sessions recall.
 
-The judge service (`judge`) is on `agents`, `ui`, and the default
-network, publishes no port, and calls out to nothing. A session or UI
-started with `--egress all` or `--cloud all` gets its address from the
-wrapper at start and never asks for it by name, which that container's
-resolver could send off the machine; a filtered or `report` terminal
-session reaches it through its session proxy, which got the address at
-start.
-When the judge is recreated, that address can pass to another
+The judge service (`judge`) is on `model`, `agents`, and `ui`,
+publishes no port, and calls out to nothing. A session or UI started
+with `--egress all` or `--cloud all` gets `judge-forward`'s address from
+the wrapper at start and never asks for the judge by name, which that
+container's resolver could send off the machine; a filtered or `report`
+terminal session reaches the judge through its session proxy, which got
+that address at start.
+When `judge-forward` is recreated, that address can pass to another
 container on the default network, so the `judge` feature checks before
 every question that the server serves `kev-4b`, and never asks again one that
 does not. A container there that impersonates the judge still receives
@@ -231,12 +250,12 @@ capabilities, `no-new-privileges`, a PID limit, and a size-limited tmpfs
 
 ### Internal networks
 
-The internal `agents`, `ui`, `dashboard`, `memory`, and `filtered`
-networks have no route out and no gateway through which agents reach
-host services. Compose keeps an existing network's options, so `up` and
-every agent or UI start refuse a network of that name that is not
-internal, that this Compose project did not create, or that fails the
-engine check below; each refusal names its fix. A session network is
+The internal `model`, `agents`, `ui`, `dashboard`, `memory`, and
+`filtered` networks have no route out and no gateway through which
+agents reach host services. Compose keeps an existing network's options,
+so `up` and every agent or UI start refuse a network of that name that
+is not internal, that this Compose project did not create, or that fails
+the engine check below; each refusal names its fix. A session network is
 internal too, and its start refuses it when it fails the engine check.
 
 ### Rootless Podman
@@ -407,7 +426,7 @@ bash bin/tokencrate smoke --agent pi                  # no route out of the agen
 bash bin/tokencrate smoke --agent pi --egress all     # a route out, no UI peer or port forwarder (run it while a UI and a published session run)
 bash bin/tokencrate smoke --agent pi --egress npm     # the session proxy as the only route out
 bash bin/tokencrate smoke --agent pi --publish 5173   # the host reaches 5173, published on 127.0.0.1 alone
-podman network inspect tokencrate_agents tokencrate_ui --format '{{.Internal}}'   # true, true
+podman network inspect tokencrate_model tokencrate_agents tokencrate_ui --format '{{.Internal}}'   # true, true, true
 podman network inspect tokencrate_dashboard --format '{{.Internal}}'              # true (with the dashboard)
 docker network inspect tokencrate_agents --format '{{json .IPAM.Config}}'         # Docker only: no Gateway
 ```

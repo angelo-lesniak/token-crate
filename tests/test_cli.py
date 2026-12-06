@@ -841,6 +841,8 @@ class CliTests(unittest.TestCase):
             r"-e TOKENCRATE_ENGINE=docker -e TOKENCRATE_CHECK_ACCESS=offline -e TOKENCRATE_SESSION_PROXY= "
             r"-e TOKENCRATE_AGENTS_GATEWAY= -e TOKENCRATE_UI_TARGETS= -e TOKENCRATE_PEER_TARGETS= "
             r"-e TOKENCRATE_PUBLISH_PEERS= "
+            r"-e 'TOKENCRATE_HOST_FINDINGS=ok\|llama sits on internal networks alone "
+            r"\(tokencrate_agents, tokencrate_model\);ok\|llama resolves no public name \(example\.com\)' "
             r"--name tokencrate-agent-check-[0-9a-f]{12} agent-pi ",
         )
         self.assertIn("profile=qwen3.8-27b-q4-mtp-160k", check)

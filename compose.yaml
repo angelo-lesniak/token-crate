@@ -26,10 +26,28 @@ x-hardened: &hardened
     - no-new-privileges:true
   user: "${HOST_UID:?set by bin/tokencrate}:${HOST_GID:?set by bin/tokencrate}"
 
+# The plain TCP forwarder (services/agents/port-forward.js, which says what
+# it dials): the model services' two and one per `--publish` start. Each
+# sits on a network with a route out and on its target's, so its namespace
+# routes nothing between them. A service sets its own environment.
+x-port-forward: &port-forward
+  image: "docker.io/library/node:${NODE_TAG:?pin it in pins.env}@sha256:${NODE_DIGEST:?pin it in pins.env}"
+  <<: *hardened
+  pids_limit: 64
+  sysctls: ["net.ipv4.ip_forward=0"]
+  tmpfs:
+    - "/tmp:rw,nosuid,nodev,mode=1777,size=16m"
+  volumes:
+    - type: bind
+      source: "${TOKENCRATE_ROOT:?set by bin/tokencrate}/services/agents/port-forward.js"
+      target: /etc/tokencrate/port-forward.js
+      read_only: true
+  command: ["node", "/etc/tokencrate/port-forward.js"]
+
 # Shared settings of the interactive coding-agent containers. Agents reach only
 # the model through the internal `agents` network; compose/agent-egress.yaml
 # moves one session to the default network instead when the user asks for
-# it (the model is there too). A browser UI has its own internal network
+# it (the model's forwarder is there). A browser UI has its own internal network
 # (`ui`), so a terminal agent of any project can neither resolve nor reach a
 # running UI unless the UI was started with a route out as well.
 x-agent-common: &agent-common
@@ -149,7 +167,7 @@ x-agent-environment: &agent-environment
   # The judge service the judge feature asks, by name on the internal networks.
   # The egress overlay empties it for every container with a route out,
   # whose resolver could send the name off the machine; the wrapper passes
-  # such a start the judge's address on the default network instead.
+  # such a start the address of the judge's forwarder instead.
   TOKENCRATE_JUDGE_URL: http://judge:8080
   # How long the judge feature waits for an answer: longer on the slower
   # devices the judge service may run on (devices.JUDGE_TIMEOUT_MS).
@@ -167,7 +185,12 @@ services:
   # (engine.model_files): compose/llama-cuda.yaml for nvidia,
   # compose/llama-vulkan.yaml or compose/llama-rocm.yaml for amd, each with
   # its image and device; compose/llama-render-group.yaml adds the group
-  # that opens an AMD node not everyone may open.
+  # that opens an AMD node not everyone may open. It sits on internal
+  # networks alone, so it has no route out: llama-server downloads the
+  # image URLs of a chat request itself, and no switch turns that off
+  # (LLAMA_ARG_OFFLINE covers model files only). The host, the sessions and
+  # UIs with a route out, and the session proxies reach it through
+  # llama-forward.
   llama:
     # Every image tag is interpolated from pins.env (--env-file).
     image: "tokencrate/llama:${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
@@ -188,11 +211,11 @@ services:
     pids_limit: "${LLM_PIDS_LIMIT:?exported by bin/tokencrate from .env}"
     tmpfs: &llama-tmpfs
       - "/tmp:rw,nosuid,nodev,mode=1777,size=${LLM_TMPFS_SIZE:?exported by bin/tokencrate from .env}"
-    ports:
-      # Published on loopback only; no setting widens it. Container port 8080
-      # must match the --port of the router in services/llama/Dockerfile.
-      - "127.0.0.1:${LLM_PORT:?exported by bin/tokencrate from .env}:8080"
-    networks: [default, agents, ui, dashboard]
+    networks: [model, agents, ui, dashboard]
+    # The forwarder starts first: on rootless Podman the first container on
+    # a network with a route out turns IPv4 forwarding on for every bridge
+    # that exists, and llama's are all internal (compose/agent-egress.yaml).
+    depends_on: [llama-forward]
     volumes:
       - &models-mount
         type: bind
@@ -241,10 +264,11 @@ services:
   # Kev-4B (weights kev-4b-q4-k-m) for /v1/systemone beside the default
   # profile. As written here it runs on the CPU; for a GPU the wrapper adds
   # the overlay of LLM_JUDGE_DEVICE's backend (compose/judge-<backend>.yaml)
-  # as it does for llama. It sits on `agents` and `ui`, the networks of the
-  # offline sessions and the browser UIs, and on the default network, where
-  # sessions and UIs with a route out reach it by address, as they reach
-  # llama. It keeps no state, holds no secret, and calls out to nothing.
+  # as it does for llama. Like llama it sits on internal networks alone:
+  # `agents` and `ui`, the networks of the offline sessions and the browser
+  # UIs, and `model`, where judge-forward reaches it for the sessions and
+  # UIs with a route out. It keeps no state, holds no secret, and calls out
+  # to nothing.
   judge:
     image: "tokencrate/llama:${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
     build:
@@ -259,7 +283,8 @@ services:
     stop_grace_period: 60s
     pids_limit: "${LLM_PIDS_LIMIT:?exported by bin/tokencrate from .env}"
     tmpfs: *llama-tmpfs
-    networks: [agents, ui, default]
+    networks: [model, agents, ui]
+    depends_on: [judge-forward]
     entrypoint: ["/app/llama-server"]
     command:
       ["--host", "0.0.0.0", "--port", "8080",
@@ -271,6 +296,34 @@ services:
     # the judge's, which a shared YAML alias would let it do.
     environment:
       <<: *llama-environment
+
+  # The model services' side of the default network, where the sessions,
+  # UIs, and session proxies with a route out reach them by this
+  # container's address, and llama's port on the host: Docker publishes no
+  # port of a container on internal networks alone. Each forwards plain
+  # TCP on 8080 to its service on `model`.
+  llama-forward: &model-forward
+    <<: *port-forward
+    restart: "${RESTART_POLICY:?exported by bin/tokencrate from .env}"
+    # The default network first (llama's depends_on says why).
+    networks: [default, model]
+    ports:
+      # Published on loopback only; no setting widens it. Container port 8080
+      # must match the --port of the router in services/llama/Dockerfile.
+      - "127.0.0.1:${LLM_PORT:?exported by bin/tokencrate from .env}:8080"
+    environment:
+      HOME: /tmp
+      TOKENCRATE_PUBLISH_TARGET: llama
+      TOKENCRATE_PUBLISH: "8080"
+
+  judge-forward:
+    <<: *model-forward
+    profiles: ["judge"]
+    ports: []
+    environment:
+      HOME: /tmp
+      TOKENCRATE_PUBLISH_TARGET: judge
+      TOKENCRATE_PUBLISH: "8080"
 
   agent-pi:
     <<: [*agent-common, *agent-pi-image]
@@ -359,29 +412,18 @@ services:
   # (publish.publish_arguments), and removes it with its target. A render
   # without the wrapper gets an empty target, which the script refuses.
   port-forward:
-    image: "docker.io/library/node:${NODE_TAG:?pin it in pins.env}@sha256:${NODE_DIGEST:?pin it in pins.env}"
+    <<: *port-forward
     profiles: ["publish"]
-    <<: *hardened
-    pids_limit: 64
-    networks: [port-publish]
     # It also sits on its target's network, internal and often a session's
-    # own, so its namespace routes nothing between the two.
-    sysctls: ["net.ipv4.ip_forward=0"]
+    # own.
+    networks: [port-publish]
     # A UI's forwarder carries the UI's name, so `ui stop` and a new launch
     # of that UI remove it with the pair; a session's carries an empty one.
     labels: *ui-label
-    tmpfs:
-      - "/tmp:rw,nosuid,nodev,mode=1777,size=16m"
     environment:
       HOME: /tmp
       TOKENCRATE_PUBLISH_TARGET: "${TOKENCRATE_PUBLISH_TARGET:-}"
       TOKENCRATE_PUBLISH: "${TOKENCRATE_PUBLISH:-}"
-    volumes:
-      - type: bind
-        source: "${TOKENCRATE_ROOT:?set by bin/tokencrate}/services/agents/port-forward.js"
-        target: /etc/tokencrate/port-forward.js
-        read_only: true
-    command: ["node", "/etc/tokencrate/port-forward.js"]
 
   agent-omp:
     <<: *agent-common
@@ -438,8 +480,8 @@ services:
   # session's network, its rendered configuration, and its log, and
   # compose/session-proxy-offline.yaml moves an offline session's relay to
   # `agents`. The labels name the UI a proxy belongs to (`ui stop`) and
-  # the model server's address a proxy on the default network relays to
-  # (`up` names a proxy whose address went stale).
+  # the address a proxy on the default network relays the model to,
+  # llama-forward's (`up` names a proxy whose address went stale).
   session-proxy:
     # Built by the wrapper before a proxied start (services/egress/Dockerfile).
     image: "tokencrate/session-proxy:node${NODE_TAG:?pin it in pins.env}"
@@ -659,6 +701,9 @@ networks:
     internal: true
   # All browser UIs, the model, and their forwarders; no terminal agent.
   ui:
+    internal: true
+  # The model services and their forwarders alone.
+  model:
     internal: true
   # Only forwarders, so their published ports have a route to the host.
   ui-publish:

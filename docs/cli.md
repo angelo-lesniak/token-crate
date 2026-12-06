@@ -93,9 +93,10 @@ In order:
    llama.cpp preset file `models.ini` and the agent model lists. A profile
    behind the [build gate](models.md#build-gate) is left out.
 6. Builds the runtime image when it is missing or its inputs changed.
-7. Under the lock, starts the llama container and records the engine in
-   `build/stack.json`. Compose recreates the container only when the
-   rendered `models.ini` or service configuration changed.
+7. Under the lock, starts the llama container and `llama-forward`, which
+   publishes the llama API ([Networks](privacy.md#networks)), and records
+   the engine in `build/stack.json`. Compose recreates a container only
+   when the rendered `models.ini` or its service configuration changed.
 8. Waits for the router to answer and for `LLM_DEFAULT_PROFILE` to be
    ready. On a model server that was already running, if another profile
    occupies the slot, `up` reports it and leaves the default to load on
@@ -116,7 +117,7 @@ In order:
     when Kev-4B does not fit beside the default profile) or the timeout
     expires.
 11. Names each running session, UI, and session proxy that holds
-    another address for `llama` than the running server's
+    another address for `llama` than `llama-forward`'s
     ([Networks](privacy.md#networks) says why to restart it).
 
 | Flag | Meaning |
@@ -190,15 +191,18 @@ the container that there is no route out, no name resolution, no
 reachable browser UI or port forwarder, and on Docker no gateway
 address, plus the user, home, project, skills, and read-only root
 filesystem ([`agent-check.sh`](../services/agents/agent-check.sh)
-defines the checks). It saves no report, and it proves that the routes
-are absent, not what the reachable model does. For pi, `--features`
-overrides `LLM_FEATURES`, and each selected feature's `check` lines
-([Write a feature](features.md#write-a-feature)) add one line per
-feature. `--ui <name>` builds that [UI](features.md#uis) into the
-checked image too, so its `check` lines run; the container is still a
-terminal agent's. `--skills`, `--skill-sets`, and `--stack` select as
-for [`agent`](#agent). A browser UI or a port forwarder is probed only
-while it runs.
+defines the checks). With the model server, it also checks that the
+llama and judge containers sit on internal networks alone and resolve no
+public name ([What leaves the
+machine](privacy.md#what-leaves-the-machine)). It saves no report, and
+it proves that the routes are absent, not what the reachable model does.
+For pi, `--features` overrides `LLM_FEATURES`, and each selected
+feature's `check` lines ([Write a feature](features.md#write-a-feature))
+add one line per feature. `--ui <name>` builds that
+[UI](features.md#uis) into the checked image too, so its `check` lines
+run; the container is still a terminal agent's. `--skills`,
+`--skill-sets`, and `--stack` select as for [`agent`](#agent). A browser
+UI or a port forwarder is probed only while it runs.
 
 `--egress`, `--no-peers`, and `--publish` place the container as they
 place an [`agent`](#agent) session, and the check never carries a

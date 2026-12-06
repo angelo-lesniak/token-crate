@@ -311,14 +311,49 @@ class LifecycleTests(unittest.TestCase):
 # so the test opens nothing beyond loopback, and fails a listen elsewhere.
 # FAKE_CIDR gives the container that one address and subnet instead of
 # the machine's, where loopback's 127.0.0.0/8 holds the test's target.
+# FAKE_NETWORKS (`interface=address/bits,...`, `lo` internal) gives it
+# several, and FAKE_ROUTE names the interface of its default route (`!`: the
+# route table cannot be read; empty: it has no default route). FAKE_HOSTS (`name=address,...`) is the
+# engine's resolver; any other name is not found.
 CONTAINER = """
+const dns = require("dns");
+const fs = require("fs");
 const net = require("net");
 const os = require("os");
+if (process.env.FAKE_HOSTS !== undefined) {
+  const hosts = Object.fromEntries(process.env.FAKE_HOSTS.split(",").filter(Boolean).map((e) => e.split("=")));
+  const lookup = dns.lookup;
+  dns.lookup = (name, options, callback) =>
+    net.isIP(name)
+      ? lookup(name, options, callback)
+      : hosts[name]
+        ? callback(null, hosts[name], 4)
+        : callback(Object.assign(new Error(name), { code: "ENOTFOUND" }));
+}
 if (process.env.FAKE_CIDR) {
   const [address] = process.env.FAKE_CIDR.split("/");
   os.networkInterfaces = () => ({
     eth0: [{ address, cidr: process.env.FAKE_CIDR, family: "IPv4", internal: false }],
   });
+}
+if (process.env.FAKE_NETWORKS) {
+  const entries = process.env.FAKE_NETWORKS.split(",").map((entry) => entry.split("="));
+  os.networkInterfaces = () =>
+    Object.fromEntries(
+      entries.map(([name, cidr]) => {
+        const address = cidr.split("/")[0];
+        return [name, [{ address, cidr, family: "IPv4", internal: name === "lo" }]];
+      }),
+    );
+}
+if (process.env.FAKE_ROUTE !== undefined) {
+  const read = fs.readFileSync;
+  fs.readFileSync = (path, ...rest) => {
+    if (path !== "/proc/net/route") return read(path, ...rest);
+    if (process.env.FAKE_ROUTE === "!") throw new Error("EACCES");
+    if (process.env.FAKE_ROUTE === "") return `Iface\tDestination\tGateway\n`;
+    return `Iface\tDestination\tGateway\n${process.env.FAKE_ROUTE}\t00000000\t0102007F\n`;
+  };
 }
 const listen = net.Server.prototype.listen;
 net.Server.prototype.listen = function (port, host, ...rest) {
@@ -345,14 +380,14 @@ def run_forwarder(test: unittest.TestCase, target: str, pairs: str, **extra: str
 
 @unittest.skipUnless(shutil.which("node"), "node is required to run the forwarder")
 class ForwarderTests(unittest.TestCase):
-    def start(self, **extra: str) -> None:
+    def start(self, target: str = "127.0.1.3", at: str = "127.0.1.3", **extra: str) -> None:
         self.port = free_port()
         # The target: an echo server on its own address, on the port the
         # forwarder listens on as well.
-        self.session = socket.create_server(("127.0.1.3", self.port))
+        self.session = socket.create_server((at, self.port))
         self.addCleanup(self.session.close)
         threading.Thread(target=self.echo, daemon=True).start()
-        self.forwarder = run_forwarder(self, "127.0.1.3", f"47000:{self.port}", **extra)
+        self.forwarder = run_forwarder(self, target, f"47000:{self.port}", **extra)
         self.addCleanup(self.stop)
         deadline = time.monotonic() + 10
         while not self.listening():
@@ -419,10 +454,50 @@ class ForwarderTests(unittest.TestCase):
         self.start(FAKE_CIDR="10.89.8.2/24")
         self.assertEqual(self.exchange(b"x"), b"")
 
-    def test_a_target_that_is_not_an_address_is_refused(self) -> None:
-        forwarder = run_forwarder(self, "tokencrate-agent-1", "47000:5000")
-        _, error = forwarder.communicate(timeout=10)
-        self.assertEqual(forwarder.returncode, 2, error)
+    # A model service's forwarder (compose.yaml): eth0 is the default
+    # network with the default route, eth1 is `model`.
+    MODEL = {"FAKE_NETWORKS": "lo=127.0.0.1/8,eth0=127.0.2.9/24,eth1=127.0.1.9/24", "FAKE_ROUTE": "eth0"}
+
+    def test_a_named_target_is_looked_up_for_each_connection(self) -> None:
+        # Its port has no host part.
+        self.start("llama", FAKE_HOSTS="llama=127.0.1.3", **self.MODEL)
+        self.assertEqual(self.exchange(b"x"), b"echo:x")
+        self.assertEqual(self.exchange(b"y"), b"echo:y")
+
+    def test_a_name_is_dialled_only_on_the_network_without_the_default_route(self) -> None:
+        # Whoever answers the name, an upstream resolver while llama is gone
+        # included: a peer on the default network, its gateway (the host on
+        # Docker), loopback (which would loop into the forwarder itself),
+        # and a public address are not dialled, though an echo server waits
+        # at each of the first three.
+        for answer in ("127.0.2.3", "127.0.2.1", "127.0.0.2", "93.184.216.34"):
+            with self.subTest(answer=answer):
+                self.start(
+                    "llama",
+                    at=answer if answer.startswith("127.") else "127.0.1.3",
+                    FAKE_HOSTS=f"llama={answer}",
+                    **self.MODEL,
+                )
+                self.assertEqual(self.exchange(b"x"), b"")
+                self.stop()
+                self.session.close()
+
+    def test_a_name_not_found_or_a_route_table_unread_or_without_a_default_dials_nothing(self) -> None:
+        # Without a default route no interface can be told from `model`,
+        # so a name is dialled nowhere, its answer on `model` included.
+        for extra in ({"FAKE_HOSTS": ""}, {"FAKE_ROUTE": "!"}, {"FAKE_ROUTE": ""}):
+            with self.subTest(**extra):
+                self.start("llama", **{"FAKE_HOSTS": "llama=127.0.1.3", **self.MODEL, **extra})
+                self.assertEqual(self.exchange(b"x"), b"")
+                self.stop()
+                self.session.close()
+
+    def test_a_target_that_is_neither_an_address_nor_a_name_is_refused(self) -> None:
+        for target in ("", "tokencrate_agent", "llama.example.com", "10.89.0.300"):
+            with self.subTest(target=target):
+                forwarder = run_forwarder(self, target, "47000:5000")
+                _, error = forwarder.communicate(timeout=10)
+                self.assertEqual(forwarder.returncode, 2, error)
 
 
 if __name__ == "__main__":

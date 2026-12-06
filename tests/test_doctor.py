@@ -240,7 +240,7 @@ class EvaluateTests(unittest.TestCase):
             failures(evaluate(healthy_facts(engine=broken))),
             [
                 "[fail] Podman 6.2.0 cannot start a rootless container with an NVIDIA CDI device "
-                "(crun: mount_setattr: Operation not permitted); use Podman 6.1"
+                "(crun: mount_setattr: Operation not permitted); use Podman 6.1 or 6.2.1"
             ],
         )
         self.assertEqual(failures(evaluate(healthy_facts(engine=broken, nvidia=None), llama="cpu", judge="cpu")), [])
@@ -952,12 +952,18 @@ elif args[:2] == ["compose", "version"]:
     print("podman-compose version 1.6.0-fake")
 elif args[:1] == ["ps"]:
     print("0123456789ab")
+    print("ba9876543210")
 elif args[:1] == ["inspect"]:
+    # llama, and its forwarder, which publishes the port.
+    forwarder = args[-1] == "ba9876543210"
     print(json.dumps({
         "Config": {"Labels": {
-            "com.docker.compose.project": "tokencrate", "com.docker.compose.service": "llama"
+            "com.docker.compose.project": "tokencrate",
+            "com.docker.compose.service": "llama-forward" if forwarder else "llama",
         }},
-        "NetworkSettings": {"Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "4207"}]}}
+        "NetworkSettings": {
+            "Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "4207"}]} if forwarder else {}
+        }
     }))
 else:
     sys.exit(1)

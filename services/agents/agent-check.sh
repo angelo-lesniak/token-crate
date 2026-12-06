@@ -538,6 +538,14 @@ if [[ -n "$publish_listener" ]]; then
   kill "$publish_listener" 2>/dev/null
 fi
 
+# What the wrapper found outside the container (TOKENCRATE_HOST_FINDINGS,
+# `<ok|fail>|<text>` entries joined by `;`): whether the model services,
+# which download a request's image URLs themselves, can reach anything.
+IFS=';' read -ra host_findings <<<"${TOKENCRATE_HOST_FINDINGS:-}"
+for finding in "${host_findings[@]}"; do
+  report "${finding%%|*}" "${finding#*|}"
+done
+
 printf 'Mounts (path, type):\n'
 awk '$3 != "proc" && $3 != "sysfs" && $3 != "cgroup2" && $3 != "devpts" && $3 != "mqueue" { printf "  %s %s\n", $2, $3 }' /proc/self/mounts
 

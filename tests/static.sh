@@ -179,6 +179,20 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=989 render_compose docker --file compose.yaml \
     --file compose/docker.yaml --file compose/agent-render-node.yaml --file compose/agent-render-group.yaml \
     --profile agent-pi --profile ui
+  # llama-server downloads a request's image URLs itself: each model service,
+  # on every backend, sits on internal networks alone.
+  for files in 'compose/llama-cuda.yaml compose/judge-cuda.yaml' 'compose/llama-rocm.yaml compose/judge-vulkan.yaml' ''; do
+    # shellcheck disable=SC2086
+    TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 docker compose --file compose.yaml \
+      ${files:+--file ${files% *} --file ${files#* }} --file compose/docker.yaml --profile judge --env-file pins.env \
+      config --format json 2>/dev/null | "$python_bin" -c '
+import json, sys
+config = json.load(sys.stdin)
+for name in ("llama", "judge"):
+    joined = config["services"][name]["networks"]
+    assert all(config["networks"][network].get("internal") for network in joined), (name, joined)
+' || { printf 'static: a model service sits on a network with a route out (%s)\n' "${files:-cpu}" >&2; exit 1; }
+  done
   # A session on its own network beside its proxy (tests/podman-compose.sh
   # checks the same placements with the other parser, in order): each
   # service joins exactly the networks named, by their Compose keys.
@@ -212,6 +226,12 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     placed session-proxy 'default session' "${base[@]}" --file compose/session-proxy.yaml --profile session-proxy
     placed session-proxy 'agents session' "${base[@]}" --file compose/session-proxy.yaml \
       --file compose/session-proxy-offline.yaml --profile session-proxy
+    # The model services on internal networks alone, their forwarders on
+    # the default network and `model`.
+    placed llama 'agents dashboard model ui' "${base[@]}"
+    placed judge 'agents model ui' "${base[@]}" --profile judge
+    placed llama-forward 'default model' "${base[@]}"
+    placed judge-forward 'default model' "${base[@]}" --profile judge
   )
 fi
 

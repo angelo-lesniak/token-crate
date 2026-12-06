@@ -8,6 +8,7 @@ lines it drives."""
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -111,6 +112,20 @@ class AgentCheckTests(unittest.TestCase):
         env.update(extra)
         result = subprocess.run(["bash", str(CHECK)], env=env, capture_output=True, text=True, check=False)
         return result.stdout
+
+    def test_the_wrappers_findings_are_reported_and_counted(self) -> None:
+        # The model services' own route out is judged outside the container.
+        findings = (
+            "ok|llama resolves no public name (example.com);"
+            "fail|judge: the resolver check did not run (getent exited 126)"
+        )
+        lines = self.run_check(TOKENCRATE_HOST_FINDINGS=findings)
+        self.assertIn("[ok] llama resolves no public name (example.com)\n", lines)
+        self.assertIn("[fail] judge: the resolver check did not run (getent exited 126)\n", lines)
+        before = self.run_check()
+        self.assertNotIn("public name", before)
+        count = re.compile(r"completed with (\d+) failure")
+        self.assertEqual(int(count.search(lines)[1]), int(count.search(before)[1]) + 1)
 
     def test_the_gateway_on_docker(self) -> None:
         # No gateway: the isolated network. Any gateway: a failure, answering or not.

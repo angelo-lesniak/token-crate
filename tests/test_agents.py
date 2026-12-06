@@ -27,17 +27,26 @@ LLAMA_ADDRESS = "10.89.0.3"
 
 def llama_on_default_network(engine: mock.MagicMock) -> None:
     """The mocked engine's running llama container answers LLAMA_ADDRESS on
-    the default network; every other container keeps the return value a
-    test gives network_address."""
+    the default network, at its forwarder's address (llama-forward); every
+    other service and container keeps the return value a test gives
+    container_ids and network_address."""
     engine.running_llama_id.return_value = "llama-id"
+    engine.container_ids.side_effect = lambda service, **_: (
+        [f"{service}-id"] if service in ("llama", "llama-forward") else mock.DEFAULT
+    )
     engine.network_address.side_effect = lambda cid, network: (
-        LLAMA_ADDRESS if (cid, network) == ("llama-id", "default") else mock.DEFAULT
+        LLAMA_ADDRESS if (cid, network) == ("llama-forward-id", "default") else mock.DEFAULT
     )
 
 
 def other_addresses(engine: mock.MagicMock) -> list:
     """The network_address calls besides the one for llama's address."""
-    return [call for call in engine.network_address.call_args_list if call.args[0] != "llama-id"]
+    return [call for call in engine.network_address.call_args_list if call.args[0] != "llama-forward-id"]
+
+
+def judge_lookups(engine: mock.MagicMock) -> list:
+    """The container_ids calls for the judge and its forwarder."""
+    return [call for call in engine.container_ids.call_args_list if call.args[0].startswith("judge")]
 
 
 class ProjectDirectoryTests(unittest.TestCase):
@@ -334,10 +343,11 @@ class LaunchTests(unittest.TestCase):
         self.prepared = mock.patch("tokencrate.session.prepare", return_value={"TOKENCRATE_PROFILE": "p"})
         self.prepared.start()
         self.addCleanup(self.prepared.stop)
-        # The sweep before each start has tests of its own (tests/test_stale.py).
-        swept = mock.patch("tokencrate.stale.sweep")
-        swept.start()
-        self.addCleanup(swept.stop)
+        # The sweep before each start has tests of its own (tests/test_stale.py),
+        # and so do the model services' findings (SessionProxyTests).
+        for patched in (mock.patch("tokencrate.stale.sweep"), mock.patch("tokencrate.agents.model_findings")):
+            patched.start()
+            self.addCleanup(patched.stop)
 
     def run_arguments(self, index: int) -> tuple[str, ...]:
         return self.engine.compose.call_args_list[index].args
@@ -477,7 +487,7 @@ class LaunchTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             launch = session.plan(self.settings, self.engine, None, "omp", "", self.scratch.project, egress="all")
         launch.run(self.engine, "tokencrate-agent-000000000000")
-        self.engine.network_address.assert_called_once_with("llama-id", "default")
+        self.engine.network_address.assert_called_once_with("llama-forward-id", "default")
         compose = self.engine.compose.call_args.kwargs
         self.assertEqual(compose["overlays"], ("agent-egress", "agent-llama"))
         self.assertEqual(compose["TOKENCRATE_LLAMA_ADDRESS"], LLAMA_ADDRESS)
@@ -496,7 +506,7 @@ class LaunchTests(unittest.TestCase):
                 self.engine.network_address.return_value = address
                 with (
                     contextlib.redirect_stderr(io.StringIO()),
-                    self.assertRaisesRegex(TokenCrateError, "llama container has no IPv4 address on the default"),
+                    self.assertRaisesRegex(TokenCrateError, "llama service has no IPv4 address on the default"),
                 ):
                     session.plan(self.settings, self.engine, None, "omp", "", self.scratch.project, egress="all")
 
@@ -689,9 +699,10 @@ class RenderNodeTests(unittest.TestCase):
 
 
 class JudgeAddressTests(unittest.TestCase):
-    """A start with a route out reaches the judge by its address on the
-    default network, never by name, and only while the judge runs; against
-    a mocked engine, with the pre-flight proper mocked as in LaunchTests."""
+    """A start with a route out reaches the judge by its forwarder's address
+    on the default network, never by name, and only while the judge runs;
+    against a mocked engine, with the pre-flight proper mocked as in
+    LaunchTests. The judge and its forwarder share one mocked ID."""
 
     def setUp(self) -> None:
         self.scratch = Scratch()
@@ -726,7 +737,7 @@ class JudgeAddressTests(unittest.TestCase):
 
     def test_an_egress_start_gets_the_judge_address_on_the_default_network(self) -> None:
         self.assertEqual(self.judge_arguments(egress="all"), ["TOKENCRATE_JUDGE_URL=http://10.89.0.4:8080"])
-        self.engine.container_ids.assert_called_once_with("judge")
+        self.assertEqual(judge_lookups(self.engine), [mock.call("judge"), mock.call("judge-forward")])
         self.assertEqual(other_addresses(self.engine), [mock.call("judge-id", "default")])
         # A browser UI with the judge feature and a route out is planned the same way.
         ui = mock.Mock(ui=mock.Mock(state=".ui-state"), render_node="")
@@ -735,7 +746,7 @@ class JudgeAddressTests(unittest.TestCase):
 
     def test_an_offline_start_keeps_the_name_and_asks_the_engine_nothing(self) -> None:
         self.assertEqual(self.judge_arguments(), [])
-        self.engine.container_ids.assert_not_called()
+        self.assertEqual(judge_lookups(self.engine), [])
 
     def test_without_a_running_judge_the_overlay_leaves_the_url_empty(self) -> None:
         for change, expected_engine_call in (
@@ -749,7 +760,7 @@ class JudgeAddressTests(unittest.TestCase):
                 if expected_engine_call:
                     self.engine.container_ids.return_value = []
                 self.assertEqual(self.judge_arguments(egress="all", **change), [])
-                self.assertEqual(self.engine.container_ids.called, expected_engine_call)
+                self.assertEqual(bool(judge_lookups(self.engine)), expected_engine_call)
 
     def test_only_an_ipv4_address_becomes_a_url(self) -> None:
         for address in ("", "judge", "judge.lan", "fe80::1", "10.89.0.4:8080", "10.89.0.256"):
@@ -1173,14 +1184,18 @@ class SessionProxyTests(unittest.TestCase):
         self.engine.name = "podman"
         self.engine.settings.project_name = "tokencrate"
         self.engine.network_subnets.return_value = ["10.90.0.0/24"]
-        self.engine.network_document.return_value = {"network_interface": "podman9"}
+        self.engine.network_document.return_value = {"network_interface": "podman9", "internal": True}
         self.engine.bridge_forwarding.return_value = ("0", "")
         self.engine.container_state.return_value = "running"
         self.engine.command.return_value = mock.Mock(returncode=0, stdout="", stderr=LISTENING)
         self.engine.network_gateway.return_value = "10.90.0.1"
         self.engine.container_ids.return_value = ["judge-id"]
-        addresses = {("llama-id", "default"): "10.89.0.3", ("llama-id", "agents"): "10.89.1.3"}
-        addresses |= {("judge-id", "default"): "10.89.0.4", ("judge-id", "agents"): "10.89.1.4"}
+        # The model services' forwarders hold their addresses on the default network.
+        self.engine.container_ids.side_effect = lambda service, **_: (
+            [f"{service}-id"] if service.endswith("-forward") else mock.DEFAULT
+        )
+        addresses = {("llama-forward-id", "default"): "10.89.0.3", ("llama-id", "agents"): "10.89.1.3"}
+        addresses |= {("judge-forward-id", "default"): "10.89.0.4", ("judge-id", "agents"): "10.89.1.4"}
         addresses |= {("hindsight-id", "agents"): "10.89.1.5", ("hindsight-id", "memory"): "10.89.3.2"}
         self.engine.running_llama_id.return_value = "llama-id"
         self.engine.network_address.side_effect = lambda cid, network: addresses.get((cid, network), "10.90.0.2")
@@ -1321,6 +1336,49 @@ class SessionProxyTests(unittest.TestCase):
                 self.plan(egress=egress, no_peers=True)
         self.engine.create_network.assert_not_called()
         self.engine.compose.assert_not_called()
+
+    def test_the_check_judges_whether_the_model_services_can_download(self) -> None:
+        # llama-server downloads a request's image URLs itself. Only internal
+        # networks and getent's "not found" (2) pass; a probe that could not
+        # run fails.
+        answers = {
+            ("llama-id", "getent"): (2, ""),
+            ("judge-id", "getent"): (0, "93.184.215.14 example.com\n"),
+        }
+        networks = {"llama-id": ["agents", "model"], "judge-id": ["agents", "default"]}
+        self.engine.container_ids.side_effect = lambda service: [f"{service}-id"]
+        self.engine.network_document.side_effect = lambda network, **_: {"Internal": network != "default"}
+        self.engine.container_networks.side_effect = lambda id_: {f"tokencrate_{name}": {} for name in networks[id_]}
+        self.engine.command.side_effect = lambda *args, **kwargs: mock.Mock(
+            returncode=answers[args[1:3]][0], stdout=answers[args[1:3]][1]
+        )
+        self.assertEqual(
+            agents.model_findings(self.engine).split(";"),
+            [
+                "ok|llama sits on internal networks alone (tokencrate_agents, tokencrate_model)",
+                "ok|llama resolves no public name (example.com)",
+                "fail|judge sits on tokencrate_default, which has a route out",
+                "fail|judge resolves a public name (example.com), so it can download image URLs",
+            ],
+        )
+        self.assertEqual(
+            self.engine.command.call_args_list[0].args, ("exec", "llama-id", "getent", "hosts", "example.com")
+        )
+        # Networks it cannot read, an image without getent, or an exec that
+        # failed, prove nothing.
+        self.engine.container_ids.side_effect = lambda service: ["llama-id"] if service == "llama" else []
+        self.engine.container_networks.side_effect = lambda found: {}
+        self.engine.command.side_effect = lambda *args, **kwargs: mock.Mock(returncode=126, stdout="")
+        self.assertEqual(
+            agents.model_findings(self.engine).split(";"),
+            [
+                "fail|llama: its networks could not be read",
+                "fail|llama: the resolver check did not run (getent exited 126)",
+            ],
+        )
+        # Without the model server nothing runs, and there is nothing to judge.
+        self.engine.container_ids.side_effect = lambda service: []
+        self.assertEqual(agents.model_findings(self.engine), "")
 
     def test_an_offline_session_without_peers_needs_the_model_server(self) -> None:
         # Its relay is its only peer; without the model server it would
@@ -1529,8 +1587,13 @@ class SessionProxyTests(unittest.TestCase):
                 "NetworkSettings": {"Networks": {"tokencrate_session-x": {"IPAddress": address}}},
             }
 
-        self.engine.container_ids.side_effect = lambda service: [f"{service}-id"] if service == "llama" else []
-        self.engine.command.side_effect = lambda *args, **kwargs: mock.Mock(returncode=0, stdout="", stderr=LISTENING)
+        self.engine.container_ids.side_effect = lambda service: (
+            [f"{service}-id"] if service in ("llama", "llama-forward") else []
+        )
+        self.engine.container_networks.return_value = {"tokencrate_agents": {}, "tokencrate_model": {}}
+        self.engine.command.side_effect = lambda *args, **kwargs: mock.Mock(
+            returncode=2 if "getent" in args else 0, stdout="", stderr=LISTENING
+        )
         self.engine.containers.return_value = [
             item("tokencrate-proxy-agent-check-own", "session-proxy", "10.90.0.2"),
             item("tokencrate-proxy-agent-b", "session-proxy", "10.90.1.2"),
@@ -1561,6 +1624,9 @@ class SessionProxyTests(unittest.TestCase):
                 "TOKENCRATE_PEER_TARGETS=tokencrate-agent-b:1 10.90.1.3:1 proxy:tokencrate-proxy-agent-b:3128 "
                 "proxy:10.90.1.2:3128 proxy:10.90.1.2:8080 proxy:10.90.1.2:8081 proxy:10.90.1.2:8888",
                 "TOKENCRATE_PUBLISH_PEERS=",
+                "TOKENCRATE_HOST_FINDINGS=ok|llama sits on internal networks alone "
+                "(tokencrate_agents, tokencrate_model);"
+                "ok|llama resolves no public name (example.com)",
             ],
         )
         self.engine.remove_network.assert_called_once_with("session-agent-check-own")

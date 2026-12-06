@@ -6,8 +6,8 @@
 // once it is back; three such failures with no answer in between count as no
 // judge, so an absent or hung one costs three attempts and not one per check.
 // Before every question, /v1/models must name kev-4b: an address on the
-// default network can pass to another container when the judge is
-// recreated, and a server that answers with other models is not the judge
+// default network can pass to another container when the judge's
+// forwarder is recreated, and a server that answers with other models is not the judge
 // and is not asked again; one still loading (503) is asked at the next check.
 // The first failure, and giving up after three, are recorded once each as a
 // `judge` entry in the session file, which the model never reads; `onOff`

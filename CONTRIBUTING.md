@@ -316,6 +316,15 @@ against its reason.
   Docker publishes ports from internal networks, if a published app
   needs a `Host` check, or if a session must not share its network with
   a container that has a route out.
+- **The model services sit on internal networks alone, each behind a
+  forwarder.** llama-server downloads an image URL that a chat request
+  names, and no option turns that off, so the containers that receive
+  every conversation get no route out. Docker publishes no port of a
+  container on internal networks alone, so `llama-forward` and
+  `judge-forward` (`compose.yaml`) carry their requests from the default
+  network ([Networks](docs/privacy.md#networks)). Reconsider if
+  llama-server gets an option that turns URL downloads off, or if a
+  forwarder slows or breaks long requests.
 - **Sessions and UIs start with `compose run`, under fixed names.** One
   Compose core carries the hardening, mounts, keys file, and egress
   overlay for every container. Reconsider if a provider stops honoring

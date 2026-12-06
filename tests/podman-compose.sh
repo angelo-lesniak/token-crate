@@ -119,8 +119,8 @@ TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=keep-groups r
   --profile agent-pi --profile ui
 
 # Network placement: agents join only the internal network unless the egress
-# overlay is added; llama joins the published default network and the agents
-# network, with a GPU device only through a device overlay.
+# overlay is added; llama joins internal networks alone, with a GPU device
+# only through a device overlay.
 podman_files=(--file compose.yaml --file compose/llama-cuda.yaml --file compose/judge-cuda.yaml --file compose/podman.yaml
   --env-file pins.env)
 # Arguments of the `run` itself (before the service), as `agent --cloud`
@@ -358,20 +358,11 @@ grep -Fq -- '--read-only' "$network_log" \
 grep -Fq -- 'keep-id' "$network_log" \
   || { printf 'podman-compose compatibility: hindsight does not use keep-id\n' >&2; exit 1; }
 
-# The judge server: the agents, ui, and default networks (sessions with a
-# route out reach it there by address), read-only, keep-id, and the GPU
-# device only through a device overlay.
+# The judge server: the model, agents, and ui networks, internal all
+# (sessions with a route out reach it through judge-forward), read-only,
+# keep-id, and the GPU device only through a device overlay.
 run_logged judge "${podman_files[@]}" --profile judge
-grep -Fq -- '--network=tokencrate_agents' "$network_log" \
-  || { printf 'podman-compose compatibility: judge does not join the agents network\n' >&2; exit 1; }
-grep -Eq -- '--network=tokencrate_ui(:|$| )' "$network_log" \
-  || { printf 'podman-compose compatibility: judge does not join the ui network\n' >&2; exit 1; }
-grep -Fq -- '--network=tokencrate_default' "$network_log" \
-  || { printf 'podman-compose compatibility: judge does not join the default network\n' >&2; exit 1; }
-if grep -Eq -- '--network=tokencrate_(ui-publish|dashboard|dashboard-publish)' "$network_log"; then
-  printf 'podman-compose compatibility: judge joined a network other than agents, ui, and default\n' >&2
-  exit 1
-fi
+networks judge model agents ui
 grep -Fq -- '--read-only' "$network_log" \
   || { printf 'podman-compose compatibility: judge is not read-only\n' >&2; exit 1; }
 grep -Fq -- 'keep-id' "$network_log" \
@@ -380,7 +371,12 @@ grep -Fq -- '--device' "$network_log" \
   || { printf 'podman-compose compatibility: judge has no GPU device with the CUDA overlay\n' >&2; exit 1; }
 grep -Fq -- '--entrypoint' "$network_log" \
   || { printf 'podman-compose compatibility: judge keeps the router entrypoint\n' >&2; exit 1; }
+# llama-server downloads a request's image URLs itself: each model service,
+# on every backend, sits on internal networks alone.
+run_logged llama "${podman_files[@]}"
+networks llama model agents ui dashboard
 run_logged judge --file compose.yaml --file compose/podman.yaml --env-file pins.env --profile judge
+networks judge model agents ui
 if grep -Fq -- '--device' "$network_log"; then
   printf 'podman-compose compatibility: judge has a GPU device without a device overlay\n' >&2
   exit 1
@@ -395,7 +391,9 @@ test "$(grep -o -- '--device [^ ]*' "$network_log" | tr '\n' ' ')" = '--device /
   || { printf 'podman-compose compatibility: llama on Vulkan does not get the render node alone\n' >&2; exit 1; }
 grep -Fq -- '--group-add keep-groups' "$network_log" \
   || { printf 'podman-compose compatibility: the render-group overlay kept no groups for llama\n' >&2; exit 1; }
+networks llama model agents ui dashboard
 run_logged judge "${amd_files[@]}" --profile judge
+networks judge model agents ui
 test "$(grep -o -- '--device [^ ]*' "$network_log" | tr '\n' ' ')" = '--device /dev/kfd --device /dev/dri/renderD128 ' \
   || { printf 'podman-compose compatibility: the ROCm judge does not get /dev/kfd and the render node\n' >&2; exit 1; }
 if grep -Fq -- '--group-add' "$network_log"; then
@@ -412,10 +410,7 @@ test "$llama_tag" = "LLAMA_CPP_TAG=$(sed -n 's/^LLAMA_CPP_VULKAN_TAG=//p' pins.e
   || { printf 'podman-compose compatibility: the Vulkan build ends with %s\n' "$llama_tag" >&2; exit 1; }
 
 run_logged llama "${podman_files[@]}"
-grep -Fq -- '--network=tokencrate_default' "$network_log" \
-  || { printf 'podman-compose compatibility: llama does not join the default network\n' >&2; exit 1; }
-grep -Fq -- '--network=tokencrate_agents' "$network_log" \
-  || { printf 'podman-compose compatibility: llama does not join the agents network\n' >&2; exit 1; }
+networks llama model agents ui dashboard
 grep -Fq -- '--device' "$network_log" \
   || { printf 'podman-compose compatibility: llama has no GPU device with the CUDA overlay\n' >&2; exit 1; }
 grep -Fq -- 'keep-id' "$network_log" \
@@ -529,5 +524,16 @@ if [[ "$(grep -o -- '-p ' "$network_log" | wc -l)" != 1 ]]; then
   printf 'podman-compose compatibility: port-forward published a port the run did not name\n' >&2
   exit 1
 fi
+
+# The model services' forwarders: the default network first, then `model`,
+# hardened, with IPv4 forwarding off, each naming its service.
+for service in llama judge; do
+  run_logged "$service-forward" "${podman_files[@]}" --profile judge
+  networks "$service-forward" default model
+  has "$service-forward is not read-only" '--read-only'
+  has "$service-forward does not use keep-id" 'keep-id'
+  has "$service-forward forwards IPv4" '--sysctl[= ]net\.ipv4\.ip_forward=0( |$)'
+  has "$service-forward does not forward to $service" "(-e|--env)[ =]TOKENCRATE_PUBLISH_TARGET=$service( |$)"
+done
 
 printf 'TokenCrate podman-compose 1.6 compatibility checks passed.\n'

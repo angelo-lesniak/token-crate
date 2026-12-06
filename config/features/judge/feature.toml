@@ -3,8 +3,8 @@ description = "Advice from Kev-4B on the judge service (LLM_JUDGE_SERVER=true): 
 # judge/ asks $TOKENCRATE_JUDGE_URL/v1/systemone directly, with no
 # models.json entry, so the judge never appears as a model to pick. The
 # variable is http://judge:8080 in an offline session; a session or UI with
-# a route out gets the judge's address on the default network from the
-# wrapper, a terminal session with a session proxy the proxy's judge relay
+# a route out gets the address of the judge's forwarder (judge-forward) on
+# the default network from the wrapper, a terminal session with a session proxy the proxy's judge relay
 # (port 8081), or an empty variable when the service is not running, and
 # the extension then registers nothing. The checks run in every session
 # without a route out of its own (services/agents/agent-check.sh), so the

@@ -35,7 +35,7 @@ from .engine import (
 )
 from .env import CLOUD_ONLY_HINT, HostPath, Settings
 from .names import NAME_RE, parse_list
-from .runtime import JUDGE_MEMORY_GIB
+from .runtime import FORWARDERS, JUDGE_MEMORY_GIB
 
 DEFAULT_GPU_DEVICE = "nvidia.com/gpu=all"
 # What the driver's reserve and a desktop take of an idle card, rounded up:
@@ -354,7 +354,9 @@ def gather(settings: Settings) -> HostFacts:
         allowlist_problem=_allowlist_problem(settings),
         port=settings.port,
         port_in_use=bool(loopback_bind_error(settings.port)),
-        own_container_holds_port=any(_service(item) == "llama" and publishes(item, settings.port) for item in running),
+        own_container_holds_port=any(
+            _service(item) == FORWARDERS["llama"] and publishes(item, settings.port) for item in running
+        ),
         own_model_service_running=any(_service(item) in ("llama", "judge") for item in running),
         memory_server=settings.memory_server,
         uid=os.getuid(),
@@ -455,7 +457,7 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
             Finding(
                 "fail",
                 f"Podman {PODMAN_CDI_BROKEN} cannot start a rootless container with an NVIDIA CDI device "
-                "(crun: mount_setattr: Operation not permitted); use Podman 6.1",
+                "(crun: mount_setattr: Operation not permitted); use Podman 6.1 or 6.2.1",
             )
         )
     if engine.keeps_cdi:

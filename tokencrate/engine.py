@@ -431,7 +431,7 @@ class Engine:
 
     def require_port(self, name: str, port: str) -> None:
         """Accept an occupied port only when the named service or container
-        publishes it (llama is one service; a UI forwarder is one container
+        publishes it (llama-forward is one service; a UI forwarder is one container
         of the shared `ui-forward` service); an empty name accepts none."""
         for item in self.containers(all_states=False):
             if publishes(item, port):
@@ -496,20 +496,22 @@ class Engine:
                 return str(gateway)
         return ""
 
-    def network_address(self, container_id: str, network: str) -> str:
-        """The IPv4 address of a container on one Compose network of this
-        project (`NetworkSettings.Networks[<project>_<network>].IPAddress`
-        on both engines), or an empty string when it is not attached there
-        or the engine no longer knows it."""
+    def container_networks(self, container_id: str) -> dict:
+        """A container's networks by full name (`NetworkSettings.Networks`
+        on both engines), empty when the engine no longer knows it."""
         result = self.command(
             "inspect", "--format", "{{json .NetworkSettings.Networks}}", container_id, capture=True, check=False
         )
-        if result.returncode != 0:
-            return ""
         try:
-            networks = json.loads(result.stdout) or {}
+            return (json.loads(result.stdout or "null") or {}) if result.returncode == 0 else {}
         except json.JSONDecodeError:
-            return ""
+            return {}
+
+    def network_address(self, container_id: str, network: str) -> str:
+        """The IPv4 address of a container on one Compose network of this
+        project (`<project>_<network>`), or an empty string when it is not
+        attached there or the engine no longer knows it."""
+        networks = self.container_networks(container_id)
         return str((networks.get(f"{self.settings.project_name}_{network}") or {}).get("IPAddress") or "")
 
     def network_subnets(self, network: str) -> list[str]:

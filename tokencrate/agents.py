@@ -108,6 +108,43 @@ def peer_targets(engine: Engine, own: str) -> str:
     return " ".join(targets)
 
 
+def model_findings(engine: Engine) -> str:
+    """What the running model services find when llama-server downloads a
+    request's image URL itself, which no switch turns off: every network
+    they sit on is internal, and no public name resolves (getent's status
+    2, not found). Checked from outside, since a request cannot tell a
+    refused download from a missing image. A probe that could not run
+    fails. `<ok|fail>|<text>` entries joined by `;` for the check
+    (TOKENCRATE_HOST_FINDINGS)."""
+
+    def internal(network: str) -> bool:
+        # A network of another Compose project is no network of this one.
+        document = engine.network_document(network.removeprefix(f"{engine.settings.project_name}_"), missing_ok=True)
+        return bool((document or {}).get("Internal", (document or {}).get("internal")))
+
+    findings = []
+    for service in ("llama", "judge"):
+        ids = engine.container_ids(service)
+        if len(ids) != 1:
+            continue
+        networks = sorted(engine.container_networks(ids[0]))
+        routed = [network for network in networks if not internal(network)]
+        if not networks:
+            findings.append(f"fail|{service}: its networks could not be read")
+        elif routed:
+            findings.append(f"fail|{service} sits on {', '.join(routed)}, which has a route out")
+        else:
+            findings.append(f"ok|{service} sits on internal networks alone ({', '.join(networks)})")
+        found = engine.command("exec", ids[0], "getent", "hosts", "example.com", capture=True, check=False)
+        if found.returncode == 2:
+            findings.append(f"ok|{service} resolves no public name (example.com)")
+        elif found.returncode == 0:
+            findings.append(f"fail|{service} resolves a public name (example.com), so it can download image URLs")
+        else:
+            findings.append(f"fail|{service}: the resolver check did not run (getent exited {found.returncode})")
+    return ";".join(findings)
+
+
 def agent_check(
     settings: Settings,
     engine: Engine,
@@ -130,7 +167,8 @@ def agent_check(
     engine name, the start's access, the session proxy's address, the
     gateway of the network the agent sits on, the UI peers
     (`uis.peer_targets`), and the other sessions (`peer_targets`) go in
-    from here, because the container cannot tell a gateway from a peer.
+    from here, because the container cannot tell a gateway from a peer;
+    so do the model services' own findings (`model_findings`).
     The check holds the stack lock while it runs: it is short, and a
     `down` meanwhile would turn into a finding.
 
@@ -217,6 +255,8 @@ def agent_check(
                     f"TOKENCRATE_PEER_TARGETS={peer_targets(engine, proxy.container if proxy else '')}",
                     "-e",
                     f"TOKENCRATE_PUBLISH_PEERS={publish.peer_targets(engine)}",
+                    "-e",
+                    f"TOKENCRATE_HOST_FINDINGS={model_findings(engine)}",
                     proxy=proxy,
                     command=("/usr/local/bin/tokencrate-agent-check",),
                     no_deps=True,

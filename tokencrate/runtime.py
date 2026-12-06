@@ -25,6 +25,10 @@ STOPPED_STATES = ("exited", "dead", "stopped", "restarting", "removing", "remove
 LOAD_GRACE_POLLS = 3
 # On a session proxy (compose.yaml): the model server's address it relays to.
 LLAMA_ADDRESS_LABEL = "io.tokencrate.llama-address"
+# What carries each model service's traffic on the default network, and
+# for llama publishes its port (compose.yaml): the model services sit on
+# internal networks alone.
+FORWARDERS = {"llama": "llama-forward", "judge": "judge-forward"}
 
 
 # What `init` writes: `.env.example` stays the defaults layer, so a setting
@@ -140,7 +144,7 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     removes the container and the wait reports that."""
     # The ports are judged first so a taken one fails before the build,
     # and again under the lock, which is the judgement that counts.
-    engine.require_port("llama", settings.port)
+    engine.require_port(FORWARDERS["llama"], settings.port)
     if settings.dashboard:
         if settings.dashboard_port == settings.port:
             raise TokenCrateError("LLM_DASHBOARD_PORT must differ from LLM_PORT")
@@ -180,7 +184,8 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     else:
         engine.compose("build", "llama", model_overlays=True, **extra)
     with engine.lock("up"):
-        engine.require_port("llama", settings.port)
+        engine.require_port(FORWARDERS["llama"], settings.port)
+        remove_stopped(engine, "llama")
         engine.compose("up", "--no-build", "--detach", "llama", model_overlays=True, **extra)
         engine.record_stack()
     # Doctor judged the card against the default profile beside the judge,
@@ -196,21 +201,34 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         print(f"Memory server started for agent pi --memory (its database is under {settings.agents_dir}/hindsight)")
     if settings.judge_server:
         with engine.lock("up"):
+            remove_stopped(engine, "judge")
             engine.compose("up", "--no-build", "--detach", "judge", compose_profiles=("judge",), model_overlays=True)
         wait_for_judge(engine, timeout)
         print(f"Judge service ready for the judge feature (Kev-4B, weights {JUDGE_WEIGHTS})")
 
 
+def remove_stopped(engine: Engine, service: str) -> None:
+    """Remove a stopped container of a model service before `up` starts it:
+    podman-compose recreates a changed forwarder with its running
+    dependents alone, but removes the stopped ones too and then starts
+    a container it no longer has. `up` creates the service again."""
+    stopped = set(engine.container_ids(service, all_states=True)) - set(engine.container_ids(service))
+    engine.remove_containers([{"Id": container} for container in sorted(stopped)])
+
+
 def warn_about_stale_llama_entries(engine: Engine) -> None:
     """Name the running sessions and UIs whose hosts entry for `llama`
-    (compose/agent-llama.yaml) holds another address than the running
-    server's, as after `up` recreated it, and the session proxies that
+    (compose/agent-llama.yaml) holds another address than llama-forward's
+    on the default network, as after `up` recreated that forwarder, and
+    the session proxies that
     relay to such an address (their label; an offline relay names the
     server and holds none): that address can pass to another container on
     the default network, which would receive their conversations. An
     entry that names a session proxy is its relay. `up` warns and starts
     anyway, since the sessions belong to the user."""
-    address = engine.network_address(engine.running_llama_id(), "default")
+    engine.running_llama_id()
+    forwarder = engine.container_ids(FORWARDERS["llama"])
+    address = engine.network_address(forwarder[0], "default") if len(forwarder) == 1 else ""
     running = engine.containers(all_states=False)
     relays = {
         held
@@ -230,8 +248,8 @@ def warn_about_stale_llama_entries(engine: Engine) -> None:
     )
     if stale:
         warn(
-            f"llama is at {address} now, but these sessions and session proxies still send to its old address, "
-            f"which another container may take: {', '.join(stale)}; end each and start it again "
+            f"llama is at {address} (llama-forward) now, but these sessions and session proxies still send to its "
+            f"old address, which another container may take: {', '.join(stale)}; end each and start it again "
             "(a UI: ui stop <name>, then ui <name> with its flags)"
         )
 
@@ -257,7 +275,10 @@ def stop_stack(engine: Engine) -> None:
     config, then the stack record, so the next `up` may choose its engine."""
     with engine.lock("down"):
         owned = engine.containers()
-        engine.remove_containers(owned)
+        # podman-compose turns depends_on into --requires, and Podman
+        # refuses to remove a container that another one requires.
+        required = {dependency for item in owned for dependency in item.get("Dependencies") or ()}
+        engine.remove_containers(sorted(owned, key=lambda item: item["Id"] in required))
         pods = sorted({item["Pod"] for item in owned if item.get("Pod")})
         if engine.name == "podman" and pods:
             engine.command("pod", "rm", *pods)
@@ -291,7 +312,7 @@ def require_isolated_networks(engine: Engine) -> None:
     itself, which creates the network again."""
     again = "up" if engine.settings.model_server else "start the session again"
     rebuild = f"Run: bash bin/tokencrate down, then {again}"
-    for network in ("agents", "ui", "dashboard", "memory", "filtered"):
+    for network in ("agents", "ui", "dashboard", "memory", "filtered", "model"):
         document = engine.network_document(network, missing_ok=True)
         if document is None:
             continue

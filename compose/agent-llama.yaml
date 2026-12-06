@@ -2,8 +2,8 @@
 # out and the local model server. Off the internal networks the bare name
 # `llama` could resolve outside through the host's resolver, and whoever
 # answered would receive the conversation, so the name is a hosts entry
-# with the address the wrapper read at start, also when the server stops
-# during the session.
+# with the address the wrapper read at start (llama-forward's, or the
+# session proxy's relay), also when the server stops during the session.
 services:
   agent-pi:
     extra_hosts: &llama ["llama:${TOKENCRATE_LLAMA_ADDRESS:?set by bin/tokencrate}"]

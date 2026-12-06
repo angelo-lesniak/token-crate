@@ -203,18 +203,27 @@ def service_address(engine: Engine, service: str, network: str) -> str:
     return address
 
 
+def model_address(engine: Engine, service: str, network: str) -> str:
+    """The IPv4 address at which a running model service (llama, judge)
+    answers on one network, else empty: its own on an internal network,
+    and on the default network, where it does not sit, its forwarder's
+    (`runtime.FORWARDERS`)."""
+    if network != "default":
+        return service_address(engine, service, network)
+    return service_address(engine, runtime.FORWARDERS[service], network) if engine.container_ids(service) else ""
+
+
 def llama_address(engine: Engine, network: str = "default") -> str:
-    """The model server's address on the default network, for a session
-    with a route out: compose/agent-llama.yaml makes it the hosts entry of
-    the server's name, so no resolver sees the name. A session proxy
-    relays to its address on the network the proxy shares with it."""
-    address = engine.network_address(engine.running_llama_id(), network)
-    try:
-        ipaddress.IPv4Address(address)
-    except ValueError:
+    """The model server's address for a session with a route out:
+    compose/agent-llama.yaml makes it the hosts entry of the server's
+    name, so no resolver sees the name. A session proxy relays to its
+    address on the network the proxy shares with it (`model_address`)."""
+    engine.running_llama_id()
+    address = model_address(engine, "llama", network)
+    if not address:
         raise TokenCrateError(
-            f"the llama container has no IPv4 address on the {network} network (run: bash bin/tokencrate up)"
-        ) from None
+            f"the llama service has no IPv4 address on the {network} network (run: bash bin/tokencrate up)"
+        )
     return address
 
 
@@ -226,14 +235,14 @@ def memory_address(engine: Engine) -> str:
 
 
 def judge_url(settings: Settings, engine: Engine) -> str:
-    """TOKENCRATE_JUDGE_URL for a start with a route out: the judge
-    container's IPv4 address on the default network, never its name,
-    which that container's resolver could send off the machine; empty
-    when LLM_JUDGE_SERVER is off or the judge is not running, and the
-    judge feature then stays silent."""
+    """TOKENCRATE_JUDGE_URL for a start with a route out: the judge's
+    IPv4 address on the default network (`model_address`), never its
+    name, which that container's resolver could send off the machine;
+    empty when LLM_JUDGE_SERVER is off or the judge is not running, and
+    the judge feature then stays silent."""
     if not settings.judge_server:
         return ""
-    address = service_address(engine, "judge", "default")
+    address = model_address(engine, "judge", "default")
     return f"http://{address}:{runtime.JUDGE_PORT}" if address else ""
 
 
@@ -984,8 +993,9 @@ def plan(
     relays: list[allowlists.Relay] = []
     if proxied and ui is None:
         # The relay sits where the services are. On the default network,
-        # beside a route out, it sends to their addresses, since a name
-        # there could reach a resolver outside; offline, on `agents`, it
+        # beside a route out, it sends to their forwarders' addresses
+        # (`model_address`), since a name there could reach a resolver
+        # outside; offline, on `agents`, it
         # sends to their names, which only the engine's resolver answers
         # and which follow a service `up` recreated.
         offline = access == "offline"
@@ -993,7 +1003,7 @@ def plan(
         if settings.model_server:
             found = llama_address(engine, network)
             relays.append(allowlists.Relay("llama", RELAY_PORTS["llama"], "llama" if offline else found, 8080))
-        if "judge" in names and settings.judge_server and (found := service_address(engine, "judge", network)):
+        if "judge" in names and settings.judge_server and (found := model_address(engine, "judge", network)):
             relays.append(
                 allowlists.Relay("judge", RELAY_PORTS["judge"], "judge" if offline else found, runtime.JUDGE_PORT)
             )

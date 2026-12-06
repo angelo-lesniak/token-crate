@@ -40,8 +40,8 @@ Operation not permitted: OCI permission denied`, and `doctor` fails
 with `Podman 6.2.0 cannot start a rootless container with an NVIDIA CDI
 device`. Podman 6.2.0 applies each CDI mount in a way a rootless
 container may not, so no GPU service starts; the CPU path is not
-affected. Install Podman 6.1 with your distribution's package manager,
-then check and start again:
+affected. Install Podman 6.1 or 6.2.1 with your distribution's package
+manager, then check and start again:
 
 ```bash
 podman --version
@@ -175,9 +175,10 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
   counts as failed; a busy CPU slows a judge on `cpu`. A judge that is
   restarting fails for a moment; one still loading is asked at the next
   check. A session or UI started with `--egress all` or `--cloud all`,
-  and a filtered or `report` terminal session, keep the judge address
-  they got at their start, and a recreated judge gets a new one: after
-  the judge is recreated, restart such a session to get the judge back.
+  and a filtered or `report` terminal session, keep the address of
+  `judge-forward` they got at their start, and a recreated forwarder
+  gets a new one: after `up` recreates it, restart such a session to get
+  the judge back.
   The transcript holds the first failure as a `custom` entry with
   `"customType":"judge"`, such as `TypeError: EAI_AGAIN`.
 - No status: the feature is not in the session's selection, or the

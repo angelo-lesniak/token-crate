@@ -16,3 +16,4 @@ networks:
   filtered: *isolated
   ui: *isolated
   dashboard: *isolated
+  model: *isolated
