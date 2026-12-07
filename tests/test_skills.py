@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tokencrate import PROJECT_ROOT, TokenCrateError, skills
 from tokencrate.names import select_entries
@@ -381,6 +382,29 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(hidden.is_dir())
         self.assertTrue(linked.is_symlink())
         self.assertEqual(plain_file.read_text(), "keep")
+
+    def test_every_git_call_disables_repository_programs_and_prompts(self):
+        hardening = {
+            "credential.helper": "",
+            "core.askPass": "/bin/false",
+            "http.followRedirects": "false",
+            "core.fsmonitor": "false",
+            "core.hooksPath": "/dev/null",
+            "core.untrackedCache": "false",
+        }
+        repository, commit, _ = self.make_repository()
+        with mock.patch.object(skills.subprocess, "run", wraps=subprocess.run) as run:
+            skills.checkout_subtree(repository, commit, "skills/demo", self.workdir)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(
+            [command[command.index("-C") + 2] for command in commands],
+            ["init", "remote", "fetch", "checkout", "rev-parse"],
+        )
+        for command in commands:
+            options = command[1 : command.index("-C")]
+            self.assertEqual(options[::2], ["-c"] * (len(options) // 2), command)
+            values = dict(option.split("=", 1) for option in options[1::2])
+            self.assertEqual({key: values.get(key) for key in hardening}, hardening, command)
 
     def test_a_linked_source_directory_is_refused_without_pruning_its_target(self):
         outside = self.workdir / "outside"
