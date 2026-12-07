@@ -8,6 +8,7 @@ images and the running stack by tests/integration.py.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -34,6 +35,13 @@ from tokencrate.env import PIN_KEYS
 # in a Dockerfile or Compose file. Host-side inputs are not image build inputs.
 BUILD_PIN_KEYS = set(PIN_KEYS) - {"CUDA_MIN_DRIVER_MAJOR"}
 AGENT_SERVICES = ("agent-pi", "agent-omp")
+# Docker's default seccomp profile, which every agent container loads on
+# both engines: byte-for-byte seccomp/default.json of
+# https://github.com/moby/profiles at tag seccomp/v0.3.0 (Apache-2.0), the
+# version Docker Engine 29.10 vendors. A bump must change the hash.
+SECCOMP_PROFILE = "services/agents/seccomp.json"
+SECCOMP_PROFILE_SHA256 = "6416b47770785a41ac59073cdc77d9fe98517df2799dc83ef207e622de3053f6"
+SECCOMP_PROFILE_SOURCE = "${TOKENCRATE_ROOT:?set by bin/tokencrate}/" + SECCOMP_PROFILE
 # The browser-UI service is the pi image with another command; the forwarder publishes it.
 UI_SERVICES = ("agent-ui", "ui-forward")
 # Publishes the ports a terminal session or a browser UI names (`--publish`).
@@ -56,6 +64,7 @@ SESSION_PROXY = "session-proxy"
 # name; the home binds are pinned per agent in assert_agent_service.
 HARDENED_KEYS = {"init", "read_only", "cap_drop", "security_opt", "user", "pids_limit", "tmpfs", "networks"}
 AGENT_KEYS = HARDENED_KEYS | {
+    "mem_limit",
     "image",
     "build",
     "profiles",
@@ -711,6 +720,22 @@ class ProjectContractTests(unittest.TestCase):
                 f"{relative} must set exactly the keys of its one concern",
             )
 
+    def test_agent_containers_load_dockers_seccomp_profile_and_a_memory_limit_on_both_engines(self) -> None:
+        # Podman's own profile allows `unshare -Ur`; Docker's refuses it
+        # without CAP_SYS_ADMIN. compose.yaml sets both for every engine,
+        # so no other Compose file may set or replace either.
+        profile = PROJECT_ROOT / SECCOMP_PROFILE
+        self.assertEqual(hashlib.sha256(profile.read_bytes()).hexdigest(), SECCOMP_PROFILE_SHA256)
+        document = json.loads(profile.read_text(encoding="utf-8"))
+        self.assertEqual(document["defaultAction"], "SCMP_ACT_ERRNO")
+        unshare = [rule for rule in document["syscalls"] if "unshare" in rule["names"]]
+        self.assertTrue(unshare and all(rule.get("includes", {}).get("caps") for rule in unshare), unshare)
+        for relative in COMPOSE_FILES[1:]:
+            for name, service in (load_yaml(relative).get("services") or {}).items():
+                if name in (*AGENT_SERVICES, "agent-ui"):
+                    self.assertFalse({"security_opt", "mem_limit"} & set(service or {}), f"{relative}: {name}")
+        self.assertIn("LLM_AGENT_MEMORY_LIMIT", env.parse_env_file(PROJECT_ROOT / ".env.example"))
+
     def test_agent_services_run_hardened_on_the_internal_network_with_a_tmpfs_home(self) -> None:
         compose = load_yaml("compose.yaml")
         dockerfile = read_text("services/agents/Dockerfile")
@@ -725,6 +750,10 @@ class ProjectContractTests(unittest.TestCase):
         self.assertEqual(
             service.get("pids_limit"), f"${{TOKENCRATE_AGENT_PIDS_LIMIT:-{features.AGENT_PIDS_LIMIT}}}", name
         )
+        # Docker's seccomp profile on both engines, and the memory limit of
+        # .env; no overlay replaces either (test_engine_overlays_leave_...).
+        self.assertIn(f"seccomp={SECCOMP_PROFILE_SOURCE}", service.get("security_opt") or [], name)
+        self.assertEqual(service.get("mem_limit"), "${LLM_AGENT_MEMORY_LIMIT:?exported by bin/tokencrate from .env}")
         for target in (
             "/opt/tokencrate/skills",
             "/opt/tokencrate/skills-local",

@@ -4,7 +4,13 @@ TokenCrate runs coding agents in containers that reach the local model
 without a route to the internet by default. The agent sees exactly one
 project directory, mounted read-write at its host path, plus a temporary
 home with selected state from `LLM_AGENTS_DIR`. The root filesystem is
-read-only and Linux capabilities are dropped.
+read-only and Linux capabilities are dropped. On both engines the
+container loads Docker's default seccomp profile
+([`services/agents/seccomp.json`](../services/agents/seccomp.json)),
+which refuses user namespaces (`unshare -Ur`) to a process without
+capabilities, and has a memory limit, `LLM_AGENT_MEMORY_LIMIT` (8 GB by
+default), that counts its tmpfs mounts; the engine allows as much swap
+again.
 
 | Agent | Command | What it is |
 | --- | --- | --- |

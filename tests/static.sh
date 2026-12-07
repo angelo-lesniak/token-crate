@@ -193,6 +193,19 @@ for name in ("llama", "judge"):
     assert all(config["networks"][network].get("internal") for network in joined), (name, joined)
 ' || { printf 'static: a model service sits on a network with a route out (%s)\n' "${files:-cpu}" >&2; exit 1; }
   done
+  # Every agent container loads Docker's seccomp profile and gets the
+  # memory limit of .env (tests/podman-compose.sh checks the Podman run).
+  TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x docker compose --file compose.yaml \
+    --file compose/docker.yaml --file compose/agent-session.yaml --profile agent-pi --profile agent-omp --profile ui \
+    --env-file pins.env config --format json 2>/dev/null \
+    | TOKENCRATE_SECCOMP="seccomp=$PROJECT_ROOT/services/agents/seccomp.json" "$python_bin" -c '
+import json, os, sys
+config = json.load(sys.stdin)
+for name in ("agent-pi", "agent-omp", "agent-ui"):
+    service = config["services"][name]
+    assert os.environ["TOKENCRATE_SECCOMP"] in service.get("security_opt", []), (name, service.get("security_opt"))
+    assert service.get("mem_limit"), (name, "mem_limit")
+' || { printf "static: an agent container lacks Docker's seccomp profile or the memory limit\n" >&2; exit 1; }
   # A session on its own network beside its proxy (tests/podman-compose.sh
   # checks the same placements with the other parser, in order): each
   # service joins exactly the networks named, by their Compose keys.

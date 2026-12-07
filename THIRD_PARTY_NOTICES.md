@@ -64,6 +64,12 @@ byte-for-byte the files of the published npm artifact
 saved or served stats page, so sharing a page redistributes uPlot; its
 license header opens `uPlot.iife.js` and therefore every page's copy.
 
+`services/agents/seccomp.json` is Docker's default seccomp profile,
+byte-for-byte `seccomp/default.json` of
+<https://github.com/moby/profiles> at tag `seccomp/v0.3.0` (Apache-2.0),
+the version Docker Engine 29.10 vendors; `tests/test_project_contracts.py`
+pins its hash.
+
 The [dashboard](docs/configuration.md#dashboard) Compose profile runs two
 upstream images as pinned in `pins.env`, without modifying or
 redistributing them: VictoriaMetrics (`victoriametrics/victoria-metrics`,

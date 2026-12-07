@@ -147,6 +147,11 @@ grep -Fq -- '--read-only' "$network_log" \
   || { printf 'podman-compose compatibility: agent-pi is not read-only\n' >&2; exit 1; }
 grep -Fq -- 'keep-id' "$network_log" \
   || { printf 'podman-compose compatibility: agent-pi does not use keep-id\n' >&2; exit 1; }
+# Docker's seccomp profile and the memory limit of .env (compose.yaml).
+grep -Fq -- "--security-opt seccomp=$PROJECT_ROOT/services/agents/seccomp.json" "$network_log" \
+  || { printf "podman-compose compatibility: agent-pi does not load Docker's seccomp profile\n" >&2; exit 1; }
+grep -Fq -- " -m $LLM_AGENT_MEMORY_LIMIT " "$network_log" \
+  || { printf 'podman-compose compatibility: agent-pi has no memory limit\n' >&2; exit 1; }
 if grep -Eq -- '--(device|group-add)' "$network_log"; then
   printf 'podman-compose compatibility: agent-pi got a device without the render-node overlay\n' >&2
   exit 1
