@@ -174,18 +174,16 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
   judge's device](configuration.md#judge-service) counts as failed; a
   busy CPU slows a judge on `cpu`. A judge that is
   restarting fails for a moment; one still loading is asked at the next
-  check. A session or UI started with `--egress all` or `--cloud all`,
-  and a filtered or `report` terminal session, keep the address of
-  `judge-forward` they got at their start, and a recreated forwarder
-  gets a new one: after `up` recreates it, restart such a session to get
-  the judge back.
+  check. The session proxy of a filtered or `report` terminal session
+  keeps the address of `judge-forward` it got at the session's start,
+  and a recreated forwarder gets a new one: after `up` recreates it,
+  restart such a session to get the judge back.
   The transcript holds the first failure as a `custom` entry with
   `"customType":"judge"`, such as `TypeError: EAI_AGAIN`.
-- No status: the feature is not in the session's selection, or the
-  session or UI got no judge address: one started with `--egress all` or
-  `--cloud all`, or a terminal session with a session proxy. The wrapper
-  passes the address at the start, and only when `LLM_JUDGE_SERVER` is
-  true and the judge service runs.
+- No status: the feature is not in the session's selection, or a
+  terminal session with a session proxy got no judge address. The
+  wrapper passes the address at the start, and only when
+  `LLM_JUDGE_SERVER` is true and the judge service runs.
 
 ## Ask for help
 

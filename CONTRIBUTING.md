@@ -292,19 +292,13 @@ against its reason.
   the pi UIs; its exact pi pin holds back `PI_VERSION`. Reconsider if
   pi-web lags pi releases by weeks or pi ships its own browser UI.
 - **Shared networks, and a network of its own only beside a session
-  proxy.** Offline sessions share `agents`, UIs share `ui`, filtered
-  terminal sessions share `filtered`, and `--egress all` or `--cloud all`
-  adds the default network with no gate ([Cloud
-  providers](docs/agents.md#cloud-providers) states the consequences). A
-  session proxy shares a network with its one session, and with that
-  session's port forwarder when it publishes ports, so it needs no token;
-  `--no-peers` leaves the shared network for that one. It is refused
-  with `--egress all`: rootless Podman passes UDP from a route out into
-  every internal network ([Rootless
-  Podman](docs/privacy.md#rootless-podman)). Reconsider if a session
-  network fails on either engine, if netavark isolates internal bridges,
-  or if allowlists pooled through `filtered` cost more than sessions
-  seeing each other is worth.
+  proxy.** Offline sessions share `agents`, UIs share `ui`, and filtered
+  and `report` terminal sessions share `filtered`. A session proxy
+  shares a network with its one session, and with that session's port
+  forwarder when it publishes ports, so it needs no token; `--no-peers`
+  leaves the shared network for that one. Reconsider if a session
+  network fails on either engine, or if allowlists pooled through
+  `filtered` cost more than sessions seeing each other is worth.
 - **A published port goes through a plain TCP forwarder of its own.**
   Docker publishes no port of a container that sits only on internal
   networks, and one forwarder serves both engines. Plain TCP carries any
@@ -327,8 +321,8 @@ against its reason.
   llama-server gets an option that turns URL downloads off, or if a
   forwarder slows or breaks long requests.
 - **Sessions and UIs start with `compose run`, under fixed names.** One
-  Compose core carries the hardening, mounts, keys file, and egress
-  overlay for every container. Reconsider if a provider stops honoring
+  Compose core carries the hardening, mounts, keys file, and session
+  overlays for every container. Reconsider if a provider stops honoring
   `run --name` or `--service-ports`.
 - **One agent, pi.** pi with `coding` and the opt-in `roles`, `guard`,
   and `mcp` features covers the tools expected to pay off on a local
@@ -405,15 +399,22 @@ against its reason.
   image trusts, and breaks tools that pin certificates, so everything
   that needs it is a non-goal ([Egress](docs/privacy.md#egress)). The
   same proxy relays the model and the judge, so a proxied session needs
-  no network shared with them. Squid has the largest community of the
-  forward proxies considered; its image is Debian's package on the
-  agent's base image, because a default rootless Podman cannot pull the
-  prebuilt one. Reconsider when a credential forwarder is needed, when
-  Squid loses a behavior `squid.conf` relies on, or when the relay slows
-  or breaks long requests.
-- **`--cloud` names its route out and has no default.** A bare `--cloud`
-  is refused: an allowlist limits where the session connects while the
-  keys file stays mounted whole ([Cloud
+  no network shared with them. No value bypasses the proxy: `report` is
+  the widest, and SSH remotes, other ports, UDP, the LAN, and host
+  services stay on the host. A container with a route of its own would
+  sit on the default network, whose gateway on Docker is the host, would
+  need the model and the judge pinned by address, and on rootless Podman
+  could send UDP into every internal network (netavark 2.1.0 adds no
+  isolation rule for an internal bridge). Squid has the largest
+  community of the forward proxies considered; its image is Debian's
+  package on the agent's base image, because a default rootless Podman
+  cannot pull the prebuilt one. Reconsider when a credential forwarder
+  is needed, when Squid loses a behavior `squid.conf` relies on, when the relay slows
+  or breaks long requests, or when work the host does now (an SSH
+  remote, UDP, the LAN) must run in a session.
+- **`--cloud` takes an `--egress` value and has no default.** A bare
+  `--cloud` is refused: an allowlist limits where the session connects
+  while the keys file stays mounted whole ([Cloud
   providers](docs/agents.md#cloud-providers)), and a default would need
   the provider table the wrapper does not keep.
   Reconsider a default when [Validation](docs/validation.md#status)

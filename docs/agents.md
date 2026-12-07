@@ -139,7 +139,7 @@ It does not block hooks or the other keys.
 `agent pi --cloud <allowlist>` and `ui <name> --cloud <allowlist>`
 offer cloud models beside the local profile; the value names the
 provider's [allowlist](privacy.md#allowlists), such as `anthropic`, or
-`all`. The keys live in the file that `LLM_CLOUD_KEYS_FILE` names; the
+`report`. The keys live in the file that `LLM_CLOUD_KEYS_FILE` names; the
 wrapper mounts it read-only into that one session or UI and never opens
 it. Start from the template, which lists the variables the pinned pi
 reads for single-key providers:
@@ -195,7 +195,7 @@ On a host that cannot run llama.cpp, set `LLM_MODEL_SERVER=false` in
 `.env`: no model server starts, `up` is not needed, and pi with its
 features, stacks, skills, and browser UIs runs on cloud models only.
 Every `agent pi` and `ui` start then needs `--cloud` with the provider's
-allowlist or `all`, and the keys file above. pi starts on its own
+allowlist or `report`, and the keys file above. pi starts on its own
 default model of the first provider with a key, `/model` or `-- --model
 <provider>/<model>` picks another, and every `roles` subagent runs on
 the session's model. What needs the local model is refused: the judge

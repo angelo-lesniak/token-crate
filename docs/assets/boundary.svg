@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" role="img" aria-label="The coding agent runs in a locked-down container on your Linux host: it mounts one project directory read-write and reaches the local model over an internal network, and nothing leaves for the internet unless you open a route for one session with --egress or --cloud; pinned downloads arrive separately through the tokencrate command.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" role="img" aria-label="The coding agent runs in a locked-down container on your Linux host: it mounts one project directory read-write and reaches the local model over an internal network, and nothing leaves for the internet unless you open a route through a proxy for one session with --egress or --cloud; pinned downloads arrive separately through the tokencrate command.">
   <style>
     text  { font: 400 12px 'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; fill: #1a1d21; }
     .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; }
@@ -60,16 +60,16 @@
     <path class="gate" d="M402 146 H458 M482 146 H506"/>
     <path class="gate-head" d="M516 146 l-10 -5 v10 z"/>
     <text class="gate-text mono" x="524" y="150">--egress</text>
-    <text x="486" y="172">a route out for</text>
-    <text x="486" y="187">this session</text>
+    <text x="486" y="172">a proxied route out</text>
+    <text x="486" y="187">for this session</text>
   </g>
   <g id="gate-cloud">
     <path class="gate bar" d="M470 193 V215"/>
     <path class="gate" d="M402 204 H458 M482 204 H506"/>
     <path class="gate-head" d="M516 204 l-10 -5 v10 z"/>
     <text class="gate-text mono" x="524" y="208">--cloud</text>
-    <text x="486" y="230">a route out plus</text>
-    <text x="486" y="245">your keys file,</text>
+    <text x="486" y="230">a proxied route out</text>
+    <text x="486" y="245">plus your keys file,</text>
     <text x="486" y="260">for cloud models</text>
   </g>
 

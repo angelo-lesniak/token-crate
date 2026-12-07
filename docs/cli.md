@@ -151,11 +151,11 @@ bin/tokencrate status
 
 Shows all containers of the selected Compose project, each browser UI
 with its forwarder, address, mounted project, and its access: `cloud`
-for the keys file, and `egress` (`all`), `filtered` (an allowlist), or
-`report`; each port forwarder with its target and ports; and, while the
-model server runs, the state the router reports for each rendered
-profile. It works without valid pins or rendered files and does not
-wait for a start or stop in progress.
+for the keys file, and `filtered` (an allowlist) or `report`; each port
+forwarder with its target and ports; and, while the model server runs,
+the state the router reports for each rendered profile. It works
+without valid pins or rendered files and does not wait for a start or
+stop in progress.
 
 ## logs
 
@@ -205,9 +205,6 @@ UI or a port forwarder is probed only while it runs.
 place an [`agent`](#agent) session, and the check never carries a
 provider key:
 
-- `--egress all`: a default route is required, whether the internet
-  answers is not probed, a reachable browser UI or port forwarder is
-  still a failure, and the feature checks are skipped.
 - An allowlist or `report`: a connection that ignores the [session
   proxy](privacy.md#session-proxy) must fail, the proxy must answer
   `403` for an address, the model by name, port 22, and, with an
@@ -222,7 +219,7 @@ provider key:
 ```bash
 bash bin/tokencrate smoke
 bash bin/tokencrate smoke --agent pi
-bash bin/tokencrate smoke --agent pi --egress all
+bash bin/tokencrate smoke --agent pi --egress report
 bash bin/tokencrate smoke --agent pi --egress npm --no-peers
 ```
 
@@ -370,22 +367,23 @@ home directory or its `LLM_PROJECT_ROOTS` entry; choose the repository
 root or a standalone clone.
 
 Without `--egress` or `--cloud`, the session has no route out.
-`--egress <value>` gives it one, and `--egress` without a value is
-refused:
+`--egress <value>` gives it one through its [session
+proxy](privacy.md#session-proxy), on ports 443 and 80, and `--egress`
+without a value is refused:
 
-- `all`: the full route out, on the default network;
-- `report`: every public host name, through the session's proxy, which
-  logs each request; the session is unfiltered while it runs;
+- `report`: every public host name, logged; the session is unfiltered
+  while it runs, and no value reaches more;
 - a comma-separated list of [allowlists](privacy.md#allowlists),
   features, which add the allowlists of their `egress` key, and hosts,
-  each a token with a dot. The session reaches those hosts through its
-  [session proxy](privacy.md#session-proxy) and nothing else.
+  each a token with a dot. The session reaches those hosts and nothing
+  else.
 
-`all` absorbs every other token of the value, and `report` absorbs the
-allowlists and hosts. The start prints each allowlist with its class and
-the log file, and warns about lists of class `full`;
-[Egress](privacy.md#egress) says what an allowlist limits and what it
-does not.
+`report` absorbs the allowlists and hosts. The start prints each
+allowlist with its class and the log file, and warns about lists of
+class `full`; [Egress](privacy.md#egress) says what an allowlist limits
+and what it does not. No value reaches an SSH Git remote, another port,
+UDP, the local network, or a service on the host: do that work on the
+host.
 
 `--cloud` (pi only) also mounts the cloud keys file that
 `LLM_CLOUD_KEYS_FILE` names, read-only, into this one session. Its value
@@ -406,11 +404,7 @@ entrypoint then refuses a line it cannot use, naming it;
 `--no-peers` puts the session on a network of its own beside its session
 proxy, so no other session connects to it: an offline session reaches
 the model through the proxy, and a filtered or `report` session leaves
-`filtered`. On rootless Podman a session or UI started with `--egress
-all` can still send it UDP datagrams ([Rootless
-Podman](privacy.md#rootless-podman)); for the same reason `--no-peers`
-is refused with `--egress all` and `--cloud all`, so name the hosts
-instead.
+`filtered`.
 
 `--memory project|global` needs the `memory` feature ([Memory between
 sessions](agents.md#memory-between-sessions)) and works with any

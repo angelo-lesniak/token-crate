@@ -5,12 +5,11 @@ path that leaves this machine; by default, agent containers have none,
 and no setting grants one. The container engine must run on this
 machine.
 
-`--egress` and `--cloud` grant one session or browser UI a route out:
-the full one, or one through a proxy that logs each request and, with
-allowlists, connects only to their hosts ([Egress](#egress)). `--cloud`
-also mounts your cloud keys file, whole, into that one pi session or
-UI; [Cloud providers](agents.md#cloud-providers) says what such a
-session exposes.
+`--egress` and `--cloud` grant one session or browser UI a route out,
+always through a proxy that logs each request and, with allowlists,
+connects only to their hosts ([Egress](#egress)). `--cloud` also mounts
+your cloud keys file, whole, into that one pi session or UI; [Cloud
+providers](agents.md#cloud-providers) says what such a session exposes.
 
 With `LLM_MODEL_SERVER=false` ([Without a local
 model](agents.md#without-a-local-model)), no model runs on this
@@ -19,7 +18,7 @@ every request, those of its `roles` subagents included, goes to a cloud
 provider.
 
 <p align="center">
-  <img src="assets/boundary.svg" width="640" alt="The agent container on your Linux host: it mounts one project directory read-write, reaches the local model over an internal network, and leaves for the internet only through --egress or --cloud, opened per session; pinned base images, weights, and skills arrive separately through the tokencrate command.">
+  <img src="assets/boundary.svg" width="640" alt="The agent container on your Linux host: it mounts one project directory read-write, reaches the local model over an internal network, and leaves for the internet only through a proxy that --egress or --cloud opens per session; pinned base images, weights, and skills arrive separately through the tokencrate command.">
 </p>
 
 ## What leaves the machine
@@ -35,7 +34,7 @@ provider.
 | The session proxy's image build | The Debian mirrors (the Squid package), and docker.io when the Node base image is missing | At the first `agent`, `ui`, or `smoke --agent` start with an allowlist, `report`, or `--no-peers`, and after a `NODE_TAG` or `SQUID_VERSION` change |
 | The forwarders' base image pull | docker.io (the Node image) | At the first `up`, `ui <name>`, or `--publish` |
 | The [dashboard](configuration.md#dashboard) image pulls | docker.io (the VictoriaMetrics, Grafana, and Node images) and, with `LLM_DEVICE=nvidia`, nvcr.io (the DCGM exporter image) | At the first `up` with `LLM_DASHBOARD=true` |
-| `--egress` and `--cloud` sessions and browser UIs | With `all` or `report`, whatever the agent, the UI, or your commands contact; with an allowlist, its hosts ([Egress](#egress)) | Only when you ask for it |
+| `--egress` and `--cloud` sessions and browser UIs | With `report`, every public host that the agent, the UI, or your commands contact on ports 443 and 80; with an allowlist, its hosts ([Egress](#egress)) | Only when you ask for it |
 | The `search` feature's tools | `web_search`: Exa's keyless endpoint (`mcp.exa.ai`), or Exa, Brave, Tavily, or Jina with a key from the keys file; `fetch_content`: the page's host, or Firecrawl or Crawl4AI when the keys file sets one up | When the model calls them in a session whose `--egress` or `--cloud` value reaches that host |
 | The conversation so far: every prompt, file content, and tool output of the session, the turns the local model answered included; with `--memory`, the memory store's notes; with the `roles` feature, what its orchestrator and reviewer read, what a child reads that runs on a cloud model `work/PROJECT.md` names ([Long projects](projects.md)) | The provider whose model you picked in the agent or `work/PROJECT.md` names, over its own endpoint | Only in a `--cloud` session or browser UI, with each request to that model |
 
@@ -127,9 +126,7 @@ from the UI, so a remote image in the model's output, which could carry
 project data in its URL, is not fetched; pi-web's "Render on
 plantuml.com" switch therefore shows "Couldn't load from plantuml.com"
 and sends no diagram. The UI daemon listens only on the container's
-`ui`-network address, so on rootless Podman an `--egress all` session
-does not reach it past the forwarder; on Docker Engine no run covers this
-([Known gaps](validation.md#known-gaps)).
+`ui`-network address.
 
 ### Published ports
 
@@ -167,7 +164,7 @@ The model server, the judge, and their forwarders, `llama-forward` and
 `judge-forward`, share the internal `model` network, which no other
 container joins. Each forwarder is also on the default network, where
 `llama-forward` publishes the llama API on `LLM_PORT` and both carry the
-requests of the sessions, UIs, and session proxies there. A forwarder
+requests of the session proxies there. A forwarder
 routes nothing (`net.ipv4.ip_forward=0`) and listens on port 8080
 alone. For each connection it looks up its service by name, so it
 follows a recreated container, and dials the answer only on `model`:
@@ -185,10 +182,8 @@ model; `--no-peers` keeps a terminal session off both ([Session
 proxy](#session-proxy)). All browser UIs, their forwarders, and the
 model share the internal `ui` network. The dashboard services share the
 internal `dashboard` network with the model; no agent or UI container is
-on it. Only an `--egress all` or `--cloud all` session can resolve the
-name of a UI started with either, and the daemon's bind address prevents
-the connection ([Forwarder](#forwarder)); no other session reaches a UI.
-A UI started with `--egress` or `--cloud` has a route out as well, so
+on it. No terminal session reaches a UI. A UI started with `--egress` or
+`--cloud` has a route out through its session proxy, so
 while it runs every other running UI, of any project, has a transitive
 route out through the shared `ui` network (a [settled
 decision](../CONTRIBUTING.md#settled-decisions)). Browser UIs are not
@@ -200,30 +195,25 @@ The networks of each start, besides `port-publish` for a port forwarder:
 | Start | Agent container's networks | [Port forwarder](#published-ports)'s target network | [Session proxy](#session-proxy)'s networks |
 | --- | --- | --- | --- |
 | Offline terminal session | `agents` | `agents` | No proxy |
-| Terminal session with `--egress all` or `--cloud all` | The default network | The default network | No proxy |
 | Terminal session with an allowlist or `report` | The session network, and `filtered` unless `--no-peers` | The session network | The default network and the session network |
 | Offline terminal session with `--no-peers` | The session network | The session network | `agents` and the session network |
-| Browser UI, offline or with `--egress all` or `--cloud all` | `ui`, and the default network with `all` | `ui` | No proxy |
+| Browser UI, offline | `ui` | `ui` | No proxy |
 | Browser UI with an allowlist or `report` | `ui` and the session network | The session network | The default network and the session network |
 
-A session or UI started with `--egress all` or `--cloud all`, and the
-session proxy of a filtered or `report` terminal session, keep the
-address `llama-forward` had at their start. When `up` recreates
+The session proxy of a filtered or `report` terminal session keeps the
+address `llama-forward` had at the session's start. When `up` recreates
 `llama-forward`, that address can pass to another container on the
 default network, which then receives the session's conversation; `up`
-names each running session, UI, and session proxy that holds another
-address than the forwarder's: end the session or UI and start it again.
+names each running session proxy that holds another address than the
+forwarder's: end its session and start it again.
 An offline `--no-peers` session's proxy reaches llama by name on
 `agents`, and reaches a recreated llama after up to a minute of failed
 model requests.
 
 The judge service (`judge`) is on `model`, `agents`, and `ui`,
-publishes no port, and calls out to nothing. A session or UI started
-with `--egress all` or `--cloud all` gets `judge-forward`'s address from
-the wrapper at start and never asks for the judge by name, which that
-container's resolver could send off the machine; a filtered or `report`
+publishes no port, and calls out to nothing. A filtered or `report`
 terminal session reaches the judge through its session proxy, which got
-that address at start.
+`judge-forward`'s address at start.
 When `judge-forward` is recreated, that address can pass to another
 container on the default network, so the `judge` feature checks before
 every question that the server serves `kev-4b`, and never asks again one that
@@ -251,19 +241,13 @@ internal too, and its start refuses it when it fails the engine check.
 ### Rootless Podman
 
 The engine keeps its bridges and gateways in the user's network
-namespace, which exposes no host service. Whether a session with a route
-out of its own can reach a UI peer depends on each internal bridge's
-IPv4 `forwarding` flag: the first non-internal network turns it on for
-every bridge that already exists. `up` and every agent or UI start
-refuse an internal bridge that forwards. [`smoke --agent pi --egress
-all`](cli.md#smoke), run while a browser UI runs and again after an
-engine upgrade, proves that an egress session cannot connect to the UI.
-It probes TCP only. UDP crosses one way: netavark 2.1.0 adds no
-isolation rule for an internal bridge, so a container with a route out
-(an `--egress all` or `--cloud all` session or UI) can send datagrams
-into every internal network (a `--no-peers` session's network included),
-where they arrive from that bridge's gateway address. Nothing comes
-back, and a TCP connection never forms.
+namespace, which exposes no host service. The first non-internal
+network turns IPv4 `forwarding` on for every bridge that already
+exists, and through a bridge that forwards, a container on another
+network reaches the containers on it. `up` and every agent or UI start
+read the flag of each internal bridge and refuse one that forwards; a
+flag they cannot read is a warning, and on a session network a
+refusal.
 
 ### Docker
 
@@ -271,8 +255,7 @@ An ordinary internal bridge keeps a host gateway through which agents
 could reach services bound to all interfaces. `compose/docker.yaml`
 therefore creates the internal networks with gateway mode `isolated`
 (Engine 28 or newer), and the wrapper creates the internal session
-networks the same way. The UDP path of [Rootless
-Podman](#rootless-podman) does not exist here.
+networks the same way.
 
 ### Third-party content
 
@@ -284,15 +267,16 @@ do](agents.md#what-the-container-can-and-cannot-do) states the limits.
 ### Egress
 
 [`agent`](cli.md#agent) gives the values of `--egress` and `--cloud`.
-With `all`, the session has the full route out and can exfiltrate the
-mounted project; use it only for projects you would share with the
-internet anyway, or pair it with a host firewall. Such a session also
-reaches host services bound to non-loopback addresses: on Docker the
-default network's gateway is the host, and on rootless Podman the same
-is expected through `host.containers.internal`. With `report`, the
-session reaches every public host name through its [session
-proxy](#session-proxy), which logs each request and refuses only what
-it refuses for every session: it is unfiltered while it runs.
+Every route out of a session or UI goes through its [session
+proxy](#session-proxy), on ports 443 and 80. With `report`, the widest
+value, the session reaches every public host name, and the proxy logs
+each request and refuses only what it refuses for every session: the
+session is unfiltered while it runs and can send the mounted project to
+any host.
+
+No value reaches an SSH Git remote, another port, UDP, an address on
+the local network, or a service on the host. Do that work on the host:
+push and pull over SSH there, for example.
 
 A session started with an allowlist reaches only the hosts its
 `--egress` and `--cloud` values name, through a [session
@@ -330,10 +314,8 @@ reason):
 Use an allowlist to keep a session away from hosts you did not name,
 not to make a private project safe to put online.
 
-pi-warden's taint holds (the `guard` feature) trust loopback, and in a
-session without a route out of its own, offline, filtered, or
-`report`, also the names `llama` and `judge`; an `--egress all` or
-`--cloud all` session trusts no name.
+pi-warden's taint holds (the `guard` feature) trust loopback and the
+names `llama` and `judge`.
 
 ### Session proxy
 
@@ -435,8 +417,7 @@ as equivalent to full egress)` for it.
 ## Check the boundaries
 
 ```bash
-bash bin/tokencrate smoke --agent pi                  # no route out of the agent container
-bash bin/tokencrate smoke --agent pi --egress all     # a route out, no UI peer or port forwarder (run it while a UI and a published session run)
+bash bin/tokencrate smoke --agent pi                  # no route out, no UI peer or port forwarder (run it while a UI and a published session run)
 bash bin/tokencrate smoke --agent pi --egress npm     # the session proxy as the only route out
 bash bin/tokencrate smoke --agent pi --publish 5173   # the host reaches 5173, published on 127.0.0.1 alone
 podman network inspect tokencrate_model tokencrate_agents tokencrate_ui --format '{{.Internal}}'   # true, true, true

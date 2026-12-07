@@ -61,12 +61,14 @@ gives the practice and how to bring the agent's work over.
 
 ### Routes out
 
-- A session started with allowlists connects only to their hosts,
-  through a proxy of its own. The proxy decides by host name and port
-  and never decrypts a connection, so it limits where the session
-  connects, not what it sends. [Egress](docs/privacy.md#egress) gives
-  the limits of each `--egress` and `--cloud` value, `report` and `all`
-  included.
+- Every route out of a session goes through a proxy of its own, on
+  ports 443 and 80: to the hosts of its allowlists, or with `report` to
+  every public host. The proxy decides by host name and port and never
+  decrypts a connection, so it limits where the session connects, not
+  what it sends. No session reaches an SSH Git remote, UDP, the local
+  network, or a service on the host; that work stays on the host.
+  [Egress](docs/privacy.md#egress) gives the limits of each `--egress`
+  and `--cloud` value.
 - Every process in a `--cloud` session can read every key in the cloud
   keys file and send it to any host that the session reaches ([Cloud
   providers](docs/agents.md#cloud-providers)).
