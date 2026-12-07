@@ -310,14 +310,31 @@ class InitAndListingTests(unittest.TestCase):
         output = "\n".join(str(call.args[0]) if call.args else "" for call in printed.call_args_list)
         self.assertIn("Models (GET /models):\n  a: loaded\n  b: unloaded", output)
 
+    def test_up_removes_a_stopped_model_service_before_compose_starts_it(self) -> None:
+        # podman-compose would remove it with a changed forwarder and then
+        # fail to start it.
+        engine = Engine("podman", self.settings())
+        engine.container_ids = mock.Mock(
+            side_effect=lambda service, all_states=False: ["b", "a"] if all_states else ["b"]
+        )
+        engine.remove_containers = mock.Mock()
+        runtime.remove_stopped(engine, "llama")
+        engine.remove_containers.assert_called_once_with([{"Id": "a"}])
+        engine.container_ids.side_effect = lambda service, all_states=False: ["b"]
+        runtime.remove_stopped(engine, "judge")
+        engine.remove_containers.assert_called_with([])
+
     def test_shutdown_removes_terminal_legacy_and_current_ui_containers_before_networks(self) -> None:
         engine = Engine("docker", self.settings())
-        names = ["llama", "terminal-one-off", "agent-ui", "ui-forward", "current-ui"]
-        engine.containers = mock.Mock(return_value=[{"Id": name} for name in names])
+        names = ["llama-forward", "llama", "terminal-one-off", "agent-ui", "ui-forward", "current-ui"]
+        # llama requires its forwarder (podman-compose's --requires), so it goes first.
+        listed = [{"Id": name, "Dependencies": ["llama-forward"] if name == "llama" else None} for name in names]
+        engine.containers = mock.Mock(return_value=listed)
         engine.command = mock.Mock(return_value=mock.Mock(returncode=0, stdout="network-id\n"))
         runtime.stop_stack(engine)
         calls = [call.args for call in engine.command.call_args_list]
-        self.assertEqual(calls[:10], [(action, name) for name in names for action in ("stop", "rm")])
+        removed = [*names[1:], names[0]]
+        self.assertEqual(calls[:12], [(action, name) for name in removed for action in ("stop", "rm")])
         self.assertEqual(calls[-1], ("network", "rm", "network-id"))
         engine.command.reset_mock()
         engine.containers.return_value = []
@@ -572,37 +589,57 @@ class InitAndListingTests(unittest.TestCase):
 
 class StaleLlamaEntryTests(unittest.TestCase):
     """After `up`, sessions and UIs whose hosts entry holds another address
-    than the running llama's are named in a warning."""
+    than llama-forward's on the default network are named in a warning."""
 
     def test_sessions_with_the_old_address_are_named(self) -> None:
         scratch = Scratch()
         self.addCleanup(scratch.close)
         engine = Engine("podman", env.load(scratch.root, scratch.environment()))
 
-        def container(name: str, *hosts: str) -> dict:
-            return {"Name": name, "HostConfig": {"ExtraHosts": list(hosts)}}
+        def container(name: str, *hosts: str, labels: dict | None = None, address: str = "") -> dict:
+            networks = {"tokencrate_session-x": {"IPAddress": address}} if address else {}
+            return {
+                "Name": name,
+                "Config": {"Labels": labels or {}},
+                "HostConfig": {"ExtraHosts": list(hosts)},
+                "NetworkSettings": {"Networks": networks},
+            }
+
+        def proxy(name: str, relays_to: str, address: str) -> dict:
+            labels = {"com.docker.compose.service": "session-proxy", runtime.LLAMA_ADDRESS_LABEL: relays_to}
+            return container(name, labels=labels, address=address)
 
         running = [
             container("tokencrate-llama-1"),
             container("tokencrate-agent-pi-run-1", "llama:10.89.0.5"),
             container("/tokencrate-ui-pi-web", "llama=10.89.0.5"),
+            proxy("tokencrate-proxy-agent-a", "10.89.0.5", "10.90.0.2"),
             container("tokencrate-agent-pi-run-2", "llama:10.89.0.9"),
             container("tokencrate-agent-pi-run-3"),
             container("tokencrate-agent-omp-run-1", "llamas:10.89.0.5"),
+            # A session on a relay holds the relay's address; an offline
+            # relay names the server, so its label is empty.
+            container("tokencrate-agent-b", "llama:10.90.1.2"),
+            proxy("tokencrate-proxy-agent-b", "", "10.90.1.2"),
         ]
         with (
             mock.patch.object(engine, "running_llama_id", return_value="llama-1"),
+            mock.patch.object(engine, "container_ids", return_value=["llama-forward-1"]) as ids,
             mock.patch.object(engine, "network_address", return_value="10.89.0.9") as address,
             mock.patch.object(engine, "containers", return_value=running),
             mock.patch.object(runtime, "warn") as warn,
         ):
             runtime.warn_about_stale_llama_entries(engine)
-            address.assert_called_once_with("llama-1", "default")
+            ids.assert_called_once_with("llama-forward")
+            address.assert_called_once_with("llama-forward-1", "default")
             (message,), _ = warn.call_args
-            self.assertIn("llama is at 10.89.0.9 now", message)
-            self.assertIn(": tokencrate-agent-pi-run-1, tokencrate-ui-pi-web; end each and start it again", message)
+            self.assertIn("llama is at 10.89.0.9 (llama-forward) now", message)
+            self.assertIn(
+                ": tokencrate-agent-pi-run-1, tokencrate-proxy-agent-a, tokencrate-ui-pi-web; end each and start it",
+                message,
+            )
             warn.reset_mock()
-            running[1:3] = []
+            running[1:4] = []
             runtime.warn_about_stale_llama_entries(engine)
             warn.assert_not_called()
 
@@ -659,7 +696,7 @@ class IsolatedNetworkTests(unittest.TestCase):
         engine.network_document.return_value = None
         runtime.require_isolated_networks(engine)
         asked = [call.args[0] for call in engine.network_document.call_args_list]
-        self.assertEqual(sorted(asked), ["agents", "dashboard", "memory", "ui"])
+        self.assertEqual(sorted(asked), ["agents", "dashboard", "filtered", "memory", "model", "ui"])
 
     def test_a_bridge_with_forwarding_off_passes_silently(self) -> None:
         with mock.patch.object(runtime, "warn") as warn:
@@ -689,7 +726,8 @@ class IsolatedNetworkTests(unittest.TestCase):
                 )
             )
         warn.assert_called_once_with(
-            "could not read the forwarding flag of bridge podman1: Error: cannot join the rootless network namespace"
+            "could not read the forwarding flag of the agents network's bridge podman1: Error: cannot join the "
+            "rootless network namespace"
         )
 
 

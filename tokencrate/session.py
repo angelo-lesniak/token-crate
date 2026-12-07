@@ -8,26 +8,35 @@ it checks the keys file, resolves the profile and the home, prepares the
 mounts, renders the image, and warns once, and returns a `Launch` whose
 `build` and `run` are the only way a start reaches Compose. Every `run`
 names its container, stops it on any unwind, and carries the Compose profiles,
-the egress, the keys mount (`run_arguments`), the GPU render node a
+the access, the keys mount (`run_arguments`), the GPU render node a
 feature asks for (`render_node`), and with a route out the addresses of
 the model server (`llama_address`), the judge (`judge_url`), and the
 memory server (`memory_address`) of the plan; a caller
-chooses only the command, whether to detach, and the terminal. The cloud
-keys file is checked by `cloud_keys_file` and never read by the wrapper.
+chooses only the command, whether to detach, and the terminal. A start
+with an allowlist (`--egress <lists>`, `--egress report`) or `--no-peers`
+runs inside `Launch.session`: its own network, shared only with its
+session proxy and port forwarder; the proxy relays the model services
+and forwards to the allowed hosts (`allowlists`). The cloud keys file is
+checked by `cloud_keys_file` and never read by the wrapper.
 """
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import os
+import re
+import shutil
+import signal
 import stat
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
-from . import TokenCrateError, devices, features, profiles, runtime, skills, warn
+from . import TokenCrateError, allowlists, devices, features, profiles, runtime, skills, warn
 from .agenthome import GLOBAL_MEMORY, MEMORY_DIRECTORY, agent_home_name, persistent_directories
 from .devices import DRI_DIRECTORY, DRM_CLASS
 from .engine import Engine
@@ -44,6 +53,13 @@ CLOUD_IS_PI_ONLY = (
     "which could redirect a key"
 )
 MEMORY_IS_PI_ONLY = "--memory applies to pi only; the memory features are pi features"
+# The keys need a route out; which one is the user's to name. One constant,
+# so the answer to whether --cloud alone should mean an allowlist changes
+# one place.
+CLOUD_NEEDS_EGRESS = (
+    "--cloud needs a route out: name the provider's allowlist (--cloud anthropic), every host (--cloud all), "
+    "or the hosts with --egress (--cloud --egress anthropic,pypi)"
+)
 # LLM_MODEL_SERVER=false: no profile is served, so a session's model is a
 # cloud model of the keys file.
 NO_MODEL_SERVER = "LLM_MODEL_SERVER is false"
@@ -62,6 +78,49 @@ UNSAFE_PATH_CHARACTERS = set(" \t\n,:$\"'")
 # (TOKENCRATE_CLOUD).
 KEYS_MOUNT_TARGET = "/etc/tokencrate/cloud-keys"
 MEMORY_MOUNT_TARGET = f"/home/agent/{MEMORY_DIRECTORY}"
+HINDSIGHT_PORT = 8888
+# The ports the session proxy relays the model services on, each to one
+# service (`allowlists.Relay`); the agent reaches them at the proxy's
+# address, so llama and the memory server keep their usual port.
+RELAY_PORTS = {"llama": 8080, "judge": 8081, "hindsight": HINDSIGHT_PORT}
+# The accesses whose session proxy is the session's forward proxy.
+FORWARDING = ("filtered", "report")
+# How long a start waits for the session proxy to listen.
+PROXY_START_TIMEOUT = 20
+# Squid's line for each listener it opened (cache_log on stderr).
+ACCEPTING_RE = re.compile(r"Accepting (?:reverse-proxy )?HTTP Socket connections at \S+ local=\S*:(\d+)")
+# Who else a filtered or report start shares a network with, a line of
+# its allowlist block (`allowlists.start_lines`).
+FILTERED_UI = (
+    "the other browser UIs share the ui network, and a process in this UI can reach their daemons: it is only "
+    "as filtered as the least filtered UI beside it"
+)
+# {memory}: empty, or MEMORY_PEERS when the session joins the memory network.
+FILTERED_PEERS = (
+    "other filtered and report sessions share the filtered network (--no-peers leaves it){memory}, and a process "
+    "in this session can reach theirs: it is only as filtered as the least filtered session beside it"
+)
+MEMORY_PEERS = ", and the memory network, where sessions started with --egress all sit too"
+# The memory network is every project's: a session with a route out
+# reaches the memory server there, beside the other sessions.
+NO_PEERS_MEMORY = (
+    "--no-peers with the hindsight feature's memory server needs an offline session: with a route out the "
+    "session reaches the memory server on the memory network, which other sessions share (drop --egress or "
+    "--cloud, --no-peers, or the hindsight feature)"
+)
+# An offline --no-peers session reaches only its relay; with nothing to
+# relay it would reach nothing.
+NO_PEERS_NEEDS_MODEL_SERVER = (
+    f"--no-peers without a route out reaches the local model through its relay, and {NO_MODEL_SERVER}: name the "
+    "provider's allowlist (--cloud <allowlist> --no-peers; smoke --agent: --egress <allowlist> --no-peers)"
+)
+# A network with a route out cannot be kept apart from the internal ones
+# on rootless Podman: netavark lets UDP from it into every internal bridge.
+NO_PEERS_ALL = (
+    "--no-peers needs a session without a route out of its own: --egress all and --cloud all put the session "
+    "on a network that rootless Podman cannot keep apart from the internal networks. For an isolated session "
+    "name its hosts (--egress <allowlists> --no-peers) or start it offline (--no-peers)"
+)
 
 
 def cloud_keys_file(settings: Settings, project: Path) -> Path:
@@ -98,14 +157,20 @@ def run_arguments(keys: Path | None) -> tuple[str, ...]:
     return ("-v", f"{keys}:{KEYS_MOUNT_TARGET}:ro", "-e", "TOKENCRATE_CLOUD=1") if keys else ()
 
 
-def warn_about(egress: bool, keys: Path | None, memory: str = "", address: str = "") -> None:
-    """What a start with a route out, or with the keys file, gives away."""
-    if egress:
-        warn("this agent session has internet access (egress enabled).")
+def warn_about(access: str, keys: Path | None, memory: str = "", address: str = "") -> None:
+    """What a start with a route out, or with the keys file, gives away.
+    The allowlist of a filtered start is printed when its proxy starts
+    (`allowlists.start_lines`)."""
+    egress = access != "offline"
+    if access == "all":
+        warn("this agent session has internet access (--egress all).")
     if keys:
+        # An allowlist limits where the session connects, not what it reads.
+        whole = " (all of them: the allowlist does not narrow the mounted file)" if access == "filtered" else ""
         warn(
             f"this session offers the cloud providers keyed in {keys}: prompts, file contents, and the "
-            "conversation so far go to a cloud model you pick, and every process in the session can read the keys."
+            f"conversation so far go to a cloud model you pick, and every process in the session can read the "
+            f"keys{whole}."
         )
     if keys and memory:
         warn(
@@ -138,17 +203,27 @@ def service_address(engine: Engine, service: str, network: str) -> str:
     return address
 
 
-def llama_address(engine: Engine) -> str:
-    """The model server's address on the default network, for a session
-    with a route out: compose/agent-llama.yaml makes it the hosts entry of
-    the server's name, so no resolver sees the name."""
-    address = engine.network_address(engine.running_llama_id(), "default")
-    try:
-        ipaddress.IPv4Address(address)
-    except ValueError:
+def model_address(engine: Engine, service: str, network: str) -> str:
+    """The IPv4 address at which a running model service (llama, judge)
+    answers on one network, else empty: its own on an internal network,
+    and on the default network, where it does not sit, its forwarder's
+    (`runtime.FORWARDERS`)."""
+    if network != "default":
+        return service_address(engine, service, network)
+    return service_address(engine, runtime.FORWARDERS[service], network) if engine.container_ids(service) else ""
+
+
+def llama_address(engine: Engine, network: str = "default") -> str:
+    """The model server's address for a session with a route out:
+    compose/agent-llama.yaml makes it the hosts entry of the server's
+    name, so no resolver sees the name. A session proxy relays to its
+    address on the network the proxy shares with it (`model_address`)."""
+    engine.running_llama_id()
+    address = model_address(engine, "llama", network)
+    if not address:
         raise TokenCrateError(
-            "the llama container has no IPv4 address on the default network (run: bash bin/tokencrate up)"
-        ) from None
+            f"the llama service has no IPv4 address on the {network} network (run: bash bin/tokencrate up)"
+        )
     return address
 
 
@@ -160,14 +235,14 @@ def memory_address(engine: Engine) -> str:
 
 
 def judge_url(settings: Settings, engine: Engine) -> str:
-    """TOKENCRATE_JUDGE_URL for a start with a route out: the judge
-    container's IPv4 address on the default network, never its name,
-    which that container's resolver could send off the machine; empty
-    when LLM_JUDGE_SERVER is off or the judge is not running, and the
-    judge feature then stays silent."""
+    """TOKENCRATE_JUDGE_URL for a start with a route out: the judge's
+    IPv4 address on the default network (`model_address`), never its
+    name, which that container's resolver could send off the machine;
+    empty when LLM_JUDGE_SERVER is off or the judge is not running, and
+    the judge feature then stays silent."""
     if not settings.judge_server:
         return ""
-    address = service_address(engine, "judge", "default")
+    address = model_address(engine, "judge", "default")
     return f"http://{address}:{runtime.JUDGE_PORT}" if address else ""
 
 
@@ -467,10 +542,68 @@ def stop_container(engine: Engine, name: str) -> None:
         time.sleep(0.5)
 
 
+class SessionNames(NamedTuple):
+    rest: str
+    network: str
+    container: str
+    directory: Path
+
+
+def session_names(build_dir: Path, name: str) -> SessionNames:
+    """What belongs to the session of the start whose container is
+    `name`: the rest of the name (its proxy log's), its network, its
+    proxy container, and its rendered configuration."""
+    rest = name.removeprefix("tokencrate-")
+    return SessionNames(rest, f"session-{rest}", f"tokencrate-proxy-{rest}", build_dir / "sessions" / rest)
+
+
+@dataclass(frozen=True)
+class SessionProxy:
+    """The session of one start (`Launch.session`): its proxy container
+    and its address, the session network as the engine names it, and that
+    network's gateway."""
+
+    container: str
+    network_name: str
+    address: str
+    gateway: str
+
+
+def create_log(path: Path) -> None:
+    """The proxy's log file, readable by the calling user only, in
+    directories only that user can enter; a later session appends."""
+    for directory in (path.parent.parent, path.parent):
+        make_bind_source(directory)
+        directory.chmod(0o700)
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600))
+
+
+def wait_for_proxy(engine: Engine, container: str, ports: set[int]) -> None:
+    """Return once Squid listens on every port; refuse with its last log
+    lines when it stops or the wait ends first."""
+
+    def output() -> str:
+        result = engine.command("logs", container, capture=True, check=False)
+        return (result.stdout or "") + (result.stderr or "")
+
+    try:
+        for _ in runtime.poll(
+            lambda: engine.container_state(container),
+            PROXY_START_TIMEOUT,
+            stopped=f"the session proxy {container} is {{state}} before it listened",
+            timed_out=f"the session proxy {container} did not listen within {PROXY_START_TIMEOUT}s",
+        ):
+            if ports <= {int(port) for port in ACCEPTING_RE.findall(output())}:
+                return
+    except TokenCrateError as error:
+        tail = "\n".join(output().strip().splitlines()[-5:])
+        raise TokenCrateError(f"{error}; its last log lines:\n{tail}") from None
+
+
 @dataclass(frozen=True)
 class Launch:
     """One planned agent container start: the service and Compose profiles, the
-    mounted project and home, the egress and the keys file it was granted,
+    mounted project and home, the access and the keys file it was granted,
     and the variables every Compose call of the start carries."""
 
     agent: str
@@ -479,43 +612,179 @@ class Launch:
     project: Path
     home: Path
     profile: str
-    egress: bool
+    # offline, all, filtered, or report (`allowlists.Policy.mode`).
+    access: str
     keys: Path | None
     variables: dict[str, str]
     # The `run` arguments of `--memory` (`memory_arguments`).
     memory: tuple[str, ...] = ()
-    # With a route out and the model server, its address (`llama_address`);
-    # it adds the llama overlay.
+    # With a route out of its own and the model server, its address
+    # (`llama_address`); it adds the llama overlay.
     llama: str = ""
-    # With a route out, the judge's address (`judge_url`); the egress
-    # overlay leaves the variable empty otherwise.
+    # With a route out of its own, the judge's address (`judge_url`); the
+    # egress overlay leaves the variable empty otherwise.
     judge: str = ""
     # With a route out and --memory, the memory server's address
-    # (`memory_address`); it adds the memory overlay.
+    # (`memory_address`); it adds a memory overlay.
     memory_server: str = ""
     # The GPU render node the selection asks for (`render_node`); it adds
     # the render-node overlay, and the render-group one for a node not
     # everyone may open.
     render_node: str = ""
+    # A filtered or report start's hosts.
+    policy: allowlists.Policy | None = None
+    no_peers: bool = False
+    # Whether the start runs on a session network of its own
+    # (`Launch.session`): filtered, report, or --no-peers.
+    proxied: bool = False
+    # What the session proxy relays to a terminal session.
+    relays: tuple[allowlists.Relay, ...] = ()
+    # Who else a filtered or report start shares a network with
+    # (FILTERED_UI, FILTERED_PEERS), printed with its allowlist.
+    peers: str = ""
+    # The build directory (`session_names`) and the start's directory of
+    # proxy logs.
+    build_dir: Path = Path()
+    logs: Path = Path()
+
+    @property
+    def forwarding(self) -> bool:
+        """Whether the session proxy is the session's forward proxy."""
+        return self.access in FORWARDING
+
+    @property
+    def proxy_ports(self) -> set[int]:
+        """The ports the session proxy listens on."""
+        return {relay.port for relay in self.relays} | ({allowlists.FORWARD_PORT} if self.forwarding else set())
+
+    def network(self, name: str) -> str:
+        """The network a port forwarder joins to reach the container `name`
+        of this start (`publish.start`): its session network when it has
+        one, otherwise `ui` for a browser UI, the default network with a
+        route out of its own, and `agents` offline. The forwarder has a
+        route out, so it joins no other: never `filtered` or `memory`."""
+        if self.proxied:
+            return session_names(self.build_dir, name).network
+        if self.service == "agent-ui":
+            return "ui"
+        return "default" if self.access == "all" else "agents"
 
     def build(self, engine: Engine) -> None:
-        """The image, from the rendered Dockerfile. The egress overlay only
-        changes networks, so a build never needs it."""
+        """The image, from the rendered Dockerfile, and the session proxy's
+        when the start runs one. The egress overlay only changes networks,
+        so a build never needs it."""
         engine.compose("build", self.service, compose_profiles=self.compose_profiles, **self.variables)
+        if self.proxied:
+            engine.compose("build", "session-proxy", compose_profiles=("session-proxy",), **self.variables)
+
+    @contextlib.contextmanager
+    def session(self, engine: Engine, name: str, *, keep: bool = False):
+        """The session network and proxy of the start named `name`, or None
+        for a start without them. The network is internal. The proxy
+        forwards (filtered, report), relays (`relays`), or both; it is
+        refused unless it listens on every port and its bridge passes
+        `runtime.require_isolated_bridge`. When the start ends, the
+        container `name`, the proxy, the network, and the configuration
+        go (`end_session`); after the yield, `keep` leaves them for a
+        detached UI, whose `ui stop` and replacement remove them. A
+        failure before the yield always removes them."""
+        if not self.proxied:
+            yield None
+            return
+        names = session_names(self.build_dir, name)
+        log = self.logs / f"{names.rest}.jsonl" if self.forwarding else None
+        containers = [{"Id": name}, {"Id": names.container}]
+        reached = False
+        try:
+            shutil.rmtree(names.directory, ignore_errors=True)
+            names.directory.mkdir(parents=True)
+            engine.create_network(names.network)
+            self.start_proxy(engine, names, log)
+            runtime.require_isolated_bridge(
+                engine, names.network, engine.network_document(names.network) or {}, strict=True
+            )
+            wait_for_proxy(engine, names.container, self.proxy_ports)
+            address = engine.network_address(names.container, names.network)
+            if not address:
+                raise TokenCrateError(f"the session proxy {names.container} has no IPv4 address on its session network")
+            proxy = SessionProxy(
+                names.container,
+                f"{engine.settings.project_name}_{names.network}",
+                address,
+                engine.network_gateway(names.network),
+            )
+            reached = True
+            yield proxy
+        except BaseException:
+            if not (keep and reached):
+                # The failure is what the user needs; a cleanup step that
+                # fails too is a line after it.
+                try:
+                    end_session(engine, names.network, containers, names.directory)
+                except TokenCrateError as error:
+                    warn(str(error))
+            raise
+        if not keep:
+            end_session(engine, names.network, containers, names.directory)
+
+    def start_proxy(self, engine: Engine, names: SessionNames, log: Path | None) -> None:
+        """The session proxy's configuration, its log with the lines the
+        start prints about it, and the container. A failed or interrupted
+        start is stopped by name, as `run` stops the agent."""
+        conf = allowlists.session_conf(
+            self.policy if log else None, engine.network_subnets(names.network), list(self.relays)
+        )
+        (names.directory / "session.conf").write_text(conf, encoding="utf-8")
+        if log is not None:
+            create_log(log)
+            lines, warnings = allowlists.start_lines(self.policy, log, self.peers)
+            for line in lines:
+                print(line, flush=True)
+            for message in warnings:
+                warn(message)
+        offline = self.access == "offline"
+        # An offline relay names its peers, so it holds no address to go
+        # stale (`runtime.warn_about_stale_llama_entries`).
+        llama = "" if offline else next((relay.host for relay in self.relays if relay.name == "llama"), "")
+        try:
+            engine.compose(
+                "run",
+                "--detach",
+                "--no-deps",
+                "-T",
+                "--name",
+                names.container,
+                "session-proxy",
+                compose_profiles=("session-proxy",),
+                overlays=("session-proxy",) + (("session-proxy-offline",) if offline else ()),
+                **{
+                    **self.variables,
+                    "TOKENCRATE_SESSION_NETWORK": f"{engine.settings.project_name}_{names.network}",
+                    "TOKENCRATE_SESSION_DIR": str(names.directory),
+                    "TOKENCRATE_LLAMA_ADDRESS": llama,
+                    # Empty for a relay alone, whose configuration writes no log.
+                    "TOKENCRATE_PROXY_LOG": str(log) if log else "",
+                },
+            )
+        except BaseException:
+            stop_container(engine, names.container)
+            raise
 
     def run(
         self,
         engine: Engine,
         name: str,
         *options: str,
+        proxy: SessionProxy | None = None,
         command: tuple[str, ...] = (),
         detach: bool = False,
         tty: bool = False,
         no_deps: bool = False,
     ) -> subprocess.CompletedProcess:
         """The container, started under `name` with the plan's Compose profiles,
-        egress, keys mount, and service addresses, so no start can leave
-        one out. `command`
+        access, keys mount, and service addresses, so no start can leave
+        one out; a proxied start (`proxied`) needs the `proxy` of its
+        `session`. `command`
         replaces the image command. Compose gets `-T` and attaches no
         terminal unless the caller has one to give (`tty`); a terminal on
         stdin that is not the caller's to give (a job under `timeout`, a
@@ -526,6 +795,7 @@ class Launch:
         container is stopped on any unwind of the start: the Compose
         client is gone with the wrapper's exception, the container is
         not."""
+        overlays, variables, arguments = self.placement(proxy)
         try:
             return engine.compose(
                 "run",
@@ -537,23 +807,93 @@ class Launch:
                 name,
                 *run_arguments(self.keys),
                 *self.memory,
-                *(("-e", f"TOKENCRATE_JUDGE_URL={self.judge}") if self.judge else ()),
+                *arguments,
                 self.service,
                 *command,
                 compose_profiles=self.compose_profiles,
-                egress=self.egress,
-                llama_host=bool(self.llama),
-                memory_network=bool(self.memory_server),
+                overlays=overlays,
                 render_node=self.render_node,
                 check=detach,
                 stdin=subprocess.DEVNULL if not tty and sys.stdin.isatty() else None,
-                **self.variables,
-                **({"TOKENCRATE_LLAMA_ADDRESS": self.llama} if self.llama else {}),
-                **({"TOKENCRATE_MEMORY_ADDRESS": self.memory_server} if self.memory_server else {}),
+                **variables,
             )
         except BaseException:
             stop_container(engine, name)
             raise
+
+    def placement(self, proxy: SessionProxy | None) -> tuple[tuple[str, ...], dict[str, str], tuple[str, ...]]:
+        """The agent overlays in order, the variables, and the `run`
+        arguments of the start's networks: the route out of its own
+        (agent-egress), the session network (agent-session) with the
+        proxy variables (agent-filtered) and the peers' network
+        (agent-peers), and the model services by address, on the relay
+        when there is one."""
+        if self.proxied and proxy is None:
+            raise TokenCrateError("a start with a session proxy runs inside Launch.session")
+        overlays = ["agent-egress"] if self.access == "all" else []
+        variables = dict(self.variables)
+        arguments: tuple[str, ...] = ()
+        llama, judge, hindsight = self.llama, self.judge, self.memory_server
+        memory_overlay = "agent-memory"
+        if proxy is not None:
+            overlays.append("agent-session")
+            variables["TOKENCRATE_SESSION_NETWORK"] = proxy.network_name
+            if self.forwarding:
+                overlays.append("agent-filtered")
+                variables["TOKENCRATE_EGRESS_PROXY"] = f"http://{proxy.container}:{allowlists.FORWARD_PORT}"
+                variables["TOKENCRATE_PROXY_ADDRESS"] = proxy.address
+                if not self.no_peers and self.service != "agent-ui":
+                    overlays.append("agent-peers")
+            if self.access == "report":
+                arguments += ("-e", "TOKENCRATE_EGRESS_REPORT=1")
+            relayed = {relay.name for relay in self.relays}
+            llama = proxy.address if "llama" in relayed else ""
+            judge = f"http://{proxy.address}:{RELAY_PORTS['judge']}" if "judge" in relayed else ""
+            if "hindsight" in relayed:
+                hindsight, memory_overlay = proxy.address, "agent-relay-memory"
+        if llama:
+            overlays.append("agent-llama")
+            variables["TOKENCRATE_LLAMA_ADDRESS"] = llama
+        if hindsight:
+            overlays.append(memory_overlay)
+            variables["TOKENCRATE_MEMORY_ADDRESS"] = hindsight
+        if judge:
+            arguments += ("-e", f"TOKENCRATE_JUDGE_URL={judge}")
+        return tuple(overlays), variables, arguments
+
+
+def end_session(engine: Engine, network: str, containers: list[dict], directory: Path, *, network_id: str = "") -> None:
+    """Remove a session's containers (`Engine.remove_containers`), then its
+    network, which the engine refuses while a container is on it, and its
+    configuration. Every step runs; the first that failed is raised after
+    the last (`down` removes what is left by its label). With
+    `network_id`, the network goes by that ID and the configuration only
+    if this call removed it, so a network and directory that a new start
+    made under the same names stay. Ctrl-C is ignored meanwhile, by the
+    engine commands too, so a second one cannot cut the removal short."""
+    errors: list[TokenCrateError] = []
+    # By name, the configuration goes whatever happens to the network.
+    removed = not network_id
+    interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        for item in containers:
+            try:
+                engine.remove_containers([item])
+            except TokenCrateError as error:
+                errors.append(error)
+        try:
+            if network_id:
+                removed = engine.remove_network_id(network_id)
+            else:
+                engine.remove_network(network)
+        except TokenCrateError as error:
+            errors.append(error)
+        if removed:
+            shutil.rmtree(directory, ignore_errors=True)
+    finally:
+        signal.signal(signal.SIGINT, interrupt)
+    if errors:
+        raise TokenCrateError(f"{errors[0]}; bash bin/tokencrate down removes what is left")
 
 
 def plan(
@@ -566,8 +906,9 @@ def plan(
     *,
     feature_names: str | None = None,
     ui: features.Feature | None = None,
-    egress: bool = False,
+    egress: str = "",
     cloud: bool = False,
+    no_peers: bool = False,
     home: Path | None = None,
     memory: str = "",
     skill_request: SkillRequest | None = None,
@@ -575,9 +916,11 @@ def plan(
 ) -> Launch:
     """The one pre-flight of every agent container start. `project` is the
     resolved project directory (`resolve_project_directory`, or a scratch
-    directory the wrapper made). With `cloud` the start gets the keys
-    file, which needs the route out, so it implies `egress`; `egress`
-    alone mounts no keys. `skill_request` holds `--skills` and
+    directory the wrapper made). `egress` is the value of `--egress` with
+    `--cloud`'s joined to it (`allowlists.resolve`; empty: offline). With
+    `cloud` the start gets the keys file, which needs a route out;
+    `egress` alone mounts no keys. `no_peers` puts a terminal start on a
+    network of its own beside a relay (`Launch.session`). `skill_request` holds `--skills` and
     `--skill-sets` (`SkillRequest`). `checked_ui` adds a UI to the image
     of a terminal start (the containment check of `smoke --agent --ui`).
     `feature_names` is the pi selection (`--features`, else LLM_FEATURES;
@@ -586,17 +929,28 @@ def plan(
     the scope of `--memory` (`project` or `global`), which needs a memory
     feature; the memory server serves a session on the default profile alone,
     the model it extracts with. An offline session reaches it on the
-    agents network; one with a route out gets its address on the memory
-    network (`memory_address`). With a route out, a start gets the model
+    agents network, or with `no_peers` through the relay; one with a route
+    out gets its address on the memory network (`memory_address`), which
+    `no_peers` refuses, since that network is shared. With
+    a route out of its own (`--egress all`), a start gets the model
     server's address (`llama_address`) and a pi start with the judge
-    feature the judge's (`judge_url`). A selection that
+    feature the judge's (`judge_url`); a terminal start with a session
+    proxy gets them through the relay. A selection that
     asks for a GPU render node gets it (`render_node`), with a warning when
     a model service runs on that GPU. With LLM_MODEL_SERVER false the
-    start has no profile, so `--profile` and the memory server are
-    refused. The keys file is checked first, before the profile and the pre-flight, which all cost
+    start has no profile, so `--profile`, the memory server, and an
+    offline `no_peers` start, whose relay would have nothing to reach,
+    are refused. The keys file is checked first, before the profile and the pre-flight, which all cost
     something, and the render node before the pre-flight."""
+    if cloud and not egress:
+        raise TokenCrateError(CLOUD_NEEDS_EGRESS)
     keys = cloud_keys_file(settings, project) if cloud else None
-    egress = egress or cloud
+    policy = allowlists.resolve(settings.root, egress) if egress else None
+    access = policy.mode if policy else "offline"
+    if no_peers and access == "all":
+        raise TokenCrateError(NO_PEERS_ALL)
+    if no_peers and access == "offline" and not settings.model_server:
+        raise TokenCrateError(NO_PEERS_NEEDS_MODEL_SERVER)
     if settings.model_server:
         profile = chosen_profile(settings, profile)
     elif profile:
@@ -620,6 +974,8 @@ def plan(
     if hindsight and not settings.model_server:
         raise TokenCrateError(HINDSIGHT_NEEDS_MODEL_SERVER)
     server = hindsight and settings.memory_server
+    if server and no_peers and access != "offline":
+        raise TokenCrateError(NO_PEERS_MEMORY)
     if hindsight and not server:
         warn("the hindsight feature stays inert in this session: LLM_MEMORY_SERVER is false.")
     if server and profile != settings.default_profile:
@@ -631,14 +987,41 @@ def plan(
     variables = prepare(
         settings, engine, configuration, agent, profile, project, home, selected=selected, ui=ui, request=skill_request
     )
-    llama = llama_address(engine) if egress and settings.model_server else ""
-    address = memory_address(engine) if server and egress else ""
-    if server and egress and not address:
+    proxied = access in FORWARDING or no_peers
+    direct = access == "all"
+    llama = llama_address(engine) if direct and settings.model_server else ""
+    relays: list[allowlists.Relay] = []
+    if proxied and ui is None:
+        # The relay sits where the services are. On the default network,
+        # beside a route out, it sends to their forwarders' addresses
+        # (`model_address`), since a name there could reach a resolver
+        # outside; offline, on `agents`, it
+        # sends to their names, which only the engine's resolver answers
+        # and which follow a service `up` recreated.
+        offline = access == "offline"
+        network = "agents" if offline else "default"
+        if settings.model_server:
+            found = llama_address(engine, network)
+            relays.append(allowlists.Relay("llama", RELAY_PORTS["llama"], "llama" if offline else found, 8080))
+        if "judge" in names and settings.judge_server and (found := model_address(engine, "judge", network)):
+            relays.append(
+                allowlists.Relay("judge", RELAY_PORTS["judge"], "judge" if offline else found, runtime.JUDGE_PORT)
+            )
+        if server and offline and service_address(engine, "hindsight", "agents"):
+            relays.append(allowlists.Relay("hindsight", RELAY_PORTS["hindsight"], "hindsight", HINDSIGHT_PORT))
+    address = memory_address(engine) if server and access != "offline" else ""
+    relayed = any(relay.name == "hindsight" for relay in relays)
+    if server and (access != "offline" or no_peers) and not (address or relayed):
         server = False
         warn(f"the hindsight feature stays inert in this session: {NO_MEMORY_SERVER}.")
     arguments = memory_arguments(settings, home, project, memory, server) if memory else ()
-    judge = judge_url(settings, engine) if egress and "judge" in names else ""
-    warn_about(egress, keys, memory, address)
+    judge = judge_url(settings, engine) if direct and "judge" in names else ""
+    warn_about(access, keys, memory, address)
+    peers = ""
+    if ui is not None and proxied:
+        peers = FILTERED_UI
+    elif access in FORWARDING and not no_peers:
+        peers = FILTERED_PEERS.format(memory=MEMORY_PEERS if address else "")
     if keys and not settings.model_server:
         print(
             f"No local model ({NO_MODEL_SERVER}): pi starts on its default model of the first provider "
@@ -656,7 +1039,7 @@ def plan(
         project,
         home,
         profile,
-        egress,
+        access,
         keys,
         variables,
         arguments,
@@ -664,4 +1047,11 @@ def plan(
         judge,
         address,
         node,
+        policy,
+        no_peers,
+        proxied,
+        tuple(relays),
+        peers,
+        settings.build_dir,
+        settings.agents_dir / "egress" / agent_home_name(project),
     )

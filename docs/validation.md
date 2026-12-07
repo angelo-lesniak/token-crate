@@ -9,17 +9,18 @@ on the date.
 
 | Procedure | GPU host, rootless Podman | Virtual machine, rootless Podman | Virtual machine, Docker Engine |
 | --- | --- | --- | --- |
-| [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-11-29 in strict mode | does not apply |
-| [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia` | 2026-11-22 | 2026-11-09, Engine 29.9.2 with Docker Compose 5.6.1 |
+| [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-12-04 in strict mode | does not apply |
+| [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia` | 2026-12-04 | 2026-12-04, Engine 29.10.0 with Docker Compose 5.8.0 |
 | [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-29 (driver 620.73.04, Podman 6.1.4): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, and `gpt-oss-20b-mxfp4` weights and the commit check; for every Qwen3.8-27B profile but `qwen3.8-27b-q3-32k`, an image request (refused by `qwen3.8-27b-q4-mtp-3x56k`) and `bench --long` with the GPU memory after each, also beside the judge service for the profiles sized for it, and a prompt that fills the default profile's slot; 2026-11-09 the built-in chat UI and the sessions across `down` and `up` | does not apply | does not apply |
 | [AMD iGPU (Vulkan)](#amd-device-check) | 2026-11-27 on a Radeon 610M (gfx1036): `doctor`, `up`, `smoke`, and `bench --long` for `gpt-oss-20b-igpu-32k`, and the judge service on `amd` beside the Qwen3.8-27B Q4 weights in one 128K slot on `nvidia`; also those on the 610M, with MTP drafts accepted and a correct answer to an image request | does not apply | does not apply |
 | [ROCm: build and start without a device](#amd-device-check) | 2026-11-27, with `doctor` and `up` refusing `LLM_AMD_BACKEND=rocm` on the Radeon 610M | does not apply (no room for the image) | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-11-29 for every feature but `igpu`, the `godot-game` stack, oh-my-pi, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web started offline, with `--egress`, and with `--cloud`, also with `LLM_MODEL_SERVER=false`; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view`; 2026-11-23 beside the memory server and with `--egress` for `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi | 2026-11-22 for `coding,guard,judge,roles,todo`, and beside the memory server for `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi, the last two also with `--egress`; 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,odin`, and `coding,guard,judge,todo,mcp,search` | 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,odin`, and oh-my-pi |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-05, Podman 6.2.1: offline, with `--egress all`, `--egress npm --publish 47001`, `--egress report --no-peers`, and `--no-peers`, and for `judge` offline, with `--egress all`, and with `--egress npm` through the judge relay; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, oh-my-pi, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web started offline, with `--egress all`, and with `--cloud all`, also with `LLM_MODEL_SERVER=false`; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view`; 2026-11-23 beside the memory server and with `--egress all` for `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi | 2026-12-04 offline, with `--egress all`, `--egress npm`, and `--egress report --no-peers`, and for `judge` (a stand-in model) offline, with `--egress all`, and with `--egress npm`; 2026-11-22 for `coding,guard,judge,roles,todo`, and beside the memory server for `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi, the last two also with `--egress all`; 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,odin`, and `coding,guard,judge,todo,mcp,search` | 2026-12-04, Engine 29.10.0: offline, with `--egress all`, `--egress npm`, and `--egress report --no-peers`, and for `judge` (a stand-in model) offline, with `--egress all`, and with `--egress npm`; 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,odin`, and oh-my-pi |
 | [Agent home check](#agent-home-check) | 2026-11-23 | 2026-11-22 | 2026-11-09 |
-| [Cross-project containment check](#cross-project-containment-check) | 2026-11-29, with pi-web started offline, with `--egress`, and with `--cloud`, also with `LLM_MODEL_SERVER=false`; 2026-11-23 with online `--memory` sessions | 2026-11-22, with an `--egress` and a `--cloud` UI and with online `--memory` sessions | 2026-09-20, with a `--cloud` UI, Engine 29.8.1 |
+| [Cross-project containment check](#cross-project-containment-check) | 2026-12-05 with `--publish`, Podman 6.2.1; 2026-11-29, with pi-web started offline, with `--egress all`, and with `--cloud all`, also with `LLM_MODEL_SERVER=false`; 2026-11-23 with online `--memory` sessions | 2026-12-04 with `--publish` and the judge service (a stand-in model); 2026-11-22, with an `--egress all` and a `--cloud all` UI and with online `--memory` sessions | 2026-12-04 with `--publish` and the judge service (a stand-in model), Engine 29.10.0; 2026-09-20, with a `--cloud all` UI, Engine 29.8.1 |
 | [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
-| [Cloud check](#cloud-check) | 2026-11-29, Anthropic through `agent pi --cloud`: the orchestrator, workers, and task reviewers on `qwen3.8-27b-q4-mtp-2x128k`, the milestone review on the `milestone-model` | 2026-11-29, Anthropic: the orchestrator, workers, and reviewers each on the model `work/PROJECT.md` names | 2026-09-20, `ui --cloud` with a placeholder key only, Engine 29.8.1 |
+| [Cloud check](#cloud-check) | 2026-11-29, Anthropic through `agent pi --cloud all`: the orchestrator, workers, and task reviewers on `qwen3.8-27b-q4-mtp-2x128k`, the milestone review on the `milestone-model` | 2026-11-29, Anthropic: the orchestrator, workers, and reviewers each on the model `work/PROJECT.md` names | 2026-09-20, `ui --cloud all` with a placeholder key only, Engine 29.8.1 |
 | [Cloud-only check](#cloud-only-check) | 2026-11-29 | 2026-11-29, with a real Anthropic key | not run |
+| [Filtered egress check](#filtered-egress-check) | 2026-12-05, Podman 6.2.1, Squid 6.13: the `smoke --agent` commands, and every check of `tests/egress_filter.py --dns-log` on a resolver with DNS64, with `CLOUD` answered by Anthropic on a real key | 2026-12-05, Podman 6.2.0, Squid 6.13, with `--dns-log` and `--cloud-dummy`; 2026-12-04 with the judge (a stand-in model) and the memory server relayed, `dotnet restore` through `nuget`, and `--publish` on the session network | 2026-12-05, Engine 29.10.0 with Docker Compose 5.8.0, Squid 6.13, with `--dns-log` and `--cloud-dummy`; 2026-12-04 with the judge (a stand-in model) relayed, and `--publish` on the session network |
 | [Dashboard and stats check](#dashboard-and-stats-check) | 2026-11-23 scripted, with the GPU exporter; 2026-11-09 for the rendered dashboard and the live panel during an agent turn | 2026-11-22, on the CPU fixture profile, without an agent turn | not run |
 
 Each run used the pins of its date.
@@ -36,7 +37,8 @@ No run covers:
   accepts (the runs used 29.7.2 and newer);
 - on Docker Engine: the UI daemon's bind address, a `--cloud` terminal
   session and the removal of its container on `SIGTERM`, the llama API's
-  CORS setting, the dashboard services, and the memory server;
+  CORS setting, the dashboard services, the memory server, and a machine
+  on the LAN reaching a port forwarder's bridge address;
 - `glm-5.3-flash-q2-uncensored-64k`, which waits behind the
   [build gate](models.md#build-gate), and on the pinned llama.cpp build
   `qwen3.8-27b-q3-32k`, `glm-5.3-flash-q2-128k`, and the Flash-Next
@@ -45,14 +47,17 @@ No run covers:
 - a 16 GB card: `gpt-oss-20b-32k` and `qwen3.8-27b-q3-32k` were
   measured on a 32 GB card;
 - an internal bridge that forwards: no recorded start met one, so the
-  refusal of `up`, `agent`, and `ui` is untested, as is whether `up`
-  creates the model's non-internal network first on every host
-  ([Rootless Podman](privacy.md#rootless-podman) names the per-host
-  check);
-- the `llama` hosts entry of an `--egress` or `--cloud` session
+  refusal of `up`, `agent`, and `ui` is untested, as is whether
+  `llama-forward`, which `up` starts before llama, brings up the default
+  network first on every host ([Rootless
+  Podman](privacy.md#rootless-podman) names the per-host check);
+- the `llama` hosts entry of an `--egress all` or `--cloud all` session
   ([Networks](privacy.md#networks)) while the model server is down;
-- an `--egress` session reaching host services through
+- an `--egress all` session reaching host services through
   `host.containers.internal` on rootless Podman;
+- judgments through the session proxy's judge relay (the agent check
+  asks its `/health`); `web_search` through `search-providers` and
+  oh-my-pi's fetch tool through the proxy;
 - the effort pi sends on gpt-oss, whose profiles do not declare pi's
   seeded `xhigh`;
 - oh-my-pi's language-server, subagent, and MCP features;
@@ -220,13 +225,15 @@ skip these fixture steps and pass `--profile <id>` to every `ui` and
 `smoke --agent` command below.
 
 1. `bash bin/tokencrate up --weights ci-small`, then
-   `bash bin/tokencrate ui pi-web --dir <project-a>`.
-2. `bash bin/tokencrate smoke --agent pi`: the UI container and its
-   forwarder unreachable by name and address; on Docker, no gateway
-   address on the agents network.
-3. `bash bin/tokencrate smoke --agent pi --egress`: a default route, and
-   every UI peer still unreachable.
-4. `bash bin/tokencrate ui pi-web --egress --dir <project-a>`, then
+   `bash bin/tokencrate ui pi-web --publish 47000 --dir <project-a>`.
+2. `bash bin/tokencrate smoke --agent pi --publish 47001`: the UI
+   container and its forwarder unreachable by name and address, the
+   UI's port forwarder unreachable, and port 47001 reached from the
+   host on `127.0.0.1` alone; on Docker, no gateway address on the
+   agents network.
+3. `bash bin/tokencrate smoke --agent pi --egress all`: a default
+   route, and every UI peer still unreachable.
+4. `bash bin/tokencrate ui pi-web --egress all --dir <project-a>`, then
    both checks again: the egress check reports name resolution as
    `[info]`, every UI address and forwarder stay `not reachable`, and the
    check without `--egress` reports 0 failures.
@@ -261,23 +268,24 @@ the UI launchers. Create a scratch project `<project-a>` below the home
 directory and write `local/cloud-keys.env` with one placeholder key
 (`ANTHROPIC_API_KEY=sk-ant-placeholder-not-a-key`), then:
 
-1. `bash bin/tokencrate agent pi --cloud --dir <project-a> -- --list-models anthropic`:
+1. `bash bin/tokencrate agent pi --cloud all --dir <project-a> -- --list-models anthropic`:
    the two warnings of `--cloud`, the provider's bundled catalogue, and
-   no key value in the output; with `--egress` instead, no Anthropic
+   no key value in the output; with `--egress all` instead, no Anthropic
    model.
-2. `bash bin/tokencrate agent pi --cloud --dir <project-a>` with no keys
-   file, a directory at its path, or the file below the project, and
-   `bash bin/tokencrate agent omp --cloud --dir <project-a>`: a
+2. `bash bin/tokencrate agent pi --cloud all --dir <project-a>` with no
+   keys file, a directory at its path, or the file below the project,
+   `bash bin/tokencrate agent pi --cloud --dir <project-a>`, and
+   `bash bin/tokencrate agent omp --cloud all --dir <project-a>`: a
    one-sentence refusal each, before the pre-flight.
-3. `bash bin/tokencrate ui pi-web --cloud --dir <project-a>`, then
+3. `bash bin/tokencrate ui pi-web --cloud all --dir <project-a>`, then
    inspect the UI container with the engine: the keys file mounted
    read-only, `TOKENCRATE_CLOUD=1`, addresses on the `default` and `ui`
    networks, and no key value in the document.
-   `bash bin/tokencrate smoke --agent pi --egress` reports name
+   `bash bin/tokencrate smoke --agent pi --egress all` reports name
    resolution as `[info]`, every UI address and forwarder as
    `not reachable`, and 0 failures.
 4. With a real key for a provider that offers a free model, one prompt
-   through `bash bin/tokencrate agent pi --cloud --dir <project-a>`;
+   through `bash bin/tokencrate agent pi --cloud all --dir <project-a>`;
    afterwards, search the agent homes under `LLM_AGENTS_DIR` for the key
    value and find nothing.
 5. `bash bin/tokencrate ui stop`, `bash bin/tokencrate down`, and remove
@@ -293,11 +301,41 @@ after `bash bin/tokencrate down`:
    0 failures.
 2. Each command [CLI reference](cli.md) lists as refused, and `agent pi`
    and `ui pi-web` without `--cloud`: a refusal, and no container.
-3. `bash bin/tokencrate ui pi-web --cloud --dir <project-a>`, then
-   `smoke --agent pi` and `smoke --agent pi --egress`: 0 failures and
-   every UI address `not reachable`; `ui stop`.
-4. `bash bin/tokencrate agent pi --cloud --dir <project-a> -- --list-models`:
+3. `bash bin/tokencrate ui pi-web --cloud all --dir <project-a>`, then
+   `smoke --agent pi` and `smoke --agent pi --egress all`: 0 failures
+   and every UI address `not reachable`; `ui stop`.
+4. `bash bin/tokencrate agent pi --cloud all --dir <project-a> -- --list-models`:
    the keyed provider's models and no `tokencrate` profile.
+
+### Filtered egress check
+
+Run on each engine after a change to the session proxy or its image,
+the allowlists, the Compose networks, the port forwarder, or the agent
+check, after `up` and with no pi-web UI running; on Docker Engine with
+`CONTAINER_ENGINE=docker`:
+
+```bash
+bash bin/tokencrate smoke --agent pi --egress npm --publish 47001
+bash bin/tokencrate smoke --agent pi --egress report
+bash bin/tokencrate smoke --agent pi --no-peers
+python3 tests/egress_filter.py
+```
+
+Each `smoke --agent` reports 0 failures. `tests/egress_filter.py`
+starts a filtered and a `report` browser UI and a filtered terminal
+session, runs the containment check in every placement of
+[Networks](privacy.md#networks), probes them, and prints `PASS`,
+`FAIL`, `SKIP`, or `MANUAL` per check with a table at the end; it exits
+with status 1 when a check failed, and its docstring lists the checks.
+Its `CLOUD` check sends one real prompt through the provider's
+allowlist when `LLM_CLOUD_KEYS_FILE` exists. `--dns-log` adds the check
+that a denied, an unlisted, and a literal name cause no DNS query, while
+an allowed name that does not exist is looked up and refused with
+`403`, and the check that a listed name whose IPv6 address is a public
+IPv4 address inside `64:ff9b::/96` (as DNS64 answers) is served, and
+one with 10.0.0.1 inside it refused; `--cloud-dummy` runs `CLOUD` with
+an invalid key, expecting the provider's `401`. It removes what it
+started.
 
 ### Dashboard and stats check
 

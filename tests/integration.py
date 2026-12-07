@@ -170,8 +170,30 @@ class IntegrationTests(unittest.TestCase):
         cannot wait for a terminal."""
         try:
             return tokencrate("agent", *arguments, capture=True, check=False, timeout=PROMPT_TIMEOUT)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
+            self.report_stall(error)
             self.fail(f"{what} did not answer within {PROMPT_TIMEOUT:g}s (PROMPT_TIMEOUT)")
+
+    def report_stall(self, error: subprocess.TimeoutExpired) -> None:
+        """What a prompt that ran out of time leaves to read: its output so
+        far (the event stream says which request or tool it waits on), the
+        processes of each agent container still running (a subagent child
+        is one), and the model server's last log lines (whether a request is
+        still being processed)."""
+        output = error.output or b""
+        print(output.decode("utf-8", "replace") if isinstance(output, bytes) else output, flush=True)
+        for service in ("agent-pi", "agent-omp"):
+            found = self.engine.command(
+                "ps", "-q", "--filter", f"label={engines.SERVICE_LABEL}={service}", capture=True, check=False
+            )
+            for container in found.stdout.split():
+                processes = self.engine.command(
+                    "exec", container, "ps", "-eo", "pid,ppid,etime,args", capture=True, check=False
+                )
+                print(f"--- processes in {service} {container}\n{processes.stdout}{processes.stderr}", flush=True)
+        for llama in self.engine.llama_container_ids():
+            logs = self.engine.command("logs", "--tail", "60", llama, capture=True, check=False)
+            print(f"--- last lines of the model server's log\n{logs.stdout}{logs.stderr}", flush=True)
 
     def assert_project_untouched(self) -> None:
         self.assertEqual([p.name for p in self.project.rglob("*") if p.is_file()], ["README.md"])

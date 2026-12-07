@@ -13,5 +13,7 @@ x-isolated: &isolated
 networks:
   agents: *isolated
   memory: *isolated
+  filtered: *isolated
   ui: *isolated
   dashboard: *isolated
+  model: *isolated

@@ -1,5 +1,5 @@
 schema = 1
-description = "pi-web-access: web_search, fetch_content (readable page extracts), and get_search_content; they reach the internet only in an --egress session"
+description = "pi-web-access: web_search, fetch_content (readable page extracts), and get_search_content; web_search reaches its providers with --egress search, and fetch_content a page only when --egress names its host (or all)"
 pi_packages = ["node_modules/pi-web-access"]
 # The extension's settings, at the path it reads when XDG_CONFIG_HOME is
 # set (compose.yaml sets it):
@@ -18,6 +18,9 @@ pi_packages = ["node_modules/pi-web-access"]
 #   Perplexity whenever the keys file holds a key for them.
 # - summaryModel current: an auto-summary runs on the session's model, not
 #   on a cloud model the keys file can reach.
+# - ssrf.trustEnvProxy: behind a session proxy the tool resolves no name
+#   itself and leaves the refusal of private addresses to the proxy;
+#   without it every fetch fails on its own DNS lookup.
 build = [
   "install -D -m 0644 web-search.json /opt/tokencrate/home-seed/.config/pi/web-search.json",
 ]
@@ -26,7 +29,10 @@ check = [
   "jq -e '.youtube.enabled == false and .video.enabled == false and .pdf.provider == \"unpdf\"' \"${XDG_CONFIG_HOME:-$HOME/.config}/pi/web-search.json\" >/dev/null",
   "echo \"pi-web-access $(node -p 'require(\"/opt/tokencrate/features/search/node_modules/pi-web-access/package.json\").version') parses and its settings are seeded\"",
 ]
-note = "When `web_search` or `fetch_content` fails with `fetch failed` or `EAI_AGAIN`, the session has no internet; do not retry them."
+# `--egress search` reaches the search providers; fetch_content reaches a
+# page's host only when the start names it too.
+egress = ["search-providers"]
+note = "When `web_search` or `fetch_content` fails with `fetch failed` or `EAI_AGAIN`, the session has no internet; with a 403 from the proxy, the host is not on the session's allowlist. Do not retry either; name the host to the user."
 
 [npm]
 omit_peer = true

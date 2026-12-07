@@ -1,0 +1,6 @@
+schema = 1
+description = "Python packages for pip and uv"
+class = "downloads"
+# The index redirects each download to files.pythonhosted.org; uploads go
+# to upload.pypi.org, which is not listed.
+hosts = ["pypi.org", "files.pythonhosted.org"]

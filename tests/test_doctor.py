@@ -240,7 +240,7 @@ class EvaluateTests(unittest.TestCase):
             failures(evaluate(healthy_facts(engine=broken))),
             [
                 "[fail] Podman 6.2.0 cannot start a rootless container with an NVIDIA CDI device "
-                "(crun: mount_setattr: Operation not permitted); use Podman 6.1"
+                "(crun: mount_setattr: Operation not permitted); use Podman 6.1 or 6.2.1"
             ],
         )
         self.assertEqual(failures(evaluate(healthy_facts(engine=broken, nvidia=None), llama="cpu", judge="cpu")), [])
@@ -479,7 +479,8 @@ class EvaluateTests(unittest.TestCase):
             failures(lines),
             [
                 f"[fail] nvidia-smi found no NVIDIA GPU: {cause}; the supported GPU path is unavailable; "
-                "to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud",
+                "to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud and the "
+                "provider's allowlist (--cloud anthropic)",
                 "[fail] nvidia-ctk was not found; install the NVIDIA Container Toolkit and generate CDI devices",
             ],
         )
@@ -587,7 +588,7 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(failures(lines), [])
         self.assertIn(
             "[warn] Podman podman version 5.4.2 is older than 6, which is the oldest version TokenCrate is validated "
-            "on; run bash bin/tokencrate smoke --agent pi --egress while a browser UI runs to check the network "
+            "on; run bash bin/tokencrate smoke --agent pi --egress all while a browser UI runs to check the network "
             "boundary",
             lines,
         )
@@ -630,6 +631,11 @@ class EvaluateTests(unittest.TestCase):
             ],
         )
         self.assertEqual(failures(lines), [])
+        # Every start with an allowlist would refuse a catalogue that does not load.
+        lines = evaluate(healthy_facts(allowlist_problem="allowlist corp: class must be one of: downloads"))
+        self.assertEqual(
+            warnings(lines), ["[warn] the allowlists do not load (allowlist corp: class must be one of: downloads)"]
+        )
 
     def test_port_in_use_fails_unless_our_own_llama_container_holds_it(self) -> None:
         lines = evaluate(healthy_facts(port="4300", port_in_use=True, own_container_holds_port=False))
@@ -946,12 +952,18 @@ elif args[:2] == ["compose", "version"]:
     print("podman-compose version 1.6.0-fake")
 elif args[:1] == ["ps"]:
     print("0123456789ab")
+    print("ba9876543210")
 elif args[:1] == ["inspect"]:
+    # llama, and its forwarder, which publishes the port.
+    forwarder = args[-1] == "ba9876543210"
     print(json.dumps({
         "Config": {"Labels": {
-            "com.docker.compose.project": "tokencrate", "com.docker.compose.service": "llama"
+            "com.docker.compose.project": "tokencrate",
+            "com.docker.compose.service": "llama-forward" if forwarder else "llama",
         }},
-        "NetworkSettings": {"Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "4207"}]}}
+        "NetworkSettings": {
+            "Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "4207"}]} if forwarder else {}
+        }
     }))
 else:
     sys.exit(1)

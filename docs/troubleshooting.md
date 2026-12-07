@@ -40,8 +40,8 @@ Operation not permitted: OCI permission denied`, and `doctor` fails
 with `Podman 6.2.0 cannot start a rootless container with an NVIDIA CDI
 device`. Podman 6.2.0 applies each CDI mount in a way a rootless
 container may not, so no GPU service starts; the CPU path is not
-affected. Install Podman 6.1 with your distribution's package manager,
-then check and start again:
+affected. Install Podman 6.1 or 6.2.1 with your distribution's package
+manager, then check and start again:
 
 ```bash
 podman --version
@@ -87,6 +87,39 @@ The forwarder in front of the UI refused the request's `Host`,
 open. Open it directly, not through a page of another site.
 [Forwarder](privacy.md#forwarder) lists the values a reverse proxy must
 pass on.
+
+## A published port closes the connection without an answer
+
+`curl` reports `Empty reply from server`: no server in the session
+listens on that session port on all interfaces. A server bound to
+`localhost` or `127.0.0.1` is out of the port forwarder's reach: `vite`
+without `--host`, or `dotnet run` with a `launchSettings.json` profile,
+whose `applicationUrl` also overrides `ASPNETCORE_URLS`. Start it on
+`0.0.0.0`, for example `vite --host 0.0.0.0 --port <port>`, `dotnet run
+--urls http://0.0.0.0:<port>`, or
+`ASPNETCORE_URLS=http://0.0.0.0:<port> dotnet run --no-launch-profile`,
+then open `http://127.0.0.1:<host port>` again. An Aspire AppHost
+ignores `--urls`; start its dashboard with
+`ASPNETCORE_URLS=http://0.0.0.0:<port> ASPIRE_ALLOW_UNSECURED_TRANSPORT=true dotnet run --no-launch-profile`.
+
+## A command in the session fails with a `403` from the proxy
+
+`CONNECT tunnel failed, response 403`, `Proxy response (403)`,
+`ERR_PROXY_TUNNEL`, or a page that starts with `TokenCrate: the session
+proxy refuses`, in a session started with an allowlist or `report`: the
+[session proxy](privacy.md#session-proxy) refused the host. The start
+printed the log file; its lines with `"status":"403"` name the refused
+hosts. If the host is on the allowlist, its name did not resolve or one
+of its addresses is not on the internet: check the name and the
+machine's resolver (`getent ahosts <host>` lists the addresses), and
+retry. A resolver with DNS64 that puts its IPv6 addresses in the
+local-use prefix `64:ff9b:1::/48` gets every IPv4-only host refused;
+the well-known prefix `64:ff9b::/96` works. Otherwise end the
+session and start it again with the host added to the `--egress` value
+or to an [allowlist](privacy.md#allowlists). An address in place of a
+name, a port other than 443 and 80, a name that does not resolve, and a
+name that resolves to a private address are refused whatever the value
+names.
 
 ## pi reports `Summarization failed` and refuses the next prompt
 
@@ -141,16 +174,18 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
   judge's device](configuration.md#memory-server-and-judge-service)
   counts as failed; a busy CPU slows a judge on `cpu`. A judge that is
   restarting fails for a moment; one still loading is asked at the next
-  check. A session or UI with a
-  route out keeps the judge address it got at its start, and a recreated
-  judge gets a new one: after the judge is recreated, restart such a
-  session to get the judge back. The transcript holds the
-  first failure as a `custom` entry with `"customType":"judge"`, such as
-  `TypeError: EAI_AGAIN`.
-- No status: the feature is not in the session's selection, or the session
-  or UI has a route out (`--egress`, `--cloud`) and got no judge
-  address. The wrapper passes the address at the start, and only when
-  `LLM_JUDGE_SERVER` is true and the judge service runs.
+  check. A session or UI started with `--egress all` or `--cloud all`,
+  and a filtered or `report` terminal session, keep the address of
+  `judge-forward` they got at their start, and a recreated forwarder
+  gets a new one: after `up` recreates it, restart such a session to get
+  the judge back.
+  The transcript holds the first failure as a `custom` entry with
+  `"customType":"judge"`, such as `TypeError: EAI_AGAIN`.
+- No status: the feature is not in the session's selection, or the
+  session or UI got no judge address: one started with `--egress all` or
+  `--cloud all`, or a terminal session with a session proxy. The wrapper
+  passes the address at the start, and only when `LLM_JUDGE_SERVER` is
+  true and the judge service runs.
 
 ## Ask for help
 

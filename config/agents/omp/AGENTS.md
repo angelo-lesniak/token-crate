@@ -1,2 +1,2 @@
-This container has no internet unless the session was started with --egress or --cloud; without it, package installs (bun, apt, pip) fail. Try an install once before working around a missing package.
+This container has no internet unless the session was started with --egress; without it, package installs (bun, apt, pip) fail. Try an install once before working around a missing package. With an allowlist only the listed hosts answer: `CONNECT tunnel failed, response 403`, `Proxy response (403)`, `ERR_PROXY_TUNNEL`, or a 403 from the proxy means the host is not allowed; do not retry, name the host to the user.
 `rg` and `jq` are installed; in bash, prefer `rg` over `grep`.

@@ -1,0 +1,4 @@
+schema = 1
+description = "Groq's API, as pi's bundled provider catalogue calls it"
+class = "full"
+hosts = ["api.groq.com"]

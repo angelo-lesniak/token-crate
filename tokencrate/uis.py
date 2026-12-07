@@ -17,14 +17,15 @@ import os
 import urllib.parse
 from pathlib import Path
 
-from . import TokenCrateError, features, profiles, runtime
-from .engine import SERVICE_LABEL, Engine
+from . import TokenCrateError, features, profiles, publish, runtime, stale
+from .engine import SERVICE_LABEL, Engine, addresses
 from .env import SERVICE_HOST, Settings
 from .localhttp import http_get
-from .session import SkillRequest, plan, resolve_project_directory
+from .session import SkillRequest, end_session, plan, resolve_project_directory, session_names
 
-# The UI a container belongs to, and on the UI container of a UI started
-# with --egress or --cloud, the mark the egress overlay sets.
+# The UI a container belongs to (its session proxy's too), and on the UI
+# container of a UI started with --egress all, the mark the egress overlay
+# sets.
 UI_LABEL = "io.tokencrate.ui"
 EGRESS_LABEL = "io.tokencrate.ui-egress"
 # How long `ui` waits for the UI to answer on the published port.
@@ -49,16 +50,30 @@ def is_forwarder(container: dict) -> bool:
     return container["Config"]["Labels"].get(SERVICE_LABEL) == "ui-forward"
 
 
+def is_proxy(container: dict) -> bool:
+    return container["Config"]["Labels"].get(SERVICE_LABEL) == "session-proxy"
+
+
 def environment(container: dict) -> dict[str, str]:
     return dict(value.split("=", 1) for value in container["Config"].get("Env") or [] if "=" in value)
 
 
 def access(container: dict) -> str:
-    """What a UI container was started with beyond the model: `cloud`,
-    `egress`, or nothing."""
-    if "TOKENCRATE_CLOUD" in environment(container):
-        return "cloud"
-    return "egress" if container["Config"]["Labels"].get(EGRESS_LABEL) else ""
+    """What a UI container was started with beyond the model: `cloud`, and
+    `egress` (--egress all), `filtered`, or `report`; or nothing."""
+    variables = environment(container)
+    if "TOKENCRATE_EGRESS_PROXY" in variables:
+        route = "report" if "TOKENCRATE_EGRESS_REPORT" in variables else "filtered"
+    else:
+        route = "egress" if container["Config"]["Labels"].get(EGRESS_LABEL) else ""
+    return " ".join(part for part in ("cloud" if "TOKENCRATE_CLOUD" in variables else "", route) if part)
+
+
+def remove(engine: Engine, name: str, owned: list[dict]) -> None:
+    """A UI's containers, its session proxy among them, then the session
+    network and configuration a filtered UI keeps while it runs."""
+    names = session_names(engine.settings.build_dir, container_names(name)[0])
+    end_session(engine, names.network, owned, names.directory)
 
 
 def stop(engine: Engine, name: str = "") -> int:
@@ -66,7 +81,8 @@ def stop(engine: Engine, name: str = "") -> int:
         owned = [item for item in containers(engine) if not name or ui_of(item) == name]
         if name and not owned:
             raise TokenCrateError(f"no UI container found: {name}")
-        engine.remove_containers(owned)
+        for stopped in sorted({ui_of(item) for item in owned}):
+            remove(engine, stopped, [item for item in owned if ui_of(item) == stopped])
     if not owned:
         print("no browser UIs are running")
     else:
@@ -82,7 +98,15 @@ def logs(engine: Engine, name: str = "") -> int:
         if len(names) > 1:
             raise TokenCrateError("several UIs are present; name one: bash bin/tokencrate ui logs <name>")
         name = names[0] if names else ""
-    matches = [item for item in owned if name and ui_of(item) == name and not is_forwarder(item)]
+    matches = [
+        item
+        for item in owned
+        if name
+        and ui_of(item) == name
+        and not is_forwarder(item)
+        and not is_proxy(item)
+        and not publish.is_forwarder(item)
+    ]
     if not matches:
         raise TokenCrateError(f"no UI container found{': ' + name if name else ''}")
     return engine.command("logs", "--follow", matches[0]["Id"], check=False).returncode
@@ -91,10 +115,10 @@ def logs(engine: Engine, name: str = "") -> int:
 def print_status(engine: Engine) -> None:
     """One line per UI, from its UI container: a UI whose forwarder
     never started still holds its project, and with `--cloud` the keys."""
-    owned = containers(engine)
+    owned = [item for item in containers(engine) if not publish.is_forwarder(item)]
     forwarders = {ui_of(item): item for item in owned if is_forwarder(item)}
     for item in sorted(owned, key=ui_of):
-        if is_forwarder(item):
+        if is_forwarder(item) or is_proxy(item):
             continue
         forwarder = forwarders.get(ui_of(item))
         if forwarder is None:
@@ -102,8 +126,8 @@ def print_status(engine: Engine) -> None:
         else:
             state = (forwarder.get("State") or {}).get("Status", "unknown")
             ports = (forwarder.get("NetworkSettings") or {}).get("Ports") or {}
-            addresses = ", ".join(f"http://{e['HostIp']}:{e['HostPort']}/" for e in ports.get("8080/tcp") or [])
-            listening = f"forwarder {state} {addresses}"
+            urls = ", ".join(f"http://{e['HostIp']}:{e['HostPort']}/" for e in ports.get("8080/tcp") or [])
+            listening = f"forwarder {state} {urls}"
         project = environment(item).get("TOKENCRATE_PROJECT_DIR", "unknown")
         extra = access(item)
         print(f"UI {ui_of(item)}: {listening} project={project}{' ' + extra if extra else ''}")
@@ -111,23 +135,27 @@ def print_status(engine: Engine) -> None:
 
 def peer_targets(engine: Engine) -> str:
     """Names and effective IP:port targets for terminal containment probes.
-    The name of a UI started with --egress or --cloud, and its address on
+    The name of a UI started with --egress all, and its address on
     the default network, carry the prefix `egress:`: an egress session
     may resolve that name, but every TCP target must stay unreachable:
     the daemon binds only its `ui` address, and the forwarder is isolated."""
     targets = []
     default_network = f"{engine.settings.project_name}_default"
     for item in sorted(containers(engine, all_states=False), key=ui_of):
+        if publish.is_forwarder(item) or is_proxy(item):
+            # A port forwarder is probed with the others
+            # (`publish.peer_targets`), a proxy with the sessions'
+            # (`agents.peer_targets`).
+            continue
         port = "8080" if is_forwarder(item) else environment(item).get("TOKENCRATE_UI_PORT", "")
         if not port:
             continue
         opted_in = EGRESS_LABEL in item["Config"]["Labels"]
         name = item["Name"].lstrip("/")
         targets.append(f"{'egress:' if opted_in else ''}{name}:{port}")
-        for network, settings in (item.get("NetworkSettings", {}).get("Networks") or {}).items():
-            if address := settings.get("IPAddress"):
-                mark = "egress:" if opted_in and network == default_network else ""
-                targets.append(f"{mark}{address}:{port}")
+        for network, address in addresses(item).items():
+            mark = "egress:" if opted_in and network == default_network else ""
+            targets.append(f"{mark}{address}:{port}")
     return " ".join(targets)
 
 
@@ -203,21 +231,36 @@ def start(
     project_dir: str,
     feature_names: str | None = None,
     port: str = "",
-    egress: bool = False,
+    egress: str = "",
     cloud: bool = False,
     skill_request: SkillRequest | None = None,
+    ports: tuple[publish.Port, ...] = (),
 ) -> int:
     """Start or replace only the named UI; keep the model and sibling UIs.
     `egress` and `cloud` mean what they mean for a terminal session
-    (`agents.run_agent`), for the UI container alone: the forwarder gets
-    neither the route out nor the keys. The stack lock covers the
-    replacement (the removal and both starts), not the image build or
-    the readiness wait."""
+    (`agents.run_agent`), for the UI container alone: the forwarders get
+    neither the route out nor the keys. A filtered or report UI keeps its
+    session proxy and network while it runs; its ui-forward container and
+    the model reach it on `ui` as before. With `ports`, a port forwarder
+    publishes those ports of the UI container from the network
+    `Launch.network` names (that session network for a filtered or report
+    UI) and goes with the UI. The stack lock covers the replacement (the
+    removal and the starts), not the image build or the readiness wait."""
     entry = ui_entry(settings, ui_id)
     port = host_port(entry, port)
     resolved = resolve_project_directory(settings, project_dir)
     ui_name, forward_name = container_names(ui_id)
+    publish_name = publish.forwarder_name(ui_name)
+    if str(port) in {str(item.host) for item in ports}:
+        raise TokenCrateError(f"--publish names host port {port}, which the UI itself publishes")
+    if entry.ui.port in {item.session for item in ports}:
+        # Published plainly, the daemon would skip the forwarder's checks.
+        raise TokenCrateError(
+            f"--publish names the UI daemon's port {entry.ui.port}, which only its forwarder publishes"
+        )
+    stale.sweep(engine)
     engine.require_port(forward_name, port)
+    publish.check(engine, ports, publish_name)
     launch = plan(
         settings,
         engine,
@@ -249,19 +292,24 @@ def start(
     launch.build(engine)
     with engine.lock("ui"):
         engine.require_port(forward_name, port)
+        publish.check(engine, ports, publish_name)
         # A replace: the UI's own pair goes, nothing else. --no-deps keeps
         # Compose from touching llama or another UI. A failed target stays
         # for logs/retry/stop.
         # The names are not project-scoped: one held by another checkout's
         # UI would fail the `run`, whose unwind would then stop that UI.
-        for name in (ui_name, forward_name):
+        for name in (ui_name, forward_name, publish_name, session_names(settings.build_dir, ui_name).container):
             if engine.foreign_container(name):
                 raise TokenCrateError(
                     f"the container {name} belongs to another checkout's UI; "
                     f"free it there with: bash bin/tokencrate ui stop {ui_id}"
                 )
-        engine.remove_containers([item for item in containers(engine) if ui_of(item) == ui_id])
-        launch.run(engine, ui_name, detach=True, no_deps=True)
+        remove(engine, ui_id, [item for item in containers(engine) if ui_of(item) == ui_id])
+        # A UI that fails once its session is up stays for logs, retry, or
+        # stop, as a failed UI does, its session included.
+        with launch.session(engine, ui_name, keep=True) as proxy:
+            published = publish.session_options(ports) if ports else ()
+            launch.run(engine, ui_name, *published, proxy=proxy, detach=True, no_deps=True)
         # The forwarder is not an agent container: no keys, no overlay.
         engine.compose(
             "run",
@@ -275,6 +323,16 @@ def start(
             compose_profiles=("ui",),
             **launch.variables,
         )
+        if ports:
+            network = launch.network(ui_name)
+            target = engine.network_address(ui_name, network)
+            if not target:
+                raise TokenCrateError(
+                    f"the container {ui_name} has no address on the {network} network; "
+                    f"check: bash bin/tokencrate ui logs {ui_id}"
+                )
+            publish.start(engine, ui_name, network, target, ports, launch.variables)
+            print(f"Published ports of {ui_id}: {publish.shown(ports)}", flush=True)
     wait_for_ui(engine, ui_id, port, UI_START_TIMEOUT)
     print(f"{ui_id} is ready at {address(entry, port, resolved)} for {resolved}")
     print(

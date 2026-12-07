@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 from unittest.mock import patch
 
 from tests.support import Scratch
@@ -81,7 +82,7 @@ class EngineTests(unittest.TestCase):
         )
         self.assertNotIn("compose/podman.yaml", trace)
         podman = engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_DEVICE="cpu"))
-        trace = podman.compose("ps", compose_profiles=("agent-pi",), egress=True, capture=True).stdout
+        trace = podman.compose("ps", compose_profiles=("agent-pi",), overlays=("agent-egress",), capture=True).stdout
         self.assertIn(
             "--file compose.yaml --file compose/podman.yaml --file compose/agent-egress.yaml "
             "--profile agent-pi --env-file pins.env ps",
@@ -90,16 +91,64 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn("compose/llama-", trace)
         self.assertNotIn("compose/docker.yaml", trace)
         self.assertNotIn("compose/agent-memory.yaml", trace)
-        # The memory overlay comes last: it replaces the networks the egress overlay set.
+        # The overlays come in the order the start chose: a later one
+        # replaces or appends to the networks an earlier one set.
         trace = podman.compose(
             "ps",
             compose_profiles=("agent-pi",),
-            egress=True,
-            memory_network=True,
+            overlays=("agent-session", "agent-filtered", "agent-memory"),
             TOKENCRATE_MEMORY_ADDRESS="10.89.3.2",
+            TOKENCRATE_SESSION_NETWORK="tokencrate_session-agent-x",
             capture=True,
         ).stdout
-        self.assertIn("--file compose/agent-egress.yaml --file compose/agent-memory.yaml --profile agent-pi", trace)
+        self.assertIn(
+            "--file compose/agent-session.yaml --file compose/agent-filtered.yaml "
+            "--file compose/agent-memory.yaml --profile agent-pi",
+            trace,
+        )
+
+    def test_a_session_network_is_created_isolated_and_labelled(self) -> None:
+        for name, options in (
+            ("docker", ["--internal", "--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated"]),
+            ("podman", ["--internal"]),
+        ):
+            with self.subTest(engine=name):
+                selected = engine.Engine(name, self.settings(CONTAINER_ENGINE=name))
+                with mock.patch.object(selected, "command") as command:
+                    selected.create_network("session-agent-x")
+                arguments = list(command.call_args.args)
+                self.assertEqual(arguments[:2], ["network", "create"])
+                self.assertEqual(arguments[-1], "tokencrate_session-agent-x")
+                self.assertIn("com.docker.compose.project=tokencrate", arguments)
+                joined = " ".join(arguments)
+                self.assertIn(" ".join(options), joined)
+                self.assertEqual("gateway_mode" in joined, name == "docker")
+        selected = engine.Engine("podman", self.settings(CONTAINER_ENGINE="podman"))
+        for stderr, refused in (("Error: unable to find network: network not found", False), ("in use", True)):
+            with self.subTest(stderr=stderr), mock.patch.object(selected, "command") as command:
+                command.return_value = mock.Mock(returncode=2, stderr=stderr)
+                if refused:
+                    with self.assertRaisesRegex(
+                        TokenCrateError, "network rm tokencrate_session-agent-x failed: in use"
+                    ):
+                        selected.remove_network("session-agent-x")
+                else:
+                    selected.remove_network("session-agent-x")
+        # By ID, the caller learns whether this call removed the network.
+        for returncode, stderr, removed in (
+            (0, "", True),
+            (2, "Error: unable to find network with name or ID 4f2a: network not found", False),
+            (1, "Error response from daemon: network 4f2a not found", False),
+        ):
+            with self.subTest(stderr=stderr), mock.patch.object(selected, "command") as command:
+                command.return_value = mock.Mock(returncode=returncode, stderr=stderr)
+                self.assertIs(selected.remove_network_id("4f2a"), removed)
+                self.assertEqual(command.call_args.args, ("network", "rm", "4f2a"))
+        with mock.patch.object(selected, "command", return_value=mock.Mock(returncode=2, stderr="in use")):
+            with self.assertRaisesRegex(TokenCrateError, "network rm 4f2a failed: in use"):
+                selected.remove_network_id("4f2a")
+        with mock.patch.object(selected, "network_document", return_value={"subnets": [{"subnet": "10.90.0.0/24"}]}):
+            self.assertEqual(selected.network_subnets("session-agent-x"), ["10.90.0.0/24"])
 
     def amd_host(self, mode: int = 0o666, kfd: int | None = None, gfx_target_version: int = 100306) -> Path:
         """A sysfs and /dev tree with one AMD render node (renderD128, 226:128)

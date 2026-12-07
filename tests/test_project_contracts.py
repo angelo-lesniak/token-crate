@@ -36,6 +36,10 @@ BUILD_PIN_KEYS = set(PIN_KEYS) - {"CUDA_MIN_DRIVER_MAJOR"}
 AGENT_SERVICES = ("agent-pi", "agent-omp")
 # The browser-UI service is the pi image with another command; the forwarder publishes it.
 UI_SERVICES = ("agent-ui", "ui-forward")
+# Publishes the ports a terminal session or a browser UI names (`--publish`).
+PUBLISH_SERVICE = "port-forward"
+# The model services' forwarders on the default network, the same script.
+MODEL_FORWARDERS = ("llama-forward", "judge-forward")
 # The dashboard services: the exporter on the Node image, VictoriaMetrics, Grafana,
 # and with the GPU the DCGM exporter in its own profile.
 DASHBOARD_SERVICES = ("llama-exporter", "victoriametrics", "grafana", "gpu-exporter")
@@ -43,6 +47,9 @@ DASHBOARD_SERVICES = ("llama-exporter", "victoriametrics", "grafana", "gpu-expor
 MEMORY_SERVICE = "hindsight"
 # The decision model of the judge feature (Compose profile `judge`).
 JUDGE_SERVICE = "judge"
+# One per session that needs one (Compose profile `session-proxy`): the
+# relay of the model services and the allowlist's forward proxy.
+SESSION_PROXY = "session-proxy"
 # What each service may carry, so a second key cannot undo a hardening one
 # (`privileged`, `pid`, `network_mode`, `cap_add`, `devices`), and its bind
 # targets outside the home, so no service gains a bind the tests do not
@@ -60,18 +67,35 @@ AGENT_KEYS = HARDENED_KEYS | {
 }
 SERVICE_KEYS = {
     "llama": HARDENED_KEYS
-    | {"image", "build", "restart", "stop_grace_period", "ports", "volumes", "environment", "labels"},
+    | {"image", "build", "restart", "stop_grace_period", "depends_on", "volumes", "environment", "labels"},
+    "llama-forward": HARDENED_KEYS | {"image", "restart", "sysctls", "ports", "environment", "volumes", "command"},
+    "judge-forward": HARDENED_KEYS
+    | {"image", "profiles", "restart", "sysctls", "ports", "environment", "volumes", "command"},
     "agent-pi": AGENT_KEYS,
     "agent-omp": AGENT_KEYS,
     "agent-ui": AGENT_KEYS | {"labels", "command"},
     "ui-forward": HARDENED_KEYS | {"image", "profiles", "labels", "ports", "environment", "volumes", "command"},
+    # Its ports are `run --publish` arguments, one per published port.
+    "port-forward": HARDENED_KEYS | {"image", "profiles", "sysctls", "labels", "environment", "volumes", "command"},
     "llama-exporter": HARDENED_KEYS | {"image", "profiles", "environment", "volumes", "command"},
     "victoriametrics": HARDENED_KEYS | {"image", "profiles", "volumes", "command"},
     "grafana": HARDENED_KEYS | {"image", "profiles", "ports", "environment", "volumes"},
     "gpu-exporter": HARDENED_KEYS | {"image", "profiles", "environment"},
     "hindsight": HARDENED_KEYS | {"image", "profiles", "shm_size", "stop_grace_period", "environment", "volumes"},
     "judge": HARDENED_KEYS
-    | {"image", "build", "profiles", "restart", "stop_grace_period", "entrypoint", "command", "volumes", "environment"},
+    | {
+        "image",
+        "build",
+        "profiles",
+        "restart",
+        "stop_grace_period",
+        "depends_on",
+        "entrypoint",
+        "command",
+        "volumes",
+        "environment",
+    },
+    SESSION_PROXY: HARDENED_KEYS | {"image", "build", "profiles", "sysctls", "labels", "volumes"},
 }
 AGENT_MOUNTS = {
     "${LLM_AGENT_PROJECT_DIR:-/workspace}",
@@ -90,12 +114,16 @@ MOUNT_TARGETS = {
     "agent-omp": AGENT_MOUNTS | {"/etc/tokencrate/agent-generated/models.yml"},
     "agent-ui": AGENT_MOUNTS | {"/etc/tokencrate/agent-generated/models.json"},
     "ui-forward": {"/etc/tokencrate/ui-forward.js"},
+    "port-forward": {"/etc/tokencrate/port-forward.js"},
+    "llama-forward": {"/etc/tokencrate/port-forward.js"},
+    "judge-forward": {"/etc/tokencrate/port-forward.js"},
     "llama-exporter": {"/etc/tokencrate/llama-exporter.js"},
     "victoriametrics": {"/etc/tokencrate/scrape.yaml", "/victoria-metrics-data"},
     "grafana": {"/etc/tokencrate/provisioning"},
     "gpu-exporter": set(),
     "hindsight": {"/home/hindsight/.pg0"},
     "judge": {"/models"},
+    SESSION_PROXY: {"/etc/tokencrate/egress"},
 }
 # Where a bind may come from: the checkout, a storage setting, or the
 # per-start project and home. The engine socket and a host directory have
@@ -109,14 +137,9 @@ MOUNT_SOURCES = (
     "${LLM_AGENTS_DIR:?",
     "${LLM_AGENT_PROJECT_DIR:-",
     "${TOKENCRATE_AGENT_HOME:-",
+    "${TOKENCRATE_SESSION_DIR:?",
+    "${TOKENCRATE_PROXY_LOG:-",
 )
-# oh-my-pi reads its global context file from the home, so the repository's
-# copy is bound there read-only. Both agents take their settings from
-# /etc/tokencrate through the entrypoint, which writes them into the home.
-CONFIGURATION_FILES = {
-    "pi": {},
-    "omp": {".omp/agent/AGENTS.md": "./config/agents/omp/AGENTS.md"},
-}
 # The overlays of the model services: a GPU backend's per service
 # (compose.yaml is the CPU configuration of both), and the group that opens
 # an AMD node.
@@ -135,14 +158,22 @@ COMPOSE_FILES = (
     "compose/agent-memory.yaml",
     "compose/agent-render-node.yaml",
     "compose/agent-render-group.yaml",
+    "compose/agent-session.yaml",
+    "compose/agent-filtered.yaml",
+    "compose/agent-peers.yaml",
+    "compose/agent-relay-memory.yaml",
+    "compose/session-proxy.yaml",
+    "compose/session-proxy-offline.yaml",
 )
 # The internal networks: agents and the model; the browser UI, the model, and
 # the forwarder; the dashboard services and the model; the memory server and
-# the sessions with a route out that asked for it. ui-publish carries the
-# forwarder's published port alone, dashboard-publish Grafana's.
-INTERNAL_NETWORKS = ("agents", "ui", "dashboard", "memory")
-# The variables one agent or UI start sets, and the label `up` sets: the
-# only ones a Compose file may give a fallback, because both parsers
+# the sessions with a route out that asked for it; the filtered sessions
+# that keep their peers; the model services and their forwarders.
+# ui-publish carries the forwarder's published port alone,
+# dashboard-publish Grafana's.
+INTERNAL_NETWORKS = ("agents", "ui", "dashboard", "memory", "filtered", "model")
+# The variables one agent or UI start sets, and the labels `up` and a
+# session proxy's start set: the only ones a Compose file may give a fallback, because both parsers
 # interpolate every service on every call (compose.yaml, the interpolation
 # note). Every setting of .env.example is required instead.
 PER_START_VARIABLES = {
@@ -159,6 +190,10 @@ PER_START_VARIABLES = {
     "TOKENCRATE_UI_PORT",
     "TOKENCRATE_UI_STATE",
     "TOKENCRATE_UI_HOST_PORT",
+    "TOKENCRATE_PUBLISH_TARGET",
+    "TOKENCRATE_PUBLISH",
+    "TOKENCRATE_LLAMA_ADDRESS",
+    "TOKENCRATE_PROXY_LOG",
 }
 # Optional settings: commented out in .env.example, so the wrapper exports
 # them only when .env names them.
@@ -337,7 +372,7 @@ class ProjectContractTests(unittest.TestCase):
         self.assertEqual(set(env.LLAMA_TAG_KEYS), {"cuda", "vulkan", "rocm", "cpu"})
         # Every overlay the wrapper can name exists and is listed, and no other.
         shipped = {f"compose/{path.name}" for path in (PROJECT_ROOT / "compose").glob("*-*.yaml")} - {
-            name for name in COMPOSE_FILES if name.startswith("compose/agent-")
+            name for name in COMPOSE_FILES if name.startswith(("compose/agent-", "compose/session-proxy"))
         }
         self.assertEqual(shipped, set(MODEL_OVERLAYS))
         self.assertIn('f"compose/{service}-{backend}.yaml"', read_text("tokencrate/engine.py"))
@@ -365,15 +400,35 @@ class ProjectContractTests(unittest.TestCase):
             cuda = load_yaml(f"compose/{service}-cuda.yaml")["services"][service]["environment"]
             self.assertEqual(cuda.get("NVIDIA_TF32_OVERRIDE"), "0", f"{service} on CUDA keeps fp32 GEMMs exact")
 
-    def test_the_llama_service_publishes_on_loopback_with_read_only_mounts(self) -> None:
+    def test_the_llama_service_publishes_on_loopback_through_its_forwarder_with_read_only_mounts(self) -> None:
         compose = load_yaml("compose.yaml")
         llama = self.service(compose, "llama")
         self.assert_hardened("llama", llama)
         self.assertNotIn("devices", llama, "compose.yaml is the CPU configuration; a GPU comes from an overlay")
-        ports = [str(port) for port in llama.get("ports") or []]
+        for name, target in (("llama-forward", "llama"), ("judge-forward", JUDGE_SERVICE)):
+            forwarder = self.service(compose, name)
+            self.assert_hardened(name, forwarder)
+            self.assertEqual(
+                forwarder["environment"],
+                {"HOME": "/tmp", "TOKENCRATE_PUBLISH_TARGET": target, "TOKENCRATE_PUBLISH": "8080"},
+                f"{name} forwards port 8080 to {target} by name",
+            )
+            self.assert_mount(
+                name,
+                forwarder,
+                "/etc/tokencrate/port-forward.js",
+                "${TOKENCRATE_ROOT:?set by bin/tokencrate}/services/agents/port-forward.js",
+                read_only=True,
+            )
+            # On rootless Podman the first container with a route out turns
+            # forwarding on for every bridge that exists (compose.yaml).
+            self.assertEqual(self.service(compose, target).get("depends_on"), [name], f"{target} starts after {name}")
+        ports = [str(port) for port in compose["services"]["llama-forward"]["ports"]]
         self.assertTrue(
-            ports and ports[0].startswith("127.0.0.1:"), f"the llama port must publish on 127.0.0.1: {ports}"
+            len(ports) == 1 and ports[0].startswith("127.0.0.1:") and ports[0].endswith(":8080"),
+            f"llama-forward must publish llama's port on 127.0.0.1: {ports}",
         )
+        self.assertEqual(compose["services"]["judge-forward"]["ports"], [], "the judge publishes nothing")
         models = find_mount(llama, "/models")
         self.assertIsNotNone(models, "the llama service must mount the model library at /models")
         self.assertTrue(
@@ -405,17 +460,26 @@ class ProjectContractTests(unittest.TestCase):
         # The placement the privacy model rests on, as invariants over who
         # shares a network with whom (tests/podman-compose.sh proves the same
         # from the rendered `run` arguments): the model and the judge server
-        # are the only services with a route out that are not publishers,
-        # the judge so that sessions with a route out reach it by address,
-        # as they reach the model; a publisher sits alone on
-        # its publish network and holds no agent; a terminal agent reaches the
-        # model and the other offline sessions; a browser UI reaches the model and its
+        # sit on internal networks alone; their forwarders and the session
+        # proxy are the only services on the default network, where
+        # sessions with a route out reach the model services by a
+        # forwarder's address, and the forwarders share `model` with the
+        # model services alone; a publisher sits alone on its publish
+        # network and holds no agent; the port forwarder sits on
+        # `port-publish` alone here, and `publish.start` connects it to its
+        # target's network at run time, which makes it, on `agents`, a
+        # container with a route out: it connects only to the one address
+        # it is given, and no session reaches its `port-publish` side
+        # (`smoke --agent`); a terminal agent reaches the model and the
+        # other offline sessions; a browser UI reaches the model and its
         # forwarder; the dashboard reaches the model and itself; every
         # published port binds the loopback address.
         compose = load_yaml("compose.yaml")
         networks = compose.get("networks") or {}
         internal = {name for name, network in networks.items() if (network or {}).get("internal")}
-        self.assertEqual(internal, set(INTERNAL_NETWORKS), "the internal networks are agents, ui, dashboard, memory")
+        self.assertEqual(
+            internal, set(INTERNAL_NETWORKS), "the internal networks are agents, ui, dashboard, memory, filtered, model"
+        )
         publish = {name for name in networks if name.endswith("-publish")}
         self.assertEqual(
             set(networks) - internal, {"default", *publish}, "every other network is default or a publisher's"
@@ -423,9 +487,19 @@ class ProjectContractTests(unittest.TestCase):
         services = compose.get("services") or {}
         self.assertEqual(
             set(services),
-            {"llama", *AGENT_SERVICES, *UI_SERVICES, *DASHBOARD_SERVICES, MEMORY_SERVICE, JUDGE_SERVICE},
-            "compose.yaml must define exactly the llama, agent, UI, dashboard, memory, and judge services; "
-            "helpers run in-process",
+            {
+                "llama",
+                *AGENT_SERVICES,
+                *UI_SERVICES,
+                PUBLISH_SERVICE,
+                *MODEL_FORWARDERS,
+                *DASHBOARD_SERVICES,
+                MEMORY_SERVICE,
+                JUDGE_SERVICE,
+                SESSION_PROXY,
+            },
+            "compose.yaml must define exactly the llama, agent, UI, port forwarder, model forwarder, dashboard, "
+            "memory, judge, and session proxy services; helpers run in-process",
         )
         placement = {name: set(service.get("networks") or ["default"]) for name, service in services.items()}
         for name, joined in placement.items():
@@ -434,8 +508,21 @@ class ProjectContractTests(unittest.TestCase):
         def neighbours(name: str) -> set[str]:
             return {other for other, joined in placement.items() if other != name and joined & placement[name]}
 
-        self.assertEqual({name for name, joined in placement.items() if "default" in joined}, {"llama", JUDGE_SERVICE})
-        publishers = {name for name, service in services.items() if service.get("ports")}
+        self.assertEqual(
+            {name for name, joined in placement.items() if "default" in joined}, {*MODEL_FORWARDERS, SESSION_PROXY}
+        )
+        for name in ("llama", JUDGE_SERVICE):
+            self.assertLessEqual(placement[name], internal, f"{name} must sit on internal networks alone")
+        self.assertEqual(
+            {name for name, joined in placement.items() if "model" in joined},
+            {"llama", JUDGE_SERVICE, *MODEL_FORWARDERS},
+            "the model network carries the model services and their forwarders alone",
+        )
+        # The port forwarder's ports are `run --publish` arguments
+        # (publish.publish_arguments, which tests/test_publish.py pins to
+        # 127.0.0.1).
+        self.assertNotIn("ports", services[PUBLISH_SERVICE])
+        publishers = {name for name, service in services.items() if service.get("ports")} | {PUBLISH_SERVICE}
         for network in publish:
             members = {name for name, joined in placement.items() if network in joined}
             self.assertEqual(len(members), 1, f"{network} must carry exactly one service: {sorted(members)}")
@@ -443,12 +530,13 @@ class ProjectContractTests(unittest.TestCase):
             self.assertIn(member, publishers, f"{member} sits on {network} and publishes nothing")
             self.assertNotIn(member, (*AGENT_SERVICES, "agent-ui"), f"an agent ({member}) must not sit on {network}")
             self.assertNotIn("agents", placement[member], f"{member} has a route out and sits with terminal agents")
+        self.assertEqual(placement[PUBLISH_SERVICE], {"port-publish"})
         self.assertEqual(
             publishers,
-            {"llama", *(name for name in publishers if placement[name] & publish)},
+            {"llama-forward", *(name for name in publishers if placement[name] & publish)},
             "only publishers publish",
         )
-        for name in publishers:
+        for name in publishers - {PUBLISH_SERVICE}:
             for port in services[name]["ports"]:
                 self.assertTrue(str(port).startswith("127.0.0.1:"), f"{name} must publish on 127.0.0.1 alone: {port}")
         for name in AGENT_SERVICES:
@@ -465,8 +553,36 @@ class ProjectContractTests(unittest.TestCase):
         )
         self.assertEqual(
             neighbours(JUDGE_SERVICE),
-            {"llama", MEMORY_SERVICE, *AGENT_SERVICES, *UI_SERVICES},
+            {"llama", MEMORY_SERVICE, *AGENT_SERVICES, *UI_SERVICES, *MODEL_FORWARDERS},
             "the judge server shares the offline sessions' and the browser UIs' networks, and the model's",
+        )
+        # Its session network comes from compose/session-proxy.yaml; no
+        # agent shares the default network with it.
+        self.assertEqual(
+            neighbours(SESSION_PROXY),
+            set(MODEL_FORWARDERS),
+            "a session proxy shares the default network with the model services' forwarders, nothing else",
+        )
+        for name in MODEL_FORWARDERS:
+            self.assertEqual(
+                neighbours(name),
+                {"llama", JUDGE_SERVICE, SESSION_PROXY, *MODEL_FORWARDERS} - {name},
+                f"{name} reaches the model services, and the session proxy and the other forwarder reach it",
+            )
+            self.assertEqual(
+                services[name]["sysctls"],
+                ["net.ipv4.ip_forward=0"],
+                f"{name} routes nothing between the default network and the model services'",
+            )
+        self.assertEqual(
+            services[SESSION_PROXY]["sysctls"],
+            ["net.ipv4.ip_forward=0"],
+            "a session proxy routes nothing between its session and the default network",
+        )
+        self.assertEqual(
+            services[PUBLISH_SERVICE]["sysctls"],
+            ["net.ipv4.ip_forward=0"],
+            "a port forwarder routes nothing between port-publish and its target's network",
         )
         self.assertEqual(
             neighbours("agent-ui"),
@@ -594,15 +710,15 @@ class ProjectContractTests(unittest.TestCase):
         self.assertEqual(profiles.PI_CLOUD_ONLY_LIST.parent, profiles.PI_MODEL_LIST.parent)
         self.assertIsNone(find_mount(service, "/etc/tokencrate/agent-generated"))
         self.assertIn(agent, agenthome.AGENTS, f"{name} is not an agent of agenthome.AGENTS")
-        # The home is a per-container tmpfs. The retained directories and the
-        # configuration files are its only binds, and every ancestor of a
-        # bind has an owned tmpfs of its own.
+        # The home is a per-container tmpfs. The retained directories are its
+        # only binds (both agents take their configuration from /etc/tokencrate
+        # through the entrypoint, which writes it into the home), and every
+        # ancestor of a bind has an owned tmpfs of its own.
         home = HOME_IN_CONTAINER
         # The UI state directory is the UI's own; compose.yaml carries the
         # variable, whose fallback only lets a render without the wrapper resolve.
         state = "${TOKENCRATE_UI_STATE:-.ui-state}" if name == "agent-ui" else None
         retained = session.persistent_directories(agent, state)
-        configuration = CONFIGURATION_FILES[agent]
         home_mounts = {
             mount["target"]: mount
             for mount in service.get("volumes") or []
@@ -610,14 +726,12 @@ class ProjectContractTests(unittest.TestCase):
         }
         self.assertEqual(
             set(home_mounts),
-            {f"{home}/{relative}" for relative in (*retained, *configuration)},
-            f"{name} must bind exactly the retained home directories and the configuration files",
+            {f"{home}/{relative}" for relative in retained},
+            f"{name} must bind exactly the retained home directories",
         )
         for relative in retained:
             source = f"${{TOKENCRATE_AGENT_HOME:-./data/agents/{agent}}}/{relative}"
             self.assert_mount(name, service, f"{home}/{relative}", source, read_only=False)
-        for relative, source in configuration.items():
-            self.assert_mount(name, service, f"{home}/{relative}", source, read_only=True)
         home_tmpfs = dict(
             item.split(":", 1)
             for item in service.get("tmpfs") or []
@@ -759,11 +873,15 @@ class ProjectContractTests(unittest.TestCase):
         self.assertEqual(judge.get("profiles"), ["judge"])
         for key in ("image", "build", "environment", "tmpfs", "restart", "stop_grace_period", "pids_limit"):
             self.assertEqual(judge.get(key), llama.get(key), f"the judge server must share llama's {key}")
-        self.assertEqual(judge.get("volumes"), [find_mount(llama, "/models")], "the judge mounts the library alone")
+        self.assertEqual(
+            judge.get("volumes"),
+            [find_mount(llama, "/models")],
+            "the judge mounts the library alone",
+        )
         self.assertEqual(
             judge.get("networks"),
-            ["agents", "ui", "default"],
-            "the judge server sits with the offline sessions, the browser UIs, and on the default network",
+            ["model", "agents", "ui"],
+            "the judge server sits with its forwarder, the offline sessions, and the browser UIs",
         )
         self.assertNotIn("ports", judge)
         self.assertNotIn("devices", judge, "compose.yaml is the CPU configuration; a GPU comes from an overlay")
@@ -839,15 +957,16 @@ class ProjectContractTests(unittest.TestCase):
 
     def test_the_memory_overlay_gives_one_online_session_the_server_by_address(self) -> None:
         # The server joins no network with a route out; the session joins the
-        # server's internal network, and a hosts entry keeps the name away
-        # from the resolver of the default network.
+        # server's internal network besides the one the egress or session
+        # overlay before it set (a list appends), and a hosts entry keeps the
+        # name away from the resolver of the default network.
         overlay = load_yaml("compose/agent-memory.yaml")
         self.assertEqual(set(overlay), {"services"})
         self.assertEqual(
             overlay["services"],
             {
                 "agent-pi": {
-                    "networks": ["default", "memory"],
+                    "networks": ["memory"],
                     "extra_hosts": ["hindsight:${TOKENCRATE_MEMORY_ADDRESS:?set by bin/tokencrate}"],
                 }
             },

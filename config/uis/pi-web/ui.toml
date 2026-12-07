@@ -33,8 +33,8 @@ check = [
 
 [npm]
 
-# No Next.js telemetry and no pi-web release check: the container has no
-# route out unless the UI was started with --egress or --cloud.
+# No Next.js telemetry and no pi-web release check: the container reaches
+# no host the start did not name with --egress or --cloud.
 [env]
 PATH = "/opt/tokencrate/uis/pi-web/node_modules/.bin"
 NEXT_TELEMETRY_DISABLED = "1"

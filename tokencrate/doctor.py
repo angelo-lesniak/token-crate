@@ -16,7 +16,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import TokenCrateError, devices, features, skills
+from . import TokenCrateError, allowlists, devices, features, skills
 from .engine import (
     COMPOSE_PLUGIN_DROPS_CDI,
     INSTALL_PODMAN_COMPOSE,
@@ -35,7 +35,7 @@ from .engine import (
 )
 from .env import CLOUD_ONLY_HINT, HostPath, Settings
 from .names import NAME_RE, parse_list
-from .runtime import JUDGE_MEMORY_GIB
+from .runtime import FORWARDERS, JUDGE_MEMORY_GIB
 
 DEFAULT_GPU_DEVICE = "nvidia.com/gpu=all"
 # What the driver's reserve and a desktop take of an idle card, rounded up:
@@ -48,7 +48,7 @@ DOCKER_MIN_MAJOR = 28
 # (netavark 2), so an older one is a warning, not a failure: neither
 # Podman nor Docker documents what `internal` means for traffic from another
 # network, so no version implies that a session holding a second network
-# cannot reach an internal peer. `smoke --agent <pi|omp> --egress` is what
+# cannot reach an internal peer. `smoke --agent <pi|omp> --egress all` is what
 # proves that on a given host.
 PODMAN_MIN_MAJOR = 6
 PODMAN_CDI_BROKEN = "6.2.0"
@@ -149,6 +149,8 @@ class HostFacts:
     ram_available_kb: int | None = None
     storage: list[StorageFact] = field(default_factory=list)
     set_problems: list[SetProblem] = field(default_factory=list)
+    # Why the allowlists, or a feature's `egress` key, do not load.
+    allowlist_problem: str = ""
     port: str = "4207"
     port_in_use: bool = False
     own_container_holds_port: bool = False
@@ -307,6 +309,14 @@ def _set_problems(settings: Settings) -> list[SetProblem]:
     return problems
 
 
+def _allowlist_problem(settings: Settings) -> str:
+    try:
+        allowlists.check(settings.root)
+    except TokenCrateError as error:
+        return str(error)
+    return ""
+
+
 def _running_containers(engine: EngineFacts | None, settings: Settings) -> list[dict]:
     """This project's running containers, or none when the engine cannot list them."""
     if engine is None or not engine.reachable:
@@ -341,9 +351,12 @@ def gather(settings: Settings) -> HostFacts:
         ram_available_kb=_meminfo_kb("MemAvailable"),
         storage=_storage_facts(settings),
         set_problems=_set_problems(settings),
+        allowlist_problem=_allowlist_problem(settings),
         port=settings.port,
         port_in_use=bool(loopback_bind_error(settings.port)),
-        own_container_holds_port=any(_service(item) == "llama" and publishes(item, settings.port) for item in running),
+        own_container_holds_port=any(
+            _service(item) == FORWARDERS["llama"] and publishes(item, settings.port) for item in running
+        ),
         own_model_service_running=any(_service(item) in ("llama", "judge") for item in running),
         memory_server=settings.memory_server,
         uid=os.getuid(),
@@ -416,8 +429,8 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
             major is not None and major >= PODMAN_MIN_MAJOR,
             f"Podman {major} meets the validated minimum ({PODMAN_MIN_MAJOR})",
             f"Podman {engine.version_line} is older than {PODMAN_MIN_MAJOR}, "
-            "which is the oldest version TokenCrate is validated on; "
-            "run bash bin/tokencrate smoke --agent pi --egress while a browser UI runs to check the network boundary",
+            "which is the oldest version TokenCrate is validated on; run bash bin/tokencrate smoke --agent pi "
+            "--egress all while a browser UI runs to check the network boundary",
             level="warn",
         )
     )
@@ -444,7 +457,7 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
             Finding(
                 "fail",
                 f"Podman {PODMAN_CDI_BROKEN} cannot start a rootless container with an NVIDIA CDI device "
-                "(crun: mount_setattr: Operation not permitted); use Podman 6.1",
+                "(crun: mount_setattr: Operation not permitted); use Podman 6.1 or 6.2.1",
             )
         )
     if engine.keeps_cdi:
@@ -707,8 +720,12 @@ def _storage_findings(facts: HostFacts) -> list[Finding]:
 
 def _setting_findings(facts: HostFacts) -> list[Finding]:
     """Warnings: the stack starts without features or skills; the first
-    agent start refuses a name it cannot find."""
-    return [Finding("warn", f"{problem.setting} {problem.message}") for problem in facts.set_problems]
+    agent start refuses a name it cannot find, and every start with an
+    allowlist a catalogue that does not load."""
+    findings = [Finding("warn", f"{problem.setting} {problem.message}") for problem in facts.set_problems]
+    if facts.allowlist_problem:
+        findings.append(Finding("warn", f"the allowlists do not load ({facts.allowlist_problem})"))
+    return findings
 
 
 def _memory_server_findings(facts: HostFacts) -> list[Finding]:

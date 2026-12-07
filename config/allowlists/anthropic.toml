@@ -1,0 +1,4 @@
+schema = 1
+description = "Anthropic's API, as pi's bundled provider catalogue calls it"
+class = "full"
+hosts = ["api.anthropic.com"]

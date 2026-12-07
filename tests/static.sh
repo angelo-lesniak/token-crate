@@ -179,6 +179,60 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=989 render_compose docker --file compose.yaml \
     --file compose/docker.yaml --file compose/agent-render-node.yaml --file compose/agent-render-group.yaml \
     --profile agent-pi --profile ui
+  # llama-server downloads a request's image URLs itself: each model service,
+  # on every backend, sits on internal networks alone.
+  for files in 'compose/llama-cuda.yaml compose/judge-cuda.yaml' 'compose/llama-rocm.yaml compose/judge-vulkan.yaml' ''; do
+    # shellcheck disable=SC2086
+    TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 docker compose --file compose.yaml \
+      ${files:+--file ${files% *} --file ${files#* }} --file compose/docker.yaml --profile judge --env-file pins.env \
+      config --format json 2>/dev/null | "$python_bin" -c '
+import json, sys
+config = json.load(sys.stdin)
+for name in ("llama", "judge"):
+    joined = config["services"][name]["networks"]
+    assert all(config["networks"][network].get("internal") for network in joined), (name, joined)
+' || { printf 'static: a model service sits on a network with a route out (%s)\n' "${files:-cpu}" >&2; exit 1; }
+  done
+  # A session on its own network beside its proxy (tests/podman-compose.sh
+  # checks the same placements with the other parser, in order): each
+  # service joins exactly the networks named, by their Compose keys.
+  placed() {
+    local service=$1 expected=$2 joined
+    shift 2
+    joined=$(docker compose "$@" --env-file pins.env config --format json 2>/dev/null | "$python_bin" -c \
+      'import json, sys; print(" ".join(sorted(json.load(sys.stdin)["services"][sys.argv[1]]["networks"])))' \
+      "$service") || { render_compose docker "$@"; return 1; }
+    [[ "$joined" == "$expected" ]] \
+      || { printf 'static: %s joined [%s], expected [%s]\n' "$service" "$joined" "$expected" >&2; return 1; }
+  }
+  (
+    export TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR=/tmp
+    export TOKENCRATE_PROXY_LOG=/dev/null TOKENCRATE_PROXY_ADDRESS=10.90.0.2
+    export TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-agent-x:3128
+    export TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2
+    base=(--file compose.yaml --file compose/docker.yaml)
+    filtered=("${base[@]}" --file compose/agent-session.yaml --file compose/agent-filtered.yaml)
+    placed agent-pi 'filtered memory session' "${filtered[@]}" --file compose/agent-peers.yaml \
+      --file compose/agent-llama.yaml --file compose/agent-memory.yaml --profile agent-pi
+    placed agent-omp 'filtered session' "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-omp
+    placed agent-pi 'session' "${filtered[@]}" --profile agent-pi
+    placed agent-ui 'session ui' "${filtered[@]}" --profile ui
+    placed agent-pi 'session' "${base[@]}" --file compose/agent-session.yaml --file compose/agent-llama.yaml \
+      --file compose/agent-relay-memory.yaml --profile agent-pi
+    placed agent-pi 'session' "${base[@]}" --file compose/agent-egress.yaml --file compose/agent-session.yaml \
+      --file compose/agent-llama.yaml --profile agent-pi
+    placed agent-pi 'default memory' "${base[@]}" --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
+      --file compose/agent-memory.yaml --profile agent-pi
+    placed session-proxy 'default session' "${base[@]}" --file compose/session-proxy.yaml --profile session-proxy
+    placed session-proxy 'agents session' "${base[@]}" --file compose/session-proxy.yaml \
+      --file compose/session-proxy-offline.yaml --profile session-proxy
+    # The model services on internal networks alone, their forwarders on
+    # the default network and `model`.
+    placed llama 'agents dashboard model ui' "${base[@]}"
+    placed judge 'agents model ui' "${base[@]}" --profile judge
+    placed llama-forward 'default model' "${base[@]}"
+    placed judge-forward 'default model' "${base[@]}" --profile judge
+  )
 fi
 
 if [[ "$compose_validated" != true ]]; then

@@ -53,7 +53,10 @@ CHECKS_DIR = "/opt/tokencrate/checks"
 NOTE_HEADER = (
     "This container has no internet unless the session was started with --egress or --cloud; "
     "without it, package installs (npm, pip, apt) fail. "
-    "Try an install once before working around a missing package.\n"
+    "Try an install once before working around a missing package. "
+    "With an allowlist only the listed hosts answer: `CONNECT tunnel failed, response 403`, "
+    "`Proxy response (403)`, `ERR_PROXY_TUNNEL`, or a 403 from the proxy means the host is not allowed; "
+    "do not retry, name the host to the user.\n"
     "`rg`, `fd` and `jq` are installed; prefer `rg` and `fd` over `grep` and `find`."
 )
 # Heads the selected features' `brings` lines, which follow NOTE_HEADER.
@@ -93,6 +96,7 @@ KNOWN_KEYS = {
     "skills",
     "pids_limit",
     "render_node",
+    "egress",
 }
 ASSET_KEYS = {"url", "sha256", "sha512", "into", "strip", "mode", "members"}
 UI_KEYS = {"command", "port", "state"}
@@ -111,6 +115,12 @@ COMMAND_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # placeholder, no fragment.
 UI_PATH_RE = re.compile(r"^/(?:[A-Za-z0-9._~/?=&%+-]|\{project\})*$")
 PROJECT_PLACEHOLDER = "{project}"
+# An allowlist name, which `egress` lists and tokencrate/allowlists.py
+# reads: no dot, since a token with a dot in an --egress value is a host.
+EGRESS_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+# The two --egress values that are not lists: no allowlist or feature with
+# an `egress` key may take them.
+EGRESS_RESERVED = ("all", "report")
 STATE_RE = re.compile(r"^\.?[A-Za-z0-9][A-Za-z0-9._-]*$")
 # The process limit of an agent container (compose.yaml, x-agent-common,
 # whose fallback is the same number); a selected entry's `pids_limit`
@@ -193,6 +203,8 @@ class Feature:
     # The vendor (RENDER_NODE_VENDORS) whose GPU render node the agent
     # container gets; empty: none.
     render_node: str = ""
+    # The allowlists `--egress <feature>` names (tokencrate/allowlists.py).
+    egress: tuple[str, ...] = ()
 
     @property
     def target(self) -> str:
@@ -362,10 +374,15 @@ def read_manifest(directory: Path, source: str, kind: str = "feature") -> Featur
     except TypeError:
         raise fail(context, "pi_lens is written as JSON and may not contain TOML dates or times") from None
 
-    if kind == "ui" and ("requires" in table or "skills" in table or "brings" in table):
-        raise fail(context, "a UI has no requires, skills, or brings; name them in a feature")
+    if kind == "ui" and {"requires", "skills", "brings", "egress"} & set(table):
+        raise fail(context, "a UI has no requires, skills, brings, or egress; name them in a feature")
     requires = names_list(table, "requires", context, NAME_RE, "feature name")
     skills = names_list(table, "skills", context, QUALIFIED_RE, QUALIFIED)
+    egress = names_list(table, "egress", context, EGRESS_NAME_RE, "allowlist name")
+    # `--egress <feature>` reads the key, so the name must be one an
+    # --egress value can carry.
+    if egress and (not EGRESS_NAME_RE.fullmatch(name) or name in EGRESS_RESERVED):
+        raise fail(context, f"--egress cannot name {name}, so its egress key would never apply; rename the feature")
 
     pids_limit = table.get("pids_limit")
     if pids_limit is not None and (
@@ -399,6 +416,7 @@ def read_manifest(directory: Path, source: str, kind: str = "feature") -> Featur
         skills,
         pids_limit,
         render_node,
+        egress,
     )
 
 

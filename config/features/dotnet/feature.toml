@@ -20,7 +20,9 @@ check = [
   "dotnet build xunit --nologo -v quiet >/dev/null",
   'echo "dotnet $(dotnet --version) builds the xunit template from the cached packages"',
 ]
-note = "When `dotnet restore` or `dotnet add package` fails on a package outside the cache of the console, classlib, xunit and web templates, it needs --egress, `--source https://api.nuget.org/v3/index.json`, and `NUGET_PACKAGES` set to a writable directory in the project."
+# `--egress dotnet` reaches NuGet's download host alone.
+egress = ["nuget"]
+note = "When `dotnet restore` or `dotnet add package` fails on a package outside the cache of the console, classlib, xunit and web templates, it needs a session started with `--egress dotnet`, `--source https://api.nuget.org/v3/index.json`, and `NUGET_PACKAGES` set to a writable directory in the project."
 
 [[asset]]
 url = "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-linux-x64.tar.gz"

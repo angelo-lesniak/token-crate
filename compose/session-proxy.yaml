@@ -1,0 +1,26 @@
+# The session proxy of one start (compose.yaml, session-proxy): its
+# session's network, which the wrapper created, after the network the
+# relayed services or the internet are on, the configuration the wrapper
+# rendered for the session (build/sessions/<session>/), and the session's
+# log, a file the wrapper created below LLM_AGENTS_DIR/egress, outside
+# every agent container's mounts. A relay alone has no log: its
+# configuration writes none, so /dev/null stands in. The default network
+# comes first: on rootless Podman the first non-internal network turns
+# IPv4 forwarding on for every bridge that exists, so the session's bridge
+# is created after that (compose/agent-egress.yaml).
+services:
+  session-proxy:
+    networks: [session]
+    volumes:
+      - type: bind
+        source: "${TOKENCRATE_SESSION_DIR:?set by bin/tokencrate}"
+        target: /etc/tokencrate/egress-session
+        read_only: true
+      - type: bind
+        source: "${TOKENCRATE_PROXY_LOG:-/dev/null}"
+        target: /var/log/tokencrate/egress.jsonl
+
+networks:
+  session:
+    external: true
+    name: "${TOKENCRATE_SESSION_NETWORK:?set by bin/tokencrate}"

@@ -1,0 +1,27 @@
+# Opt-in overlay: puts an agent container on its session's own network,
+# which the wrapper creates for one start and removes after it
+# (tokencrate/session.py), shared only with the session's proxy and its
+# port forwarder. The proxy relays the model services to a terminal session and, for a filtered or
+# report start, forwards to the allowlisted hosts (compose/agent-filtered.yaml).
+# A terminal session leaves every shared network; compose/agent-peers.yaml
+# and compose/agent-memory.yaml add the two it may keep. A browser
+# UI keeps `ui`, where its forwarder, the model, and the judge reach it. A
+# terminal session reaches the judge through the relay at the address the
+# wrapper's `run` passes when the judge is running, so the name is emptied
+# here. The tag replaces the base list.
+services:
+  agent-pi:
+    networks: !override [session]
+    environment:
+      TOKENCRATE_JUDGE_URL: ""
+  agent-omp:
+    networks: !override [session]
+    environment:
+      TOKENCRATE_JUDGE_URL: ""
+  agent-ui:
+    networks: !override [ui, session]
+
+networks:
+  session:
+    external: true
+    name: "${TOKENCRATE_SESSION_NETWORK:?set by bin/tokencrate}"

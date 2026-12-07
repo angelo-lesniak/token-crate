@@ -6,9 +6,11 @@ x-keep-id: &keep-id
 
 services:
   llama: *keep-id
+  llama-forward: *keep-id
   agent-pi: *keep-id
   agent-ui: *keep-id
   ui-forward: *keep-id
+  port-forward: *keep-id
   agent-omp: *keep-id
   llama-exporter: *keep-id
   victoriametrics: *keep-id
@@ -16,3 +18,5 @@ services:
   gpu-exporter: *keep-id
   hindsight: *keep-id
   judge: *keep-id
+  judge-forward: *keep-id
+  session-proxy: *keep-id

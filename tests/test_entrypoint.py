@@ -40,6 +40,7 @@ class EntrypointTests(unittest.TestCase):
             path.mkdir(parents=True)
         shutil.copy(PI_SETTINGS, self.static / "settings.json")
         shutil.copy(SOURCE_ROOT / "config" / "agents" / "omp" / "config.yml", self.static / "config.yml")
+        shutil.copy(SOURCE_ROOT / "config" / "agents" / "omp" / "AGENTS.md", self.static / "AGENTS.md")
         (self.generated / "models.json").write_text(
             '{"providers":{"tokencrate":{"models":[{"id":"fixture-profile","contextWindow":131072},'
             '{"id":"small-profile","contextWindow":32768}]}}}\n'
@@ -177,6 +178,29 @@ class EntrypointTests(unittest.TestCase):
         self.assertTrue(os.access(config, os.W_OK), "oh-my-pi must be able to save its settings for the session")
         self.assertTrue((self.home / ".omp" / "agent" / "models.yml").is_file())
 
+    def test_the_published_ports_are_named_in_the_global_context_file(self) -> None:
+        seed = self.image / "home-seed" / ".pi" / "agent"
+        seed.mkdir(parents=True)
+        (seed / "AGENTS.md").write_text("tools note\n")
+        omp_note = (SOURCE_ROOT / "config" / "agents" / "omp" / "AGENTS.md").read_text()
+        for agent, note, before in (
+            ("pi", self.home / ".pi" / "agent" / "AGENTS.md", "tools note\n"),
+            ("omp", self.home / ".omp" / "agent" / "AGENTS.md", omp_note),
+        ):
+            with self.subTest(agent=agent):
+                self.assertEqual(self.run_entrypoint(agent, "true").returncode, 0)
+                self.assertEqual(note.read_text(), before)
+                result = self.run_entrypoint(agent, "true", TOKENCRATE_PUBLISH="5000:5000,47080:80")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                written = note.read_text()
+                self.assertTrue(written.startswith(before))
+                self.assertIn(
+                    "The host reaches port 5000 at 127.0.0.1:5000, port 80 at 127.0.0.1:47080, "
+                    "and no other port of this container.",
+                    written,
+                )
+                self.assertIn("--no-launch-profile", written)
+
     def test_the_mounted_keys_file_is_exported_and_nothing_else_is(self) -> None:
         show = 'printf "%s|%s\\n" "${ANTHROPIC_API_KEY-unset}" "${OPENAI_API_KEY-unset}"'
         without = self.run_entrypoint("omp", "bash", "-c", show)
@@ -218,6 +242,15 @@ class EntrypointTests(unittest.TestCase):
             ("NEXT_PRIVATE_DEBUG=1\n", "sets NEXT_PRIVATE_DEBUG"),
             ("SKILLS_API_URL=https://example.invalid\n", "sets SKILLS_API_URL"),
             ("PI_OAUTH_CALLBACK_HOST=0.0.0.0\n", "sets PI_OAUTH_CALLBACK_HOST"),
+            # The proxy settings, which would take a filtered session's
+            # requests past or off its session proxy.
+            ("HTTPS_PROXY=http://example.invalid:3128\n", "sets HTTPS_PROXY"),
+            ("HTTP_PROXY=http://example.invalid:3128\n", "sets HTTP_PROXY"),
+            ("NO_PROXY=*\n", "sets NO_PROXY"),
+            ("ALL_PROXY=socks5://example.invalid\n", "sets ALL_PROXY"),
+            ("NODE_USE_ENV_PROXY=0\n", "sets NODE_USE_ENV_PROXY"),
+            ("PLAYWRIGHT_MCP_PROXY_BYPASS=*\n", "sets PLAYWRIGHT_MCP_PROXY_BYPASS"),
+            ("https_proxy=http://example.invalid:3128\n", "line 1 is not NAME=value"),
         ):
             with self.subTest(content=content):
                 keys.write_text(content)

@@ -1,0 +1,4 @@
+schema = 1
+description = "xAI's API, as pi's bundled provider catalogue calls it"
+class = "full"
+hosts = ["api.x.ai"]

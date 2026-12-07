@@ -1,0 +1,7 @@
+# After compose/session-proxy.yaml: the relay of an offline session with
+# --no-peers sits on `agents` with the model services instead of the
+# default network, so it has no route out and forwards nothing; its
+# client rule keeps the offline sessions on `agents` from using it.
+services:
+  session-proxy:
+    networks: !override [agents, session]

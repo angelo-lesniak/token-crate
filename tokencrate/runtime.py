@@ -6,12 +6,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 
 from . import TokenCrateError, devices, profiles, warn
 from .agenthome import AGENTS
-from .engine import PROJECT_LABEL, Engine
+from .engine import PROJECT_LABEL, SERVICE_LABEL, Engine, addresses
 from .env import Settings
 from .localhttp import http_get, http_post
 
@@ -22,6 +23,12 @@ STOPPED_STATES = ("exited", "dead", "stopped", "restarting", "removing", "remove
 # How many polls (two seconds apart) the default profile may still read
 # `unloaded` after this run's own load request before that counts as failed.
 LOAD_GRACE_POLLS = 3
+# On a session proxy (compose.yaml): the model server's address it relays to.
+LLAMA_ADDRESS_LABEL = "io.tokencrate.llama-address"
+# What carries each model service's traffic on the default network, and
+# for llama publishes its port (compose.yaml): the model services sit on
+# internal networks alone.
+FORWARDERS = {"llama": "llama-forward", "judge": "judge-forward"}
 
 
 # What `init` writes: `.env.example` stays the defaults layer, so a setting
@@ -137,7 +144,7 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     removes the container and the wait reports that."""
     # The ports are judged first so a taken one fails before the build,
     # and again under the lock, which is the judgement that counts.
-    engine.require_port("llama", settings.port)
+    engine.require_port(FORWARDERS["llama"], settings.port)
     if settings.dashboard:
         if settings.dashboard_port == settings.port:
             raise TokenCrateError("LLM_DASHBOARD_PORT must differ from LLM_PORT")
@@ -177,7 +184,8 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     else:
         engine.compose("build", "llama", model_overlays=True, **extra)
     with engine.lock("up"):
-        engine.require_port("llama", settings.port)
+        engine.require_port(FORWARDERS["llama"], settings.port)
+        remove_stopped(engine, "llama")
         engine.compose("up", "--no-build", "--detach", "llama", model_overlays=True, **extra)
         engine.record_stack()
     # Doctor judged the card against the default profile beside the judge,
@@ -193,32 +201,55 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         print(f"Memory server started for agent pi --memory (its database is under {settings.agents_dir}/hindsight)")
     if settings.judge_server:
         with engine.lock("up"):
+            remove_stopped(engine, "judge")
             engine.compose("up", "--no-build", "--detach", "judge", compose_profiles=("judge",), model_overlays=True)
         wait_for_judge(engine, timeout)
         print(f"Judge service ready for the judge feature (Kev-4B, weights {JUDGE_WEIGHTS})")
 
 
+def remove_stopped(engine: Engine, service: str) -> None:
+    """Remove a stopped container of a model service before `up` starts it:
+    podman-compose recreates a changed forwarder with its running
+    dependents alone, but removes the stopped ones too and then starts
+    a container it no longer has. `up` creates the service again."""
+    stopped = set(engine.container_ids(service, all_states=True)) - set(engine.container_ids(service))
+    engine.remove_containers([{"Id": container} for container in sorted(stopped)])
+
+
 def warn_about_stale_llama_entries(engine: Engine) -> None:
     """Name the running sessions and UIs whose hosts entry for `llama`
-    (compose/agent-llama.yaml) holds another address than the running
-    server's, as after `up` recreated it: that address can pass to another
-    container on the default network, which would receive their
-    conversations. `up` warns and starts anyway, since the sessions belong
-    to the user."""
-    address = engine.network_address(engine.running_llama_id(), "default")
+    (compose/agent-llama.yaml) holds another address than llama-forward's
+    on the default network, as after `up` recreated that forwarder, and
+    the session proxies that
+    relay to such an address (their label; an offline relay names the
+    server and holds none): that address can pass to another container on
+    the default network, which would receive their conversations. An
+    entry that names a session proxy is its relay. `up` warns and starts
+    anyway, since the sessions belong to the user."""
+    engine.running_llama_id()
+    forwarder = engine.container_ids(FORWARDERS["llama"])
+    address = engine.network_address(forwarder[0], "default") if len(forwarder) == 1 else ""
+    running = engine.containers(all_states=False)
+    relays = {
+        held
+        for item in running
+        if item["Config"]["Labels"].get(SERVICE_LABEL) == "session-proxy"
+        for held in addresses(item).values()
+    }
     stale = sorted(
         item["Name"].lstrip("/")
-        for item in engine.containers(all_states=False)
-        if any(
+        for item in running
+        if item["Config"]["Labels"].get(LLAMA_ADDRESS_LABEL, "") not in ("", address)
+        or any(
             # Podman keeps `llama:<address>`; Docker Compose may write `llama=<address>`.
-            (held := re.fullmatch(r"llama[:=](.+)", entry)) and held[1] != address
+            (held := re.fullmatch(r"llama[:=](.+)", entry)) and held[1] not in (address, *relays)
             for entry in (item.get("HostConfig") or {}).get("ExtraHosts") or []
         )
     )
     if stale:
         warn(
-            f"llama is at {address} now, but these sessions with a route out still send to its old address, "
-            f"which another container may take: {', '.join(stale)}; end each and start it again "
+            f"llama is at {address} (llama-forward) now, but these sessions and session proxies still send to its "
+            f"old address, which another container may take: {', '.join(stale)}; end each and start it again "
             "(a UI: ui stop <name>, then ui <name> with its flags)"
         )
 
@@ -244,7 +275,10 @@ def stop_stack(engine: Engine) -> None:
     config, then the stack record, so the next `up` may choose its engine."""
     with engine.lock("down"):
         owned = engine.containers()
-        engine.remove_containers(owned)
+        # podman-compose turns depends_on into --requires, and Podman
+        # refuses to remove a container that another one requires.
+        required = {dependency for item in owned for dependency in item.get("Dependencies") or ()}
+        engine.remove_containers(sorted(owned, key=lambda item: item["Id"] in required))
         pods = sorted({item["Pod"] for item in owned if item.get("Pod")})
         if engine.name == "podman" and pods:
             engine.command("pod", "rm", *pods)
@@ -258,6 +292,7 @@ def stop_stack(engine: Engine) -> None:
         ).stdout.split()
         if networks:
             engine.command("network", "rm", *networks)
+        shutil.rmtree(engine.settings.build_dir / "sessions", ignore_errors=True)
         engine.forget_stack()
 
 
@@ -277,7 +312,7 @@ def require_isolated_networks(engine: Engine) -> None:
     itself, which creates the network again."""
     again = "up" if engine.settings.model_server else "start the session again"
     rebuild = f"Run: bash bin/tokencrate down, then {again}"
-    for network in ("agents", "ui", "dashboard", "memory"):
+    for network in ("agents", "ui", "dashboard", "memory", "filtered", "model"):
         document = engine.network_document(network, missing_ok=True)
         if document is None:
             continue
@@ -291,23 +326,39 @@ def require_isolated_networks(engine: Engine) -> None:
             )
         if not document.get("Internal", document.get("internal")):
             raise TokenCrateError(f"the {network} network is not internal. {rebuild}")
-        if engine.name == "docker" and (gateway := engine.network_gateway(network)):
+        require_isolated_bridge(engine, network, document, f". {rebuild}")
+
+
+def require_isolated_bridge(
+    engine: Engine, network: str, document: dict, remedy: str = "", *, strict: bool = False
+) -> None:
+    """One internal network's boundary: on Docker no gateway address, on
+    rootless Podman no IPv4 forwarding on its bridge. No bridge exists
+    while no container uses the network, so a missing one passes, and a
+    flag that cannot be read is a warning: the probe failed, the boundary
+    is unjudged. With `strict` (a session network, whose bridge exists)
+    both refuse, since the session would start with its boundary
+    unjudged. `remedy` ends the refusal of a crossable boundary."""
+    if engine.name == "docker":
+        if gateway := engine.network_gateway(network):
             raise TokenCrateError(
                 f"the {network} network keeps a host gateway address ({gateway}); it was created without "
-                f"gateway mode isolated. {rebuild}"
+                f"gateway mode isolated{remedy}"
             )
-        if engine.name == "podman" and (interface := document.get("network_interface")):
-            flag, cause = engine.bridge_forwarding(str(interface))
-            if flag == "1":
-                raise TokenCrateError(
-                    f"the {network} network's bridge {interface} forwards IPv4 traffic, so a session on "
-                    f"another network can reach it. {rebuild}"
-                )
-            # No bridge exists while no container uses the network; it is
-            # created with the first one. Anything else is worth a line,
-            # not a refusal: the probe failed, the boundary is unjudged.
-            if not flag and "No such file" not in cause:
-                warn(f"could not read the forwarding flag of bridge {interface}: {cause}")
+        return
+    interface = str(document.get("network_interface") or "")
+    flag, cause = engine.bridge_forwarding(interface) if interface else ("", "no bridge interface reported")
+    if flag == "1":
+        raise TokenCrateError(
+            f"the {network} network's bridge {interface} forwards IPv4 traffic, so a session on another network "
+            f"can reach it{remedy}"
+        )
+    if flag == "0" or not (strict or (interface and "No such file" not in cause)):
+        return
+    unread = f"could not read the forwarding flag of the {network} network's bridge {interface}: {cause}"
+    if strict:
+        raise TokenCrateError(unread)
+    warn(unread)
 
 
 def model_states(settings: Settings) -> dict[str, str] | None:

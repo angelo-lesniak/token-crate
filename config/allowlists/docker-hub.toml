@@ -1,0 +1,6 @@
+schema = 1
+description = "Docker Hub images"
+class = "uploads"
+# Blobs redirect to one of two CDN hosts; the registry also takes pushes
+# with a token.
+hosts = ["registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com", "production.cloudfront.docker.com"]

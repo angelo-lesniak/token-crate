@@ -1,0 +1,341 @@
+"""Allowlists: the hosts a filtered session reaches through its proxy.
+
+An *allowlist* (config/allowlists/<name>.toml, local/allowlists/<name>.toml)
+names hosts with a class that says what reaching them gives away. `--egress`
+and `--cloud` take `all` (the full route out), `report` (every host,
+logged), or a comma-separated list of allowlists, features (their `egress`
+key), and hosts; `resolve` turns that value into a `Policy`, and
+`session_conf` renders the part of the session proxy's Squid configuration
+(services/egress/squid.conf) that differs per session.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import TokenCrateError, features
+from .names import description as read_description
+from .names import names_list, read_toml
+
+ALLOWLISTS_DIR = "allowlists"
+# What reaching a class of host gives away, as the start prints it.
+CLASSES = {
+    "downloads": "downloads only",
+    "uploads": "uploads possible with a credential",
+    "full": "equivalent to full egress",
+}
+UNCLASSIFIED = "unclassified (treat as equivalent to full egress)"
+# The source of the hosts a value names itself.
+NAMED_HOSTS = "named hosts"
+RESERVED = features.EGRESS_RESERVED
+LIST_NAME_RE = features.EGRESS_NAME_RE
+LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+# A lowercase DNS name with at least one dot and a top-level label that
+# starts with a letter, as every top-level domain does, so no IPv4 literal
+# in any notation; `:`, `/`, `[`, and a trailing dot fail it too, so no
+# IPv6 literal, CIDR range, or port.
+HOST_RE = re.compile(rf"^(?:\*\.)?(?:{LABEL}\.)+(?=[a-z]){LABEL}$")
+# Shared hosting and storage: anyone can publish below these, so a wildcard
+# over one, or over a name above one, admits every tenant's host (the
+# bypass review of filtered egress).
+SHARED_SUFFIXES = (
+    "amazonaws.com",
+    "cloudfront.net",
+    "blob.core.windows.net",
+    "azurewebsites.net",
+    "r2.dev",
+    "workers.dev",
+    "pages.dev",
+    "trycloudflare.com",
+    "vercel.app",
+    "netlify.app",
+    "herokuapp.com",
+    "github.io",
+    "githubusercontent.com",
+    "storage.googleapis.com",
+    "appspot.com",
+    "run.app",
+    "web.app",
+    "firebaseapp.com",
+    "digitaloceanspaces.com",
+    "hf.space",
+    "nip.io",
+    "sslip.io",
+)
+# The second-level labels a country registry sells names below (co.uk,
+# com.au): a wildcard over `<label>.<two letters>` admits every
+# registrant there. Not the public suffix list; enough to refuse a typo.
+PUBLIC_SECOND_LEVELS = ("ac", "co", "com", "edu", "gov", "net", "org")
+# Squid refuses a rule that names an undefined ACL and warns about an empty
+# one, so every session defines the ACLs squid.conf's rules name; this name
+# stands in for an empty list (RFC 6761: `.invalid` never resolves).
+NOTHING = "tokencrate.invalid"
+# The forward proxy's port, and where the proxy container writes its log
+# (compose/session-proxy.yaml binds the host file there).
+FORWARD_PORT = 3128
+LOG_TARGET = "/var/log/tokencrate/egress.jsonl"
+
+
+def host(value: object, context: str, *, allow: bool = True) -> str:
+    """One host as a list or an --egress value names it: a lowercase DNS
+    name with a dot, optionally `*.`-prefixed (every name below it and the
+    name itself, so `*.` needs two labels after it); an allowed wildcard
+    may not cover shared hosting or a country's public second level."""
+    if not isinstance(value, str) or not HOST_RE.fullmatch(value) or len(value) > 253:
+        raise TokenCrateError(
+            f"{context}: {value!r} is not a host name (lowercase letters, digits, hyphens, and dots, optionally "
+            "*.-prefixed; no address, port, or trailing dot)"
+        )
+    if not (allow and value.startswith("*.")):
+        return value
+    suffix = value.removeprefix("*.")
+    shared = next(
+        (item for item in SHARED_SUFFIXES if f".{suffix}".endswith(f".{item}") or f".{item}".endswith(f".{suffix}")),
+        "",
+    )
+    labels = suffix.split(".")
+    if not shared and len(labels) == 2 and labels[0] in PUBLIC_SECOND_LEVELS and len(labels[1]) == 2:
+        shared = suffix
+    if shared:
+        raise TokenCrateError(f"{context}: {value} covers {shared}, where anyone can publish; name the host")
+    return value
+
+
+def covered(name: str, hosts: list[str]) -> bool:
+    """Whether another entry of `hosts` already admits `name`."""
+    bare = name.removeprefix("*.")
+    return any(
+        other != name and other.startswith("*.") and (bare == other[2:] or bare.endswith("." + other[2:]))
+        for other in hosts
+    )
+
+
+def minimal(hosts: list[str]) -> tuple[str, ...]:
+    """The hosts once each, without a name a wildcard already covers."""
+    unique = list(dict.fromkeys(hosts))
+    return tuple(name for name in unique if not covered(name, unique))
+
+
+@dataclass(frozen=True)
+class Allowlist:
+    name: str
+    description: str
+    # A key of CLASSES.
+    kind: str
+    hosts: tuple[str, ...]
+    deny: tuple[str, ...] = ()
+    origin: str = "config"
+
+
+def read_allowlist(path: Path, origin: str) -> Allowlist:
+    name = path.stem
+    if not LIST_NAME_RE.fullmatch(name):
+        raise TokenCrateError(f"unsafe allowlist filename: {path.name}")
+    context = f"allowlist {name}"
+    if name in RESERVED:
+        raise TokenCrateError(f"{context}: {name} is reserved for --egress {name}")
+    document = read_toml(path, {"schema", "description", "class", "hosts", "deny"}, context)
+    description = read_description(document, context)
+    kind = document.get("class")
+    if kind not in CLASSES:
+        raise TokenCrateError(f"{context}: class must be one of: {', '.join(CLASSES)}")
+    # names_list checks the shape; `host` the rules a name list cannot.
+    hosts = [host(item, context) for item in names_list(document, "hosts", context, re.compile(".+"), "host")]
+    if not hosts:
+        raise TokenCrateError(f"{context}: hosts must name at least one host")
+    deny = [
+        host(item, context, allow=False) for item in names_list(document, "deny", context, re.compile(".+"), "host")
+    ]
+    return Allowlist(name, description, kind, minimal(hosts), minimal(deny), origin)
+
+
+def catalog(root: Path) -> dict[str, Allowlist]:
+    """The allowlists under config/allowlists and local/allowlists, by name;
+    a name in both, or the name of a feature, is refused."""
+    found: dict[str, Allowlist] = {}
+    for origin in ("config", "local"):
+        directory = root / origin / ALLOWLISTS_DIR
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.glob("*.toml"), key=lambda item: item.stem):
+            entry = read_allowlist(path, origin)
+            if entry.name in found:
+                raise TokenCrateError(
+                    f"allowlist {entry.name} exists in both config/{ALLOWLISTS_DIR} and local/{ALLOWLISTS_DIR}"
+                )
+            if features.entry_directories(root, entry.name):
+                raise TokenCrateError(f"allowlist {entry.name} has the name of a feature; rename it")
+            found[entry.name] = entry
+    return dict(sorted(found.items()))
+
+
+def check(root: Path) -> dict[str, Allowlist]:
+    """The catalog, after every feature's `egress` key resolves in it."""
+    lists = catalog(root)
+    for name, entry in features.catalog(root).items():
+        if unknown := [item for item in entry.egress if item not in lists]:
+            raise TokenCrateError(f"feature {name}: egress names an unknown allowlist: {', '.join(unknown)}")
+    return lists
+
+
+@dataclass(frozen=True)
+class Grant:
+    """One allowlist a start reaches, or the hosts it named itself (`kind`
+    empty: unclassified), and the features that brought the list."""
+
+    source: str
+    kind: str
+    hosts: tuple[str, ...]
+    deny: tuple[str, ...] = ()
+    via: tuple[str, ...] = ()
+
+    @property
+    def label(self) -> str:
+        return self.source + (f" (feature {', '.join(self.via)})" if self.via else "")
+
+
+@dataclass(frozen=True)
+class Policy:
+    """What one start may reach: `all` (the route out), `report` (every
+    host, through the logging proxy), or `filtered` (the grants' hosts,
+    minus `deny`, which wins)."""
+
+    mode: str
+    grants: tuple[Grant, ...] = ()
+
+    @property
+    def hosts(self) -> tuple[str, ...]:
+        return minimal([name for grant in self.grants for name in grant.hosts])
+
+    @property
+    def deny(self) -> tuple[str, ...]:
+        return minimal([name for grant in self.grants for name in grant.deny])
+
+
+def tokens(value: str) -> list[str]:
+    found = list(dict.fromkeys(token.strip() for token in value.split(",") if token.strip()))
+    if not found:
+        raise TokenCrateError(f"{value!r} names nothing; give all, report, or allowlists, features, and hosts")
+    return found
+
+
+def resolve(root: Path, value: str) -> Policy:
+    """The policy of an --egress value (with --cloud's, joined): every token
+    is checked, then `all` absorbs everything and `report` the lists. A
+    token with a dot is a host, a bare word an allowlist or a feature with
+    an `egress` key."""
+    named = tokens(value)
+    lists: dict[str, Allowlist] | None = None
+    grants: dict[str, Grant] = {}
+    hosts: list[str] = []
+    for token in named:
+        if token in RESERVED:
+            continue
+        if "." in token:
+            hosts.append(host(token, NAMED_HOSTS))
+            continue
+        if not LIST_NAME_RE.fullmatch(token):
+            raise TokenCrateError(f"{token!r} is not an allowlist, a feature, or a host name")
+        lists = catalog(root) if lists is None else lists
+        if token in lists:
+            entry = lists[token]
+            grants.setdefault(token, Grant(token, entry.kind, entry.hosts, entry.deny))
+            continue
+        if not features.entry_directories(root, token):
+            raise TokenCrateError(f"unknown allowlist or feature: {token} (run: bash bin/tokencrate allowlists list)")
+        feature = features.load_feature(root, token)
+        if not feature.egress:
+            raise TokenCrateError(f"feature {token} names no allowlist (egress key); name its hosts or an allowlist")
+        for name in feature.egress:
+            if name not in lists:
+                raise TokenCrateError(f"feature {token}: egress names an unknown allowlist: {name}")
+            entry = lists[name]
+            previous = grants.get(name, Grant(name, entry.kind, entry.hosts, entry.deny))
+            grants[name] = Grant(name, entry.kind, entry.hosts, entry.deny, (*previous.via, token))
+    if "all" in named:
+        return Policy("all")
+    if "report" in named:
+        return Policy("report")
+    # A named host a selected list already admits keeps that list's class.
+    listed = [name for grant in grants.values() for name in grant.hosts]
+    if extra := [name for name in minimal(hosts) if name not in listed and not covered(name, listed)]:
+        grants[NAMED_HOSTS] = Grant(NAMED_HOSTS, "", tuple(extra))
+    return Policy("filtered", tuple(grants.values()))
+
+
+def squid_names(hosts: tuple[str, ...]) -> str:
+    """Squid's dstdomain spelling: a leading dot matches the name and
+    every name below it."""
+    return " ".join(name[1:] if name.startswith("*.") else name for name in hosts)
+
+
+@dataclass(frozen=True)
+class Relay:
+    """A model service the session proxy relays: its name (the http_port
+    and cache_peer name squid.conf's relay ACLs know), the port the proxy
+    listens on, and the host (the service's address or name) and port Squid
+    sends to."""
+
+    name: str
+    port: int
+    host: str
+    target: int
+
+
+def session_conf(policy: Policy | None, clients: list[str], relays: list[Relay]) -> str:
+    """services/egress/squid.conf's include for one session: who may use
+    the proxy, its listeners and their one peer each, the allowlist, and
+    the log. `policy` None: a relay alone, which forwards nothing."""
+    lines = [
+        "# Rendered by bin/tokencrate for one session; do not edit (services/egress/squid.conf).",
+        f"acl clients src {' '.join(clients)}",
+    ]
+    for relay in relays:
+        lines += [
+            f"http_port {relay.port} accel name={relay.name}",
+            f"cache_peer {relay.host} parent {relay.target} 0 no-query no-digest originserver name={relay.name}",
+            f"cache_peer_access {relay.name} allow relay_{relay.name}",
+            f"cache_peer_access {relay.name} deny all",
+        ]
+    if policy is None:
+        lines += [f"acl allowed dstdomain -n {NOTHING}", f"acl denied dstdomain -n {NOTHING}", "access_log none"]
+    else:
+        allowed = "dstdom_regex -n ." if policy.mode == "report" else f"dstdomain -n {squid_names(policy.hosts)}"
+        lines += [
+            f"http_port {FORWARD_PORT} name=forward",
+            f"acl allowed {allowed}",
+            f"acl denied dstdomain -n {squid_names(policy.deny) or NOTHING}",
+            f"access_log stdio:{LOG_TARGET} logformat=tokencrate forward_port",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def start_lines(policy: Policy, log: Path, peers: str = "") -> tuple[list[str], list[str]]:
+    """What a filtered or report start prints, and what it warns about:
+    each source with its class in words, the denied hosts, who else shares
+    a network with the session (`peers`, in report mode part of the
+    warning), and the log. A list of class
+    `full` is a warning; named hosts say so on their own line."""
+    if policy.mode == "report":
+        return [], [
+            "report mode: this session reaches every public host name through its proxy, as with --egress all, "
+            f"and the proxy logs each request's host to {log}" + (f"; {peers}." if peers else ".")
+        ]
+    lines = [f"Egress allowlist (the proxy logs each request's host to {log}):"]
+    for grant in policy.grants:
+        lines.append(f"  {grant.label}: {', '.join(grant.hosts)} - {CLASSES.get(grant.kind, UNCLASSIFIED)}")
+    if policy.deny:
+        lines.append(f"  denied: {', '.join(policy.deny)}")
+    lines += [f"  peers: {peers}"] if peers else []
+    full = [grant.label for grant in policy.grants if grant.kind == "full"]
+    warnings = (
+        [
+            f"{' and '.join(full)} {'is' if len(full) == 1 else 'are'} equivalent to full egress: a process in this "
+            "session can send the project, and the keys it can read, to an account there."
+        ]
+        if full
+        else []
+    )
+    return lines, warnings

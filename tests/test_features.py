@@ -610,9 +610,10 @@ class FeatureTests(unittest.TestCase):
             head + 'render_node = ["amd"]\n': "render_node must be one of: amd",
             head + "brings = 1\n": "brings must be a string of one line",
             head + 'brings = "a\\nb"\n': "brings must be a string of one line",
-            head + 'requires = ["base"]\n' + ui: "a UI has no requires, skills, or brings",
-            head + 'skills = ["tdd"]\n' + ui: "a UI has no requires, skills, or brings",
-            head + 'brings = "x 1"\n' + ui: "a UI has no requires, skills, or brings",
+            head + 'requires = ["base"]\n' + ui: "a UI has no requires, skills, brings, or egress",
+            head + 'skills = ["tdd"]\n' + ui: "a UI has no requires, skills, brings, or egress",
+            head + 'brings = "x 1"\n' + ui: "a UI has no requires, skills, brings, or egress",
+            head + 'egress = ["npm"]\n' + ui: "a UI has no requires, skills, brings, or egress",
         }
         for index, (manifest, message) in enumerate(cases.items()):
             kind = "ui" if "[ui]" in manifest else "feature"
@@ -620,6 +621,17 @@ class FeatureTests(unittest.TestCase):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(TokenCrateError, message):
                     features.read_manifest(directory, f"config/{features.KINDS[kind][1]}/case{index}", kind)
+        # `--egress report` and `--egress all` mean every host, a name with
+        # a dot is a host, and one with an upper-case letter no allowlist:
+        # such a feature's egress key could never be named.
+        for name in ("report", "all", "node.js", "Web"):
+            directory = self.write_entry(name, head + 'egress = ["npm"]\n')
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(TokenCrateError, f"--egress cannot name {re.escape(name)}, so its egress key"),
+            ):
+                features.read_manifest(directory, f"config/features/{name}")
+        features.read_manifest(self.write_entry("node.js", head), "config/features/node.js")
 
     def test_a_zip_asset_extracts_only_its_members(self) -> None:
         # Godot's .tpz export templates are a zip.

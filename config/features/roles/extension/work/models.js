@@ -120,7 +120,7 @@ export function modelProblems(roles, registry) {
     const named = keyless.map((entry) => `${entry.role} ${entry.parsed.ref}`).join(", ");
     problems.push({
       key: `no key ${named}`,
-      text: `work/PROJECT.md names models this session has no key for (${named}); these roles run on their default model. A cloud model needs a session started with --cloud and its provider's key.`,
+      text: `work/PROJECT.md names models this session has no key for (${named}); these roles run on their default model. A cloud model needs its provider's key and a session started with --cloud and the provider's allowlist (--cloud anthropic).`,
     });
   }
   return problems;
@@ -267,7 +267,9 @@ export function listModels(registry, sessionModel, query) {
   else out.push(...lines);
   if (matches.length > LIST_LIMIT) out.push(`${matches.length - LIST_LIMIT} more; narrow the query.`);
   if (!available.some((model) => model.provider !== LOCAL_PROVIDER)) {
-    out.push("No cloud provider has a key in this session: start it with --cloud to use cloud models.");
+    out.push(
+      "No cloud provider has a key in this session: start it with --cloud and the provider's allowlist (--cloud anthropic) to use cloud models.",
+    );
   }
   out.push(
     `Set a role's model in work/PROJECT.md's frontmatter as <role>-model: <provider/id> (roles: ${ROLES.join(", ")}); the thinking level is ${DEFAULT_LEVEL} unless the id ends in :<level>.`,

@@ -1,0 +1,8 @@
+schema = 1
+description = "The search feature's providers: Exa (keyless or keyed), Brave, Tavily, and Jina"
+class = "full"
+# The search endpoints of pi-web-access at the search feature's lockfile
+# version, for the providers its settings allow. Not Jina's reader
+# (r.jina.ai), which fetches any URL it is given; fetch_content reaches a
+# page's own host, which a start names itself.
+hosts = ["mcp.exa.ai", "api.exa.ai", "api.search.brave.com", "api.tavily.com", "s.jina.ai"]

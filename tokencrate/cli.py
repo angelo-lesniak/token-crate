@@ -26,6 +26,7 @@ from . import (
     TokenCrateError,
     agenthome,
     agents,
+    allowlists,
     checkpins,
     display,
     doctor,
@@ -34,10 +35,12 @@ from . import (
     models,
     probe,
     profiles,
+    publish,
     runtime,
     session,
     skills,
     stacks,
+    stale,
     stats,
     transcriptlog,
     uis,
@@ -76,10 +79,17 @@ Handler = Callable[[Context, Options, list[str]], int | None]
 @dataclass(frozen=True)
 class Flag:
     """One option. `what` names the value it carries (empty for a switch)
-    and `valid` accepts that value."""
+    and `valid` accepts that value; a `repeatable` flag collects the value
+    of each occurrence in a list. An `optional` value may be left out:
+    the next argument is its value only when the command has its fewest
+    positional arguments already and that argument does not start with
+    `-`, so `agent --cloud pi` names the agent; else the flag is True, as
+    a switch is."""
 
     what: str = ""
     valid: Callable[[str], object] = lambda raw: True
+    repeatable: bool = False
+    optional: bool = False
 
 
 @dataclass(frozen=True)
@@ -127,6 +137,13 @@ SINCE = Flag("a duration (30m, 12h, 7d, 2w) or an ISO date or date-time")
 MEMORY = Flag("project or global", ("project", "global").__contains__)
 CONTAINER = Flag("a container name", bool)
 DISPLAY = Flag("a display number, such as :0", re.compile(r"^:?[0-9]+$").fullmatch)
+PUBLISH = Flag(publish.SPEC, bool, repeatable=True)
+EGRESS_WHAT = (
+    "all (the full route out), report (every host, logged), or a comma-separated list of allowlists, features, "
+    "and hosts"
+)
+EGRESS = Flag(EGRESS_WHAT, lambda raw: raw and not raw.startswith("-"))
+CLOUD = Flag(EGRESS_WHAT, EGRESS.valid, optional=True)
 
 
 # -- Parsing -------------------------------------------------------------------
@@ -197,9 +214,9 @@ def resolve(argv: list[str]) -> tuple[Command, list[str]]:
 
 def parse(command: Command, arguments: list[str]) -> tuple[Options, list[str]]:
     """The flags of `command` with their values (True for a switch, the rest
-    of the line for `--`) and its positional arguments. A repeated flag is
-    refused rather than resolved to one occurrence, so a typo in either
-    stays visible."""
+    of the line for `--`, a list for a repeatable flag) and its positional
+    arguments. Another repeated flag is refused rather than resolved to one
+    occurrence, so a typo in either stays visible."""
     options: Options = {}
     names: list[str] = []
     least, most = command.arguments
@@ -220,15 +237,21 @@ def parse(command: Command, arguments: list[str]) -> tuple[Options, list[str]]:
         flag = command.flags.get(argument)
         if flag is None:
             raise TokenCrateError(refusal(command, argument))
-        if argument in options:
+        if argument in options and not flag.repeatable:
             raise TokenCrateError(f"{argument} may be given once with {command.name}")
-        if not flag.what:
+        bare = flag.optional and (
+            len(names) < least or index + 1 >= len(arguments) or arguments[index + 1].startswith("-")
+        )
+        if not flag.what or bare:
             options[argument] = True
             index += 1
             continue
         if index + 1 >= len(arguments) or not flag.valid(arguments[index + 1]):
             raise TokenCrateError(f"{argument} requires {flag.what}")
-        options[argument] = arguments[index + 1]
+        if flag.repeatable:
+            options.setdefault(argument, []).append(arguments[index + 1])
+        else:
+            options[argument] = arguments[index + 1]
         index += 2
     if len(names) < least or (most is not None and len(names) > most):
         raise usage_error(command.name)
@@ -273,9 +296,16 @@ def require_cloud(settings: env.Settings, command: str, options: Options) -> Non
     """Without the local model server a pi start has only the cloud models."""
     if not settings.model_server and "--cloud" not in options:
         raise TokenCrateError(
-            f"{session.NO_MODEL_SERVER}, so {command} has no local model; "
-            "add --cloud for the cloud providers keyed in LLM_CLOUD_KEYS_FILE"
+            f"{session.NO_MODEL_SERVER}, so {command} has no local model; add --cloud and the provider's "
+            "allowlist (--cloud anthropic) for the cloud providers keyed in LLM_CLOUD_KEYS_FILE"
         )
+
+
+def egress_value(options: Options) -> str:
+    """`--egress` and a valued `--cloud`, joined: the start reaches the
+    union (`allowlists.resolve`)."""
+    cloud = options.get("--cloud")
+    return ",".join(value for value in (options.get("--egress"), cloud) if isinstance(value, str))
 
 
 def run_probe(context: Context, kind: str, selected: list[str], options: Options) -> int:
@@ -381,7 +411,7 @@ def cmd_doctor(context: Context, options: Options, _names: list[str]) -> int:
 
 def cmd_up(context: Context, options: Options, _names: list[str]) -> None:
     settings = context.settings
-    require_model_server(settings, "up", "agents start without it: bash bin/tokencrate agent pi --cloud")
+    require_model_server(settings, "up", "agents start without it: bash bin/tokencrate agent pi --cloud anthropic")
     weights_catalog = parse_list(options.get("--weights", ""), "weights")
     if "all" in weights_catalog:
         raise TokenCrateError("name the weights of up individually; all is available through weights fetch")
@@ -403,6 +433,10 @@ def cmd_up(context: Context, options: Options, _names: list[str]) -> None:
     # A Docker network that keeps a gateway address must refuse before a
     # download.
     runtime.require_isolated_networks(engine)
+    # The services `up` recreates must not take a dead session's address
+    # under its port forwarder, and no session proxy with a route out
+    # outlives its session.
+    stale.sweep(engine)
     if weights_catalog:
         run_weights(settings, "fetch", weights_catalog)
     runtime.start_stack(settings, engine, loaded, int(options.get("--timeout", 600)))
@@ -417,6 +451,7 @@ def cmd_status(context: Context, _options: Options, _names: list[str]) -> None:
     engine = engines.detect(context.settings, launching=False)
     runtime.print_containers(context.settings, engine)
     uis.print_status(engine)
+    publish.print_status(engine)
     runtime.print_models(context.settings, engine)
 
 
@@ -434,6 +469,7 @@ def cmd_smoke(context: Context, options: Options, _names: list[str]) -> int:
 
 
 def cmd_agent_check(context: Context, options: Options, _names: list[str]) -> int:
+    ports = publish.parse(options.get("--publish", []))
     agent = options["--agent"]
     options = apply_stack(context, options, agent)
     if "--features" in options and agent != "pi":
@@ -451,9 +487,11 @@ def cmd_agent_check(context: Context, options: Options, _names: list[str]) -> in
         options.get("--profile", ""),
         ui_targets=uis.peer_targets(engine),
         feature_names=options.get("--features"),
-        egress="--egress" in options,
+        egress=options.get("--egress", ""),
+        no_peers="--no-peers" in options,
         skill_request=skill_request(options),
         ui_name=options.get("--ui", ""),
+        ports=ports,
     )
 
 
@@ -496,6 +534,7 @@ def cmd_transcripts(context: Context, options: Options, _names: list[str]) -> in
 
 def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
     [agent] = names
+    ports = publish.parse(options.get("--publish", []))
     if agent not in agenthome.AGENTS:
         raise TokenCrateError(f"unsupported agent: {agent} (choose pi or omp)")
     options = apply_stack(context, options, agent)
@@ -507,7 +546,7 @@ def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
         raise TokenCrateError(session.MEMORY_IS_PI_ONLY)
     settings = context.settings
     if agent != "pi":
-        require_model_server(settings, f"agent {agent}", "oh-my-pi takes no cloud keys; use agent pi --cloud")
+        require_model_server(settings, f"agent {agent}", "oh-my-pi takes no cloud keys; use agent pi --cloud anthropic")
     require_cloud(settings, "agent pi", options)
     return agents.run_agent(
         settings,
@@ -516,12 +555,14 @@ def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
         agent,
         profile=options.get("--profile", ""),
         project_dir=options.get("--dir") or os.getcwd(),
-        egress="--egress" in options,
+        egress=egress_value(options),
         arguments=options.get("--", []),
         feature_names=options.get("--features"),
         cloud="--cloud" in options,
+        no_peers="--no-peers" in options,
         memory=options.get("--memory", ""),
         skill_request=skill_request(options),
+        ports=ports,
     )
 
 
@@ -541,11 +582,23 @@ def cmd_features_list(context: Context, _options: Options, _names: list[str]) ->
     )
 
 
+def cmd_allowlists_list(context: Context, _options: Options, _names: list[str]) -> None:
+    for name, entry in allowlists.catalog(context.settings.root).items():
+        private = " [local]" if entry.origin == "local" else ""
+        deny = f"; deny {', '.join(entry.deny)}" if entry.deny else ""
+        print(f"{name}{private} [{entry.kind}] - {entry.description}: {', '.join(entry.hosts)}{deny}")
+    print(
+        "Named by --egress or --cloud for one start, with features (their egress key) and hosts; "
+        "private allowlists go below local/allowlists."
+    )
+
+
 def cmd_ui_list(context: Context, _options: Options, _names: list[str]) -> None:
     uis.print_catalog(context.settings)
 
 
 def cmd_ui(context: Context, options: Options, names: list[str]) -> int:
+    ports = publish.parse(options.get("--publish", []))
     settings = context.settings
     require_cloud(settings, f"ui {names[0]}", options)
     options = apply_stack(context, options, "pi")
@@ -558,9 +611,10 @@ def cmd_ui(context: Context, options: Options, names: list[str]) -> int:
         options.get("--dir") or os.getcwd(),
         options.get("--features"),
         options.get("--port", ""),
-        "--egress" in options,
+        egress_value(options),
         "--cloud" in options,
         skill_request(options),
+        ports,
     )
 
 
@@ -722,8 +776,10 @@ COMMANDS = (
     Command(
         "smoke --agent",
         "<pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] "
-        "[--skills names] [--skill-sets names] [--egress]",
-        "Prove from inside an agent container what is reachable: only the model, or with --egress also the routes out.",
+        "[--skills names] [--skill-sets names] [--egress all|report|<allowlists,features,hosts>] [--no-peers] "
+        "[--publish ports]",
+        "Prove from inside an agent container what is reachable: only the model, or with --egress also the routes out "
+        "it names; --publish also proves the host reaches those ports on 127.0.0.1 alone.",
         {
             "--agent": AGENT,
             "--profile": PROFILE,
@@ -732,7 +788,9 @@ COMMANDS = (
             "--ui": UI,
             "--skills": SKILLS,
             "--skill-sets": SKILL_SETS,
-            "--egress": SWITCH,
+            "--egress": EGRESS,
+            "--no-peers": SWITCH,
+            "--publish": PUBLISH,
         },
         cmd_agent_check,
     ),
@@ -768,10 +826,13 @@ COMMANDS = (
     Command(
         "agent",
         "<pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] "
-        "[--dir path] [--egress] [--cloud] [--memory project|global] [-- args]",
-        "Open a coding agent in the current (or named) project directory; "
-        "--cloud (pi only) mounts LLM_CLOUD_KEYS_FILE; --memory (pi only) keeps the memory features' store "
-        "for the project or for all projects.",
+        "[--dir path] [--egress all|report|<allowlists,features,hosts>] "
+        "[--cloud [all|report|<allowlists,features,hosts>]] [--no-peers] [--memory project|global] "
+        "[--publish ports] [-- args]",
+        "Open a coding agent in the current (or named) project directory; --egress names the hosts it reaches; "
+        "--cloud (pi only) mounts LLM_CLOUD_KEYS_FILE; --no-peers leaves the network of the other sessions; "
+        "--memory (pi only) keeps the memory features' store for the project or for all projects; "
+        "--publish publishes ports of the session on 127.0.0.1.",
         {
             "--profile": PROFILE,
             "--stack": STACK,
@@ -779,9 +840,11 @@ COMMANDS = (
             "--skills": SKILLS,
             "--skill-sets": SKILL_SETS,
             "--dir": DIRECTORY,
-            "--egress": SWITCH,
-            "--cloud": SWITCH,
+            "--egress": EGRESS,
+            "--cloud": CLOUD,
+            "--no-peers": SWITCH,
             "--memory": MEMORY,
+            "--publish": PUBLISH,
             "--": SWITCH,
         },
         cmd_agent,
@@ -789,10 +852,19 @@ COMMANDS = (
     ),
     Command("features list", "", "List the features that can be rendered into the pi image.", {}, cmd_features_list),
     Command(
+        "allowlists list",
+        "",
+        "List the allowlists --egress and --cloud name, with their hosts and class.",
+        {},
+        cmd_allowlists_list,
+    ),
+    Command(
         "ui",
         "<name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] "
-        "[--port port] [--egress] [--cloud]",
-        "Start a browser UI for pi in the background; --cloud mounts LLM_CLOUD_KEYS_FILE into it.",
+        "[--port port] [--egress all|report|<allowlists,features,hosts>] "
+        "[--cloud [all|report|<allowlists,features,hosts>]] [--publish ports]",
+        "Start a browser UI for pi in the background; --cloud mounts LLM_CLOUD_KEYS_FILE into it; "
+        "--publish publishes more of its ports on 127.0.0.1.",
         {
             "--profile": PROFILE,
             "--stack": STACK,
@@ -801,8 +873,9 @@ COMMANDS = (
             "--skill-sets": SKILL_SETS,
             "--dir": DIRECTORY,
             "--port": PORT,
-            "--egress": SWITCH,
-            "--cloud": SWITCH,
+            "--egress": EGRESS,
+            "--cloud": CLOUD,
+            "--publish": PUBLISH,
         },
         cmd_ui,
         arguments=(1, 1),
@@ -924,9 +997,13 @@ def install_signal_handlers() -> None:
     and `agent` stops the session container it started (which the client
     alone would leave running). A disposition of SIG_IGN, which `nohup`
     and `setsid` leave behind, is respected: a backgrounded `up` or
-    `weights fetch` keeps running."""
+    `weights fetch` keeps running. The first signal ignores both from then
+    on, so a second hang-up cannot cut the unwind short and leave a session
+    proxy and its network behind."""
 
     def raise_exit(signum: int, _frame: object) -> None:
+        for each in (signal.SIGHUP, signal.SIGTERM):
+            signal.signal(each, signal.SIG_IGN)
         raise SystemExit(128 + signum)
 
     for signum in (signal.SIGHUP, signal.SIGTERM):
