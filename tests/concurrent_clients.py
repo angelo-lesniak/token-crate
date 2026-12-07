@@ -233,24 +233,22 @@ exit "$fail"
         session.prepare_mountpoints(peer_home, "pi")
         extra = session.session_variables(other, peer_home, "ci-small")
         extra.update(session.render_image(settings, []))
-        for egress in (False, True):
-            selected.compose(
-                "run",
-                "--rm",
-                "--no-deps",
-                "-T",
-                "-e",
-                f"TOKENCRATE_UI_TARGETS={targets}",
-                "agent-pi",
-                "bash",
-                "-c",
-                probe_script,
-                compose_profiles=("agent-pi",),
-                overlays=("agent-egress",) if egress else (),
-                capture=True,
-                **extra,
-            )
-            print(f"containment: egress={egress}, targets={targets}", flush=True)
+        selected.compose(
+            "run",
+            "--rm",
+            "--no-deps",
+            "-T",
+            "-e",
+            f"TOKENCRATE_UI_TARGETS={targets}",
+            "agent-pi",
+            "bash",
+            "-c",
+            probe_script,
+            compose_profiles=("agent-pi",),
+            capture=True,
+            **extra,
+        )
+        print(f"containment: targets={targets}", flush=True)
         assert before == stable_identity()
         # A failed custom UI launch leaves the running UI available.
         failing = root / "local/uis/concurrent-failure"

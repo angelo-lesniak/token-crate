@@ -23,11 +23,8 @@ from .env import SERVICE_HOST, Settings
 from .localhttp import http_get
 from .session import SkillRequest, end_session, plan, resolve_project_directory, session_names
 
-# The UI a container belongs to (its session proxy's too), and on the UI
-# container of a UI started with --egress all, the mark the egress overlay
-# sets.
+# The UI a container belongs to (its session proxy's too).
 UI_LABEL = "io.tokencrate.ui"
-EGRESS_LABEL = "io.tokencrate.ui-egress"
 # How long `ui` waits for the UI to answer on the published port.
 UI_START_TIMEOUT = 90
 
@@ -60,12 +57,11 @@ def environment(container: dict) -> dict[str, str]:
 
 def access(container: dict) -> str:
     """What a UI container was started with beyond the model: `cloud`, and
-    `egress` (--egress all), `filtered`, or `report`; or nothing."""
+    `filtered` or `report`; or nothing."""
     variables = environment(container)
+    route = ""
     if "TOKENCRATE_EGRESS_PROXY" in variables:
         route = "report" if "TOKENCRATE_EGRESS_REPORT" in variables else "filtered"
-    else:
-        route = "egress" if container["Config"]["Labels"].get(EGRESS_LABEL) else ""
     return " ".join(part for part in ("cloud" if "TOKENCRATE_CLOUD" in variables else "", route) if part)
 
 
@@ -134,13 +130,10 @@ def print_status(engine: Engine) -> None:
 
 
 def peer_targets(engine: Engine) -> str:
-    """Names and effective IP:port targets for terminal containment probes.
-    The name of a UI started with --egress all, and its address on
-    the default network, carry the prefix `egress:`: an egress session
-    may resolve that name, but every TCP target must stay unreachable:
-    the daemon binds only its `ui` address, and the forwarder is isolated."""
+    """Names and effective IP:port targets for terminal containment probes:
+    every one must stay unreachable, since the daemon binds only its `ui`
+    address and the forwarder is isolated."""
     targets = []
-    default_network = f"{engine.settings.project_name}_default"
     for item in sorted(containers(engine, all_states=False), key=ui_of):
         if publish.is_forwarder(item) or is_proxy(item):
             # A port forwarder is probed with the others
@@ -150,12 +143,8 @@ def peer_targets(engine: Engine) -> str:
         port = "8080" if is_forwarder(item) else environment(item).get("TOKENCRATE_UI_PORT", "")
         if not port:
             continue
-        opted_in = EGRESS_LABEL in item["Config"]["Labels"]
-        name = item["Name"].lstrip("/")
-        targets.append(f"{'egress:' if opted_in else ''}{name}:{port}")
-        for network, address in addresses(item).items():
-            mark = "egress:" if opted_in and network == default_network else ""
-            targets.append(f"{mark}{address}:{port}")
+        targets.append(f"{item['Name'].lstrip('/')}:{port}")
+        targets += [f"{address}:{port}" for address in addresses(item).values()]
     return " ".join(targets)
 
 

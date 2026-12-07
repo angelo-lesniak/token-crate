@@ -616,8 +616,8 @@ class FeatureTests(unittest.TestCase):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(TokenCrateError, message):
                     features.read_manifest(directory, f"config/{features.KINDS[kind][1]}/case{index}", kind)
-        # `--egress report` and `--egress all` mean every host, a name with
-        # a dot is a host, and one with an upper-case letter no allowlist:
+        # `report` and the retired `all` are reserved --egress values, a name
+        # with a dot is a host, and one with an upper-case letter no allowlist:
         # such a feature's egress key could never be named.
         for name in ("report", "all", "node.js", "Web"):
             directory = self.write_entry(name, head + 'egress = ["npm"]\n')

@@ -18,22 +18,20 @@ from tokencrate import TokenCrateError, engine, env, features, publish, stale, u
 
 def container(name: str, role: int = 0, port: str = "4224", project: str = "tokencrate", access: str = "") -> dict:
     """One UI container as `inspect` shows it: role 0 is the UI, 1 its
-    forwarder; `access` is `egress` or `cloud` on a UI started so."""
+    forwarder; `access` is `cloud` on a UI started with --cloud report,
+    which has its session network too."""
     service = ("agent-ui", "ui-forward")[role]
     labels = {engine.PROJECT_LABEL: project, engine.SERVICE_LABEL: service, uis.UI_LABEL: name}
-    if access:
-        labels[uis.EGRESS_LABEL] = "1"
+    cloud = access == "cloud" and not role
+    variables = ["TOKENCRATE_CLOUD=1", "TOKENCRATE_EGRESS_PROXY=http://p:3128", "TOKENCRATE_EGRESS_REPORT=1"]
     return {
         "Id": uis.container_names(name)[role],
         "Name": "/" + uis.container_names(name)[role],
-        "Config": {
-            "Labels": labels,
-            "Env": ["TOKENCRATE_UI_PORT=8504"] + (["TOKENCRATE_CLOUD=1"] if access == "cloud" else []),
-        },
+        "Config": {"Labels": labels, "Env": ["TOKENCRATE_UI_PORT=8504"] + (variables if cloud else [])},
         "NetworkSettings": {
             "Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]} if role else {},
             "Networks": {"tokencrate_ui": {"IPAddress": "10.89.0.5"}}
-            | ({"tokencrate_default": {"IPAddress": "10.89.1.7"}} if access and not role else {}),
+            | ({f"tokencrate_session-ui-{name}": {"IPAddress": "10.89.1.7"}} if cloud else {}),
         },
     }
 
@@ -128,10 +126,9 @@ class UiTests(unittest.TestCase):
         with patch.object(uis, "containers", return_value=owned), contextlib.redirect_stdout(io.StringIO()) as output:
             uis.print_status(self.engine)
         lines = output.getvalue().splitlines()
-        self.assertEqual(lines[0], "UI custom: forwarder unknown http://127.0.0.1:4444/ project=unknown cloud egress")
+        self.assertEqual(lines[0], "UI custom: forwarder unknown http://127.0.0.1:4444/ project=unknown cloud report")
         self.assertEqual(lines[1], "UI pi-web: forwarder running http://127.0.0.1:4224/ project=/projects/selected")
-        self.assertEqual(uis.access(container("web", access="egress")), "egress")
-        # A filtered or report UI has no egress label; its proxy variables say which.
+        # A filtered or report UI: its proxy variables say which.
         filtered = container("web")
         filtered["Config"]["Env"] += [
             "TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-ui-web:3128",
@@ -145,7 +142,7 @@ class UiTests(unittest.TestCase):
         orphan = [container("other", access="cloud")]
         with patch.object(uis, "containers", return_value=orphan), contextlib.redirect_stdout(io.StringIO()) as output:
             uis.print_status(self.engine)
-        self.assertEqual(output.getvalue(), "UI other: forwarder missing project=unknown cloud egress\n")
+        self.assertEqual(output.getvalue(), "UI other: forwarder missing project=unknown cloud report\n")
 
     def test_label_discovery_keeps_the_ui_containers_of_the_project(self):
         # The engine lists the project's containers; the UI label picks the
@@ -342,18 +339,17 @@ class UiTests(unittest.TestCase):
         self.engine.command.assert_called_once_with("logs", "--follow", "tokencrate-ui-custom", check=False)
 
     def test_all_ui_names_and_addresses_are_containment_targets(self):
-        # A UI started with --egress all or --cloud all marks its name
-        # and its default-network address for expected DNS resolution.
-        # Every target must still refuse TCP connections.
-        owned = [container("custom", access="egress"), container("custom", 1), container("other", 1)]
+        # Every name and address of a UI, its session network's too, must
+        # refuse a terminal session's connections.
+        owned = [container("custom", access="cloud"), container("custom", 1), container("other", 1)]
         with patch.object(self.engine, "containers", return_value=owned):
             targets = uis.peer_targets(self.engine).split()
         self.assertEqual(
             targets,
             [
-                "egress:tokencrate-ui-custom:8504",
+                "tokencrate-ui-custom:8504",
                 "10.89.0.5:8504",
-                "egress:10.89.1.7:8504",
+                "10.89.1.7:8504",
                 "tokencrate-ui-forward-custom:8080",
                 "10.89.0.5:8080",
                 "tokencrate-ui-forward-other:8080",

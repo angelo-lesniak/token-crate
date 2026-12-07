@@ -135,25 +135,19 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(overrides["tokencrate/small-profile"], written)
         self.assertEqual(overrides["tokencrate/fixture-profile"], {"reserveTokens": 20480, "keepRecentTokens": 20000})
 
-    def test_a_session_with_a_route_out_trusts_no_host_in_the_guard(self) -> None:
-        # The guard feature's seed, as its build step installs it.
+    def test_the_guard_keeps_its_seeded_hosts(self) -> None:
+        # The guard feature's seed, as its build step installs it: every
+        # session sits on internal networks, where a service name is a peer
+        # or reaches nothing, so its trusted names stay.
         seeded = self.image / "home-seed" / ".pi" / "agent" / "pi-warden" / "config.json"
         seeded.parent.mkdir(parents=True)
         shutil.copy(SOURCE_ROOT / "config" / "features" / "guard" / "pi-warden.json", seeded)
         shipped = json.loads(seeded.read_text())
         self.assertEqual(shipped["taint"]["allowHosts"], ["llama", "judge"])
+        result = self.run_entrypoint("pi", "true")
+        self.assertEqual(result.returncode, 0, result.stderr)
         written = self.home / ".pi" / "agent" / "pi-warden" / "config.json"
-        for egress, hosts in (("", shipped["taint"]["allowHosts"]), ("1", [])):
-            with self.subTest(egress=egress):
-                result = self.run_entrypoint("pi", "true", TOKENCRATE_EGRESS=egress)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                config = json.loads(written.read_text())
-                self.assertEqual(config["taint"]["allowHosts"], hosts)
-                self.assertEqual({**config, "taint": shipped["taint"]}, shipped)
-        # Without the guard there is nothing to change.
-        seeded.unlink()
-        self.assertEqual(self.run_entrypoint("pi", "true", TOKENCRATE_EGRESS="1").returncode, 0)
-        self.assertFalse(written.exists())
+        self.assertEqual(json.loads(written.read_text()), shipped)
 
     def test_without_an_image_package_list_no_package_is_configured(self) -> None:
         self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)

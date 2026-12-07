@@ -7,9 +7,7 @@
 # `ui`), and the relay's address, where the judge is (exact entries, since
 # .NET has no wildcards and Node no address ranges). A browser UI's
 # launcher tells its session interface from its UI one by the proxy's
-# address (TOKENCRATE_SESSION_PROXY). TOKENCRATE_EGRESS stays unset: the
-# session has no route out of its own, so pi-warden keeps trusting the
-# service names.
+# address (TOKENCRATE_SESSION_PROXY).
 x-proxy-environment: &proxy-environment
   TOKENCRATE_EGRESS_PROXY: &proxy "${TOKENCRATE_EGRESS_PROXY:?set by bin/tokencrate}"
   TOKENCRATE_SESSION_PROXY: &proxy-address "${TOKENCRATE_PROXY_ADDRESS:?set by bin/tokencrate}"

@@ -156,7 +156,6 @@ COMPOSE_FILES = (
     *MODEL_OVERLAYS,
     "compose/podman.yaml",
     "compose/docker.yaml",
-    "compose/agent-egress.yaml",
     "compose/agent-llama.yaml",
     "compose/agent-render-node.yaml",
     "compose/agent-render-group.yaml",
@@ -507,8 +506,8 @@ class ProjectContractTests(unittest.TestCase):
         # from the rendered `run` arguments): the model and the judge server
         # sit on internal networks alone; their forwarders and the session
         # proxy are the only services on the default network, where
-        # sessions with a route out reach the model services by a
-        # forwarder's address, and the forwarders share `model` with the
+        # the session proxies reach the model services by a forwarder's
+        # address, and the forwarders share `model` with the
         # model services alone; a publisher sits alone on its publish
         # network and holds no agent; the port forwarder sits on
         # `port-publish` alone here, and `publish.start` connects it to its
@@ -683,11 +682,6 @@ class ProjectContractTests(unittest.TestCase):
                 f"compose/{service}-render-group.yaml": {service: {"group_add"}} for service in ("llama", JUDGE_SERVICE)
             },
             "compose/podman.yaml": {name: {"userns_mode"} for name in compose["services"]},
-            # The route out, and no judge name with it.
-            "compose/agent-egress.yaml": {
-                "agent-pi": {"networks", "environment"},
-                "agent-ui": {"networks", "labels", "environment"},
-            },
             # One render node, and the group that opens it; the wrapper names both.
             "compose/agent-render-node.yaml": {"agent-pi": {"devices"}, "agent-ui": {"devices"}},
             "compose/agent-render-group.yaml": {"agent-pi": {"group_add"}, "agent-ui": {"group_add"}},
@@ -915,8 +909,8 @@ class ProjectContractTests(unittest.TestCase):
         alias = command[command.index("--alias") + 1]
         self.assertIn(f'const MODEL = "{alias}";', read_text("config/features/judge/judge/client.js"))
         # The judge feature takes the service from the environment, which names
-        # it for the offline services and the browser UIs; a start with a
-        # route out gets an address from the wrapper (session.judge_url).
+        # it for the offline services and the browser UIs; a terminal session
+        # with a session proxy gets the relay's address from the wrapper.
         self.assertIn("process.env.TOKENCRATE_JUDGE_URL", read_text("config/features/judge/judge/index.js"))
         # And how long an answer may take on the judge's device, which every
         # Compose call sets (engine.model_files).
@@ -933,46 +927,25 @@ class ProjectContractTests(unittest.TestCase):
                 name,
             )
 
-    def test_only_the_egress_overlay_moves_a_session_to_the_default_network(self) -> None:
-        # The overlay replaces the network list (`!override`, which the
-        # loader honours): an egress session is on the default network only,
-        # so it shares none with offline sessions and cannot relay for them.
-        egress = load_yaml("compose/agent-egress.yaml").get("services", {})
-        for name in AGENT_SERVICES:
-            self.assertEqual(
-                egress.get(name, {}).get("networks"),
-                ["default"],
-                f"compose/agent-egress.yaml must put {name} on the default network only",
-            )
-        # A browser UI keeps the ui network for its forwarder and joins the
-        # default network first, so on rootless Podman the ui bridge is
-        # created after forwarding is on and stays off; the overlay marks
-        # it for status and the check.
-        ui = egress.get("agent-ui", {})
-        self.assertEqual(
-            ui.get("networks"), ["default", "ui"], "compose/agent-egress.yaml must add default to the UI, first"
-        )
-        self.assertEqual(ui.get("labels"), {uis.EGRESS_LABEL: "1"}, "the overlay must label an egress UI")
-        self.assertNotIn("ui-forward", egress, "the forwarder never gets a route out")
-        # With a route out the bare name `judge` could resolve outside, so no
-        # container the overlay touches is given the name; the wrapper's
-        # `run` passes an address when the judge runs. TOKENCRATE_EGRESS
-        # tells the entrypoint and the check that the route exists.
-        for name in (*AGENT_SERVICES, "agent-ui"):
-            self.assertEqual(
-                egress.get(name, {}).get("environment"),
-                {"TOKENCRATE_JUDGE_URL": "", "TOKENCRATE_EGRESS": "1"},
-                f"compose/agent-egress.yaml must empty the judge URL and mark the route out for {name}",
-            )
-        self.assertNotIn("TOKENCRATE_EGRESS", load_yaml("compose.yaml")["x-agent-environment"])
+    def test_no_compose_file_gives_an_agent_a_route_out(self) -> None:
+        # `--egress all` is retired: no file puts an agent or UI container
+        # on a network with a route out, and nothing marks one that has it.
+        for relative in COMPOSE_FILES:
+            services = load_yaml(relative).get("services") or {}
+            for name in (*AGENT_SERVICES, "agent-ui"):
+                service = services.get(name) or {}
+                networks = service.get("networks") or []
+                self.assertNotIn("default", networks, f"{relative} puts {name} on the default network")
+                self.assertNotIn("TOKENCRATE_EGRESS", service.get("environment") or {}, relative)
+                self.assertNotIn("io.tokencrate.ui-egress", service.get("labels") or {}, relative)
 
-    def test_the_llama_overlay_gives_every_online_session_the_model_by_address(self) -> None:
-        # Off the internal networks `llama` could resolve outside; a hosts
-        # entry keeps the name away from the resolver of the default network.
+    def test_the_llama_overlay_gives_a_relayed_session_the_model_by_address(self) -> None:
+        # The session network has no llama on it; a hosts entry names the
+        # relay, and keeps the name from any resolver.
         overlay = load_yaml("compose/agent-llama.yaml")
         self.assertEqual(set(overlay), {"services"})
         entry = {"extra_hosts": ["llama:${TOKENCRATE_LLAMA_ADDRESS:?set by bin/tokencrate}"]}
-        self.assertEqual(overlay["services"], {name: entry for name in (*AGENT_SERVICES, "agent-ui")})
+        self.assertEqual(overlay["services"], {name: entry for name in AGENT_SERVICES})
 
     def test_a_device_reaches_an_agent_container_only_as_the_render_node_the_wrapper_found(self) -> None:
         # The wrapper adds the overlay only for a selection that asks for a

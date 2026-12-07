@@ -48,7 +48,7 @@ DOCKER_MIN_MAJOR = 28
 # (netavark 2), so an older one is a warning, not a failure: neither
 # Podman nor Docker documents what `internal` means for traffic from another
 # network, so no version implies that a session holding a second network
-# cannot reach an internal peer. `smoke --agent pi --egress all` is what
+# cannot reach an internal peer. `smoke --agent pi --egress report` is what
 # proves that on a given host.
 PODMAN_MIN_MAJOR = 6
 PODMAN_CDI_BROKEN = "6.2.0"
@@ -443,7 +443,7 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
             f"Podman {major} meets the validated minimum ({PODMAN_MIN_MAJOR})",
             f"Podman {engine.version_line} is older than {PODMAN_MIN_MAJOR}, "
             "which is the oldest version TokenCrate is validated on; run bash bin/tokencrate smoke --agent pi "
-            "--egress all while a browser UI runs to check the network boundary",
+            "--egress report while a browser UI runs to check the network boundary",
             level="warn",
         )
     )

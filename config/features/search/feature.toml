@@ -1,5 +1,5 @@
 schema = 1
-description = "pi-web-access: web_search, fetch_content (readable page extracts), and get_search_content; web_search reaches its providers with --egress search, and fetch_content a page only when --egress names its host (or all)"
+description = "pi-web-access: web_search, fetch_content (readable page extracts), and get_search_content; web_search reaches its providers with --egress search, and fetch_content a page only when --egress names its host (or report)"
 pi_packages = ["node_modules/pi-web-access"]
 # The extension's settings, at the path it reads when XDG_CONFIG_HOME is
 # set (compose.yaml sets it):

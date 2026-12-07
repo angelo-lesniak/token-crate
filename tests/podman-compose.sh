@@ -64,8 +64,8 @@ render() {
 # The file combinations bin/tokencrate can pass, in its order: base, the
 # model services' overlays (engine.model_files: every pair of backends,
 # no overlay for a service on the CPU, and the render-group overlays of
-# AMD nodes), Podman overlay, and the egress overlay with both agent Compose
-# profiles; the wrapper always adds an engine overlay (engine.compose).
+# AMD nodes), Podman overlay, and the session overlays with both agent
+# Compose profiles; the wrapper always adds an engine overlay (engine.compose).
 # The AMD node and group are examples.
 export TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_AMD_RENDER_GROUP=keep-groups
 for llama in cuda vulkan rocm cpu; do
@@ -80,11 +80,9 @@ render --file compose.yaml --file compose/llama-vulkan.yaml --file compose/judge
   --file compose/llama-render-group.yaml --file compose/judge-render-group.yaml --file compose/podman.yaml \
   --profile judge
 render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml
-render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml \
-  --file compose/agent-egress.yaml --profile agent-pi
-TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render --file compose.yaml --file compose/llama-cuda.yaml \
-  --file compose/podman.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-  --profile agent-pi --profile ui
+TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 render --file compose.yaml \
+  --file compose/llama-cuda.yaml --file compose/podman.yaml --file compose/agent-session.yaml \
+  --file compose/agent-llama.yaml --profile agent-pi --profile ui
 render --file compose.yaml --file compose/podman.yaml --profile ui
 render --file compose.yaml --file compose/podman.yaml --profile dashboard
 render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml --profile dashboard \
@@ -97,10 +95,6 @@ TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_EGRESS_PROXY=ht
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
   render --file compose.yaml --file compose/podman.yaml \
   --file compose/agent-session.yaml --file compose/agent-llama.yaml --profile agent-pi
-TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
-  render --file compose.yaml --file compose/podman.yaml \
-  --file compose/agent-egress.yaml --file compose/agent-session.yaml --file compose/agent-llama.yaml \
-  --profile agent-pi
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR=/tmp \
   TOKENCRATE_PROXY_LOG=/dev/null render --file compose.yaml --file compose/podman.yaml \
   --file compose/session-proxy.yaml --profile session-proxy
@@ -113,7 +107,7 @@ TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=keep-groups r
   --file compose/podman.yaml --file compose/agent-render-node.yaml --file compose/agent-render-group.yaml \
   --profile agent-pi --profile ui
 
-# Network placement: agents join only the internal network unless the egress
+# Network placement: agents join only the internal network unless a session
 # overlay is added; llama joins internal networks alone, with a GPU device
 # only through a device overlay.
 podman_files=(--file compose.yaml --file compose/llama-cuda.yaml --file compose/judge-cuda.yaml --file compose/podman.yaml
@@ -135,7 +129,7 @@ run_logged agent-pi "${podman_files[@]}" --profile agent-pi
 grep -Fq -- '--network=tokencrate_agents' "$network_log" \
   || { printf 'podman-compose compatibility: agent-pi does not join the agents network\n' >&2; exit 1; }
 if grep -Fq -- '--network=tokencrate_default' "$network_log"; then
-  printf 'podman-compose compatibility: agent-pi joined the default network without the egress overlay\n' >&2
+  printf 'podman-compose compatibility: agent-pi joined the default network\n' >&2
   exit 1
 fi
 grep -Fq -- '--read-only' "$network_log" \
@@ -173,46 +167,12 @@ for service in agent-pi agent-ui; do
 done
 unset TOKENCRATE_RENDER_NODE TOKENCRATE_RENDER_GROUP
 
-# The egress overlay replaces the network list (`!override`): the session is
-# on the default network and no longer on the agents network.
-run_logged agent-pi "${podman_files[@]}" --file compose/agent-egress.yaml --profile agent-pi
-grep -Fq -- '--network=tokencrate_default' "$network_log" \
-  || { printf 'podman-compose compatibility: the egress overlay did not add the default network\n' >&2; exit 1; }
-if grep -Fq -- '--network=tokencrate_agents' "$network_log"; then
-  printf 'podman-compose compatibility: an egress session is still on the agents network\n' >&2
-  exit 1
-fi
-grep -Eq -- '(-e|--env)[ =]TOKENCRATE_JUDGE_URL=( |$)' "$network_log" \
-  || { printf 'podman-compose compatibility: the egress overlay did not empty the judge URL\n' >&2; exit 1; }
-# With the judge running, the wrapper's `run -e` replaces the empty URL with
-# the judge's address.
-run_args=(-e TOKENCRATE_JUDGE_URL=http://10.89.0.9:8080)
-run_logged agent-pi "${podman_files[@]}" --file compose/agent-egress.yaml --profile agent-pi
-run_args=()
-grep -Fq -- 'TOKENCRATE_JUDGE_URL=http://10.89.0.9:8080' "$network_log" \
-  || { printf 'podman-compose compatibility: run -e did not pass the judge address\n' >&2; exit 1; }
-if grep -Eq -- 'TOKENCRATE_JUDGE_URL=(http://judge|( |$))' "$network_log"; then
-  printf 'podman-compose compatibility: an egress session kept a judge URL besides the address\n' >&2
-  exit 1
-fi
-
-# With the model server, the llama overlay makes its name a hosts entry
-# for each agent service.
-export TOKENCRATE_LLAMA_ADDRESS=10.89.0.3
-for service in agent-pi agent-ui; do
-  run_logged "$service" "${podman_files[@]}" --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-    --profile agent-pi --profile ui
-  grep -Eq -- '--add-host[= ]llama:10\.89\.0\.3' "$network_log" \
-    || { printf 'podman-compose compatibility: an egress %s has no hosts entry for llama\n' "$service" >&2; exit 1; }
-done
-unset TOKENCRATE_LLAMA_ADDRESS
-
 # `agent --cloud`: the `run -v` binds the key file read-only, on top of the
 # service's own volumes. Only its path reaches the command line, never a key.
 key_file="$TEST_ROOT/cloud-keys"
 printf 'ANTHROPIC_API_KEY=sk-fixture-not-a-key\n' > "$key_file"
 run_args=(-v "$key_file:/etc/tokencrate/cloud-keys:ro")
-run_logged agent-pi "${podman_files[@]}" --file compose/agent-egress.yaml --profile agent-pi
+run_logged agent-pi "${podman_files[@]}" --profile agent-pi
 run_args=()
 grep -Fq -- "$key_file:/etc/tokencrate/cloud-keys:ro" "$network_log" \
   || { printf 'podman-compose compatibility: run -v did not bind the key file read-only\n' >&2; exit 1; }
@@ -260,8 +220,8 @@ lacks() {
 }
 filtered=(--file compose/agent-session.yaml --file compose/agent-filtered.yaml)
 # A filtered or report terminal session: its session network, the peers'
-# network, nothing with a route out; the proxy variables, the relay's
-# address for llama, and no TOKENCRATE_EGRESS.
+# network, nothing with a route out; the proxy variables and the relay's
+# address for llama.
 run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --file compose/agent-peers.yaml \
   --file compose/agent-llama.yaml --profile agent-pi
 networks agent-pi session-agent-x filtered
@@ -271,7 +231,6 @@ has 'a filtered session sends the relay to the forward proxy' \
   '(-e|--env)[ =]NO_PROXY=localhost\\,127\.0\.0\.1\\,::1\\,llama\\,judge\\,10\.90\.0\.2( |$)'
 has 'a filtered session has no hosts entry for the relay' '--add-host[= ]llama:10\.90\.0\.2'
 has 'a filtered session kept the judge name' '(-e|--env)[ =]TOKENCRATE_JUDGE_URL=( |$)'
-lacks 'a filtered session claims a route out of its own' 'TOKENCRATE_EGRESS='
 run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-pi
 networks agent-pi session-agent-x filtered
 run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --profile agent-pi
@@ -289,6 +248,14 @@ run_logged agent-pi "${podman_files[@]}" --file compose/agent-session.yaml \
   --file compose/agent-llama.yaml --profile agent-pi
 networks agent-pi session-agent-x
 lacks 'an offline relayed session got a forward proxy' 'https?_proxy='
+# With the judge running, the wrapper's `run -e` replaces the URL the
+# session overlay empties with the relay's judge port.
+run_args=(-e TOKENCRATE_JUDGE_URL=http://10.90.0.2:8081)
+run_logged agent-pi "${podman_files[@]}" --file compose/agent-session.yaml --file compose/agent-llama.yaml \
+  --profile agent-pi
+run_args=()
+has 'run -e did not pass the judge relay' 'TOKENCRATE_JUDGE_URL=http://10\.90\.0\.2:8081'
+lacks 'a relayed session kept a judge URL besides the relay' 'TOKENCRATE_JUDGE_URL=(http://judge|( |$))'
 # The session proxy: the default network first, so its session's bridge is
 # created after forwarding was switched on, then the session network;
 # hardened like every service, with IPv4 forwarding off in its namespace;
@@ -310,7 +277,7 @@ unset TOKENCRATE_SESSION_NETWORK TOKENCRATE_SESSION_DIR TOKENCRATE_PROXY_LOG TOK
 unset TOKENCRATE_EGRESS_PROXY TOKENCRATE_LLAMA_ADDRESS
 
 # The judge server: the model, agents, and ui networks, internal all
-# (sessions with a route out reach it through judge-forward), read-only,
+# (session proxies reach it through judge-forward), read-only,
 # keep-id, and the GPU device only through a device overlay.
 run_logged judge "${podman_files[@]}" --profile judge
 networks judge model agents ui
@@ -416,8 +383,7 @@ if grep -Eq -- '--network=tokencrate_(agents|default|ui|ui-publish)' "$network_l
   exit 1
 fi
 
-# The browser UI sits on the ui network only, and with the egress overlay
-# on ui and default; the forwarder publishes from ui-publish, which no
+# The browser UI sits on the ui network only; the forwarder publishes from ui-publish, which no
 # agent joins. The wrapper starts both with `run` and sets the UI
 # variables per start (here: a UI name and a host port with no meaning),
 # so what the log shows is what a UI gets: the UI label from the Compose
@@ -437,13 +403,6 @@ if grep -Eq -- '--network=tokencrate_(agents|default|ui-publish)' "$network_log"
 fi
 grep -Fq -- '--label io.tokencrate.ui=x' "$network_log" \
   || { printf 'podman-compose compatibility: agent-ui carries no UI label\n' >&2; exit 1; }
-run_logged agent-ui "${podman_files[@]}" --file compose/agent-egress.yaml --profile ui
-grep -Eq -- '--network=tokencrate_ui(:|$| )' "$network_log" \
-  || { printf 'podman-compose compatibility: an egress UI left the ui network\n' >&2; exit 1; }
-grep -Fq -- '--network=tokencrate_default' "$network_log" \
-  || { printf 'podman-compose compatibility: the egress overlay did not add default to agent-ui\n' >&2; exit 1; }
-grep -Fq -- '--label io.tokencrate.ui-egress=1' "$network_log" \
-  || { printf 'podman-compose compatibility: the egress overlay did not label agent-ui\n' >&2; exit 1; }
 run_args=(--service-ports)
 run_logged ui-forward "${podman_files[@]}" --profile ui
 run_args=()

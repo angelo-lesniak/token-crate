@@ -3,9 +3,9 @@
 // module (done.js, stall.js, and on-task.js), and report.js shows the user
 // what the judge did.
 //
-// TOKENCRATE_JUDGE_URL is http://judge:8080 in an offline session, the
-// address of the judge's forwarder (judge-forward) on the default network
-// in one with a route out (the wrapper reads it), and empty without the service; the extension
+// TOKENCRATE_JUDGE_URL is http://judge:8080 in an offline session and a
+// browser UI, the session proxy's judge relay (an IPv4 address) in a
+// session on its own network, and empty without the service; the extension
 // registers nothing when it is empty or names any host other than `judge`
 // or an IPv4 address, so a session never asks a name its resolver could
 // send off the machine. TOKENCRATE_JUDGE_TIMEOUT_MS, how long one answer

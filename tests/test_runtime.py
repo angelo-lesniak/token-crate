@@ -555,40 +555,32 @@ class InitAndListingTests(unittest.TestCase):
         self.assertIs(runtime.shares_memory(self.settings(LLM_DEVICE="cpu")), False)
 
 
-class StaleLlamaEntryTests(unittest.TestCase):
-    """After `up`, sessions and UIs whose hosts entry holds another address
-    than llama-forward's on the default network are named in a warning."""
+class StaleRelayTests(unittest.TestCase):
+    """After `up`, session proxies that relay to another address than
+    llama-forward's on the default network are named in a warning."""
 
-    def test_sessions_with_the_old_address_are_named(self) -> None:
+    def test_proxies_with_the_old_address_are_named(self) -> None:
         scratch = Scratch()
         self.addCleanup(scratch.close)
         engine = Engine("podman", env.load(scratch.root, scratch.environment()))
 
-        def container(name: str, *hosts: str, labels: dict | None = None, address: str = "") -> dict:
-            networks = {"tokencrate_session-x": {"IPAddress": address}} if address else {}
-            return {
-                "Name": name,
-                "Config": {"Labels": labels or {}},
-                "HostConfig": {"ExtraHosts": list(hosts)},
-                "NetworkSettings": {"Networks": networks},
-            }
+        def container(name: str, labels: dict | None = None) -> dict:
+            return {"Name": name, "Config": {"Labels": labels or {}}}
 
-        def proxy(name: str, relays_to: str, address: str) -> dict:
-            labels = {"com.docker.compose.service": "session-proxy", runtime.LLAMA_ADDRESS_LABEL: relays_to}
-            return container(name, labels=labels, address=address)
+        def proxy(name: str, relays_to: str) -> dict:
+            return container(
+                name, {"com.docker.compose.service": "session-proxy", runtime.LLAMA_ADDRESS_LABEL: relays_to}
+            )
 
         running = [
             container("tokencrate-llama-1"),
-            container("tokencrate-agent-pi-run-1", "llama:10.89.0.5"),
-            container("/tokencrate-ui-pi-web", "llama=10.89.0.5"),
-            proxy("tokencrate-proxy-agent-a", "10.89.0.5", "10.90.0.2"),
-            container("tokencrate-agent-pi-run-2", "llama:10.89.0.9"),
-            container("tokencrate-agent-pi-run-3"),
-            container("tokencrate-agent-pi-run-4", "llamas:10.89.0.5"),
-            # A session on a relay holds the relay's address; an offline
-            # relay names the server, so its label is empty.
-            container("tokencrate-agent-b", "llama:10.90.1.2"),
-            proxy("tokencrate-proxy-agent-b", "", "10.90.1.2"),
+            proxy("/tokencrate-proxy-agent-a", "10.89.0.5"),
+            proxy("tokencrate-proxy-agent-c", "10.89.0.6"),
+            # A relay on the current address, and an offline relay, which
+            # names the server, so its label is empty.
+            proxy("tokencrate-proxy-agent-b", "10.89.0.9"),
+            proxy("tokencrate-proxy-agent-d", ""),
+            container("tokencrate-agent-b"),
         ]
         with (
             mock.patch.object(engine, "running_llama_id", return_value="llama-1"),
@@ -597,18 +589,17 @@ class StaleLlamaEntryTests(unittest.TestCase):
             mock.patch.object(engine, "containers", return_value=running),
             mock.patch.object(runtime, "warn") as warn,
         ):
-            runtime.warn_about_stale_llama_entries(engine)
+            runtime.warn_about_stale_relays(engine)
             ids.assert_called_once_with("llama-forward")
             address.assert_called_once_with("llama-forward-1", "default")
             (message,), _ = warn.call_args
             self.assertIn("llama is at 10.89.0.9 (llama-forward) now", message)
             self.assertIn(
-                ": tokencrate-agent-pi-run-1, tokencrate-proxy-agent-a, tokencrate-ui-pi-web; end each and start it",
-                message,
+                ": tokencrate-proxy-agent-a, tokencrate-proxy-agent-c; end each session and start it again", message
             )
             warn.reset_mock()
-            running[1:4] = []
-            runtime.warn_about_stale_llama_entries(engine)
+            running[1:3] = []
+            runtime.warn_about_stale_relays(engine)
             warn.assert_not_called()
 
 

@@ -118,8 +118,9 @@ PROJECT_PLACEHOLDER = "{project}"
 # An allowlist name, which `egress` lists and tokencrate/allowlists.py
 # reads: no dot, since a token with a dot in an --egress value is a host.
 EGRESS_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
-# The two --egress values that are not lists: no allowlist or feature with
-# an `egress` key may take them.
+# The --egress values that are not lists, `report` and the retired `all`
+# (allowlists.ALL_RETIRED): no allowlist or feature with an `egress` key may
+# take them.
 EGRESS_RESERVED = ("all", "report")
 STATE_RE = re.compile(r"^\.?[A-Za-z0-9][A-Za-z0-9._-]*$")
 # The process limit of an agent container (compose.yaml, x-agent-common,

@@ -82,9 +82,9 @@ class EngineTests(unittest.TestCase):
         )
         self.assertNotIn("compose/podman.yaml", trace)
         podman = engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_DEVICE="cpu"))
-        trace = podman.compose("ps", compose_profiles=("agent-pi",), overlays=("agent-egress",), capture=True).stdout
+        trace = podman.compose("ps", compose_profiles=("agent-pi",), overlays=("agent-session",), capture=True).stdout
         self.assertIn(
-            "--file compose.yaml --file compose/podman.yaml --file compose/agent-egress.yaml "
+            "--file compose.yaml --file compose/podman.yaml --file compose/agent-session.yaml "
             "--profile agent-pi --env-file pins.env ps",
             trace,
         )

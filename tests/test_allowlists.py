@@ -138,8 +138,8 @@ class AllowlistTests(unittest.TestCase):
 
     def test_a_list_is_validated_where_it_is_read(self) -> None:
         for name, text, message in (
-            ("all", LIST.format(kind="full", hosts='["a.example"]'), "all is reserved for --egress all"),
-            ("report", LIST.format(kind="full", hosts='["a.example"]'), "reserved for --egress report"),
+            ("all", LIST.format(kind="full", hosts='["a.example"]'), "all is a reserved --egress value"),
+            ("report", LIST.format(kind="full", hosts='["a.example"]'), "report is a reserved --egress value"),
             ("bad", LIST.format(kind="some", hosts='["a.example"]'), "class must be one of: downloads, uploads, full"),
             ("bad", LIST.format(kind="full", hosts="[]"), "hosts must name at least one host"),
             ("bad", LIST.format(kind="full", hosts='["10.0.0.1"]'), "'10.0.0.1' is not a host name"),
@@ -168,15 +168,21 @@ class AllowlistTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "feature web: egress names an unknown allowlist: nowhere"):
             allowlists.resolve(self.root, "web")
 
-    def test_all_absorbs_everything_and_report_the_lists(self) -> None:
-        self.assertEqual(allowlists.resolve(self.root, "all"), allowlists.Policy("all"))
-        self.assertEqual(allowlists.resolve(self.root, "pypi,report,all,example.com"), allowlists.Policy("all"))
+    def test_all_is_retired_and_report_absorbs_the_lists(self) -> None:
+        # `all` anywhere in the value is refused, before any other token,
+        # with the widest mode left and what stays on the host.
+        for value in ("all", "pypi,report,all,example.com", "all,nowhere"):
+            with self.subTest(value=value), self.assertRaises(TokenCrateError) as refused:
+                allowlists.resolve(self.root, value)
+            self.assertEqual(str(refused.exception), allowlists.ALL_RETIRED)
+        self.assertIn("report is the widest mode", allowlists.ALL_RETIRED)
+        self.assertIn("SSH remotes, other ports, UDP, LAN, and host services stay on the host", allowlists.ALL_RETIRED)
         self.assertEqual(allowlists.resolve(self.root, "report,pypi"), allowlists.Policy("report"))
         # Every token is still checked first.
         for value, message in (
-            ("all,nowhere", "unknown allowlist or feature: nowhere"),
+            ("report,nowhere", "unknown allowlist or feature: nowhere"),
             ("report,10.0.0.1", "'10.0.0.1' is not a host name"),
-            ("all,Bad!", "'Bad!' is not an allowlist, a feature, or a host name"),
+            ("report,Bad!", "'Bad!' is not an allowlist, a feature, or a host name"),
             (" , ", "' , ' names nothing"),
             ("coding", "feature coding names no allowlist"),
         ):
@@ -350,7 +356,7 @@ class AllowlistTests(unittest.TestCase):
         self.assertEqual(
             warnings,
             [
-                "report mode: this session reaches every public host name through its proxy, as with --egress all, "
+                "report mode: this session reaches every public host name through its proxy, "
                 f"and the proxy logs each request's host to {log}."
             ],
         )

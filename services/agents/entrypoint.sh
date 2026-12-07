@@ -176,23 +176,6 @@ node -e '
   fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n");
 ' "$STATIC_CONFIG/settings.json" "$profile" "$IMAGE_PACKAGES" "$config_dir/models.json" "$config_dir/settings.json" \
   "${TOKENCRATE_CLOUD:-}" "$PREFIX/opt/tokencrate/features/roles"
-# The guard's taint holds trust the seeded allowHosts by name, as they
-# trust loopback. On the internal networks a Compose service name is a
-# peer or reaches nothing. With a route out (TOKENCRATE_EGRESS, set by
-# the egress overlay) a name that is no peer on the default network
-# (the judge or llama when not running) goes to the host's resolver, so
-# such a session trusts no name.
-warden_config="$config_dir/pi-warden/config.json"
-if [[ -n "${TOKENCRATE_EGRESS:-}" && -f "$warden_config" ]]; then
-  node -e '
-    const fs = require("fs");
-    const file = process.argv[1];
-    const config = JSON.parse(fs.readFileSync(file, "utf8"));
-    config.taint = { ...config.taint, allowHosts: [] };
-    fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
-  ' "$warden_config"
-fi
-
 # --- Published ports (`agent --publish`, which sets TOKENCRATE_PUBLISH to
 # --- <host port>:<session port> pairs): the global context file names them,
 # --- because a server that listens on localhost, Kestrel's launchSettings

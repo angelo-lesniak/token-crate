@@ -52,8 +52,8 @@ containment check `smoke --agent` in its own session):
           session and filtered networks are internal and do not forward
     T10   filtered UI, terminal: UDP to public resolvers and HTTP/3 get
           no answer
-    T12   UI, check: neither UI reaches the other's proxy; offline and
-          --egress all checks find the sessions' proxies closed or refusing
+    T12   UI, check: neither UI reaches the other's proxy; an offline
+          check finds the sessions' proxies closed or refusing
     T13   filtered UI, terminal: Node fetch, npm, git over HTTPS, and
           dotnet (with the dotnet feature) pass the proxy; Node without
           NODE_USE_ENV_PROXY fails closed; in both UIs, curl and Node
@@ -61,9 +61,9 @@ containment check `smoke --agent` in its own session):
           MANUAL
     T15k  filtered UI: with its proxy killed nothing connects, no route
           and no name appear; `ui stop` removes the proxy and the network
-    T15r  no container: a bare, empty, missing, or invalid allowlist, a
-          --no-peers start with a route out, and an offline --no-peers
-          start without the model server are refused
+    T15r  no container: a bare, empty, missing, or invalid allowlist,
+          the retired --egress all and --cloud all, and an offline
+          --no-peers start without the model server are refused
     T16   filtered UI with --cloud: a planted key is in no proxy log,
           container log or document, or wrapper output; another provider
           gets 403
@@ -934,7 +934,7 @@ def udp(run: Run) -> tuple[str, str]:
     return verdict.result("no UDP answer in the filtered UI or the terminal")
 
 
-@check("T12", "sessions cannot use each other's proxy; offline and --egress all sessions use none")
+@check("T12", "sessions cannot use each other's proxy; offline sessions use none")
 def other_proxies(run: Run) -> tuple[str, str]:
     verdict = Verdict()
     filtered, report = run.filtered(), run.report()
@@ -946,11 +946,10 @@ def other_proxies(run: Run) -> tuple[str, str]:
         reach = run.tcp(source.container, targets) or {}
         for item in targets:
             verdict.expect(reach.get(item) == "closed", f"{source.name} does not reach {item} ({reach.get(item)})")
-    for arguments in ((), ("--egress", "all")):
-        output = smoke(run, verdict, *arguments)
-        verdict.expect(
-            "session's proxy" in output or "proxy of another session" in output, "the check probed the UIs' proxies"
-        )
+    output = smoke(run, verdict)
+    verdict.expect(
+        "session's proxy" in output or "proxy of another session" in output, "the check probed the UIs' proxies"
+    )
     return verdict.result("no cross-session proxy use")
 
 
@@ -1047,17 +1046,20 @@ def refusals(run: Run) -> tuple[str, str]:
         ("agent", "pi", "--cloud", "--dir", str(project)),
     ):
         refused(*arguments)
-    # A network with a route out is no isolated session network. The keys
-    # file is checked first, so --cloud all gets one (a dummy) to reach the rule.
+    # `all` is retired. The keys file is checked first, so --cloud all gets
+    # one (a dummy) to reach the rule.
     keys = run.scratch / "refusal-keys" / "cloud-keys.env"
     keys.parent.mkdir(mode=0o700)
     keys.write_text("ANTHROPIC_API_KEY=sk-ant-tokencrate-refusal-dummy\n", encoding="utf-8")
     keys.chmod(0o600)
-    refused("smoke", "--agent", "pi", "--egress", "all", "--no-peers", reason="--no-peers needs")
+    retired = "report is the widest mode"
+    refused("smoke", "--agent", "pi", "--egress", "all", reason=retired)
+    refused("smoke", "--agent", "pi", "--egress", "all", "--no-peers", reason=retired)
+    refused("ui", UI, "--egress", "all", "--dir", str(project), reason=retired)
     # Offline --no-peers without the model server would have a proxy that
     # neither forwards nor relays; the refusal names --cloud <list> --no-peers.
-    # The services that need the model server (the judge, the memory
-    # server, the dashboard) would be refused first.
+    # The services that need the model server (the judge, the dashboard)
+    # would be refused first.
     no_model = {"LLM_MODEL_SERVER": "false", **dict.fromkeys(env.MODEL_CLIENT_KEYS, "false")}
     refused("smoke", "--agent", "pi", "--no-peers", reason="--cloud", extra=no_model)
     refused("agent", "pi", "--no-peers", "--dir", str(project), reason="--cloud", extra=no_model)
@@ -1066,10 +1068,9 @@ def refusals(run: Run) -> tuple[str, str]:
         "pi",
         "--cloud",
         "all",
-        "--no-peers",
         "--dir",
         str(project),
-        reason="--no-peers needs",
+        reason=retired,
         extra={"LLM_CLOUD_KEYS_FILE": str(keys)},
     )
     # An invalid list refuses every start while it exists, so it exists for these two only.

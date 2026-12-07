@@ -171,14 +171,12 @@ def agent_check(
     The check holds the stack lock while it runs: it is short, and a
     `down` meanwhile would turn into a finding.
 
-    With `egress` the same container starts as `agent --egress` would
-    place it: with `all` on the default network, where a route out is the
-    expected finding and the gateway probe does not apply; with an
-    allowlist or `report` on its session network, where the forward
-    proxy is the only route out. `no_peers` places it as `agent
-    --no-peers` does. What still must not be reachable is a browser UI,
-    including one started with --egress all or --cloud all. No provider key is
-    passed either way, so the check never carries a credential.
+    With `egress` (an allowlist or `report`) the same container starts as
+    `agent --egress` would place it: on its session network, where the
+    forward proxy is the only route out. `no_peers` places it as `agent
+    --no-peers` does. What still must not be reachable is a browser UI.
+    No provider key is passed either way, so the check never carries a
+    credential.
 
     `ui_name` builds that UI into the checked image, so its `check` lines
     run too; the container is still a terminal agent's, not the UI's.
@@ -231,10 +229,7 @@ def agent_check(
                 publish.forwarder(engine, launch, name, ports) as options,
                 publish.host_probe(ports) as reached,
             ):
-                if proxy is not None:
-                    gateway = proxy.gateway
-                else:
-                    gateway = engine.network_gateway("agents") if offline else ""
+                gateway = proxy.gateway if proxy is not None else engine.network_gateway("agents")
                 result = launch.run(
                     engine,
                     name,

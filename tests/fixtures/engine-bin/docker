@@ -5,8 +5,7 @@ routing; no container ever runs. Behaves as `podman` or `docker` from its
 own file name. Controls (environment variables):
   FAKE_ENGINE_LLAMA_RUNNING=true    `ps` lists one running llama container and its forwarder (10.89.0.3 on the
                                     default network)
-  FAKE_ENGINE_UI=<name>           `ps` lists that UI's pair (FAKE_ENGINE_UI_PORT its published port,
-                                    FAKE_ENGINE_UI_EGRESS=1 the egress label on its UI container)
+  FAKE_ENGINE_UI=<name>           `ps` lists that UI's pair (FAKE_ENGINE_UI_PORT its published port)
   FAKE_ENGINE_CONFIG_SHA256=<digest>  `inspect` reports this config label (default: rendered digest, or empty if absent)
   FAKE_ENGINE_STATE=<status>        `inspect` reports this .State.Status
   FAKE_ENGINE_EXEC_STATUS=<n>       `exec` exits with this status after its trace (an `exec` of getent
@@ -119,8 +118,6 @@ elif first == "inspect":
         }
         if not service.startswith("llama"):
             labels["io.tokencrate.ui"] = os.environ.get("FAKE_ENGINE_UI", "")
-            if service == "agent-ui" and os.environ.get("FAKE_ENGINE_UI_EGRESS"):
-                labels["io.tokencrate.ui-egress"] = "1"
         port = (
             os.environ.get("FAKE_ENGINE_LLAMA_PORT", os.environ.get("LLM_PORT", "4207"))
             if service == "llama-forward"

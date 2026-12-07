@@ -162,11 +162,9 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     --file compose/llama-render-group.yaml --file compose/judge-render-group.yaml --file compose/docker.yaml \
     --profile judge
   render_compose docker --file compose.yaml --file compose/docker.yaml
-  render_compose docker --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml \
-    --file compose/agent-egress.yaml --profile agent-pi
-  TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render_compose docker --file compose.yaml --file compose/llama-cuda.yaml \
-    --file compose/docker.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-    --profile agent-pi --profile ui
+  TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 render_compose docker \
+    --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml --file compose/agent-session.yaml \
+    --file compose/agent-llama.yaml --profile agent-pi --profile ui
   render_compose docker --file compose.yaml --file compose/docker.yaml --profile ui
   render_compose docker --file compose.yaml --file compose/docker.yaml --profile dashboard
   render_compose docker --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml \
@@ -224,10 +222,6 @@ for name in ("agent-pi", "agent-ui"):
     placed agent-pi 'session' "${filtered[@]}" --profile agent-pi
     placed agent-ui 'session ui' "${filtered[@]}" --profile ui
     placed agent-pi 'session' "${base[@]}" --file compose/agent-session.yaml --file compose/agent-llama.yaml \
-      --profile agent-pi
-    placed agent-pi 'session' "${base[@]}" --file compose/agent-egress.yaml --file compose/agent-session.yaml \
-      --file compose/agent-llama.yaml --profile agent-pi
-    placed agent-pi 'default' "${base[@]}" --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
       --profile agent-pi
     placed session-proxy 'default session' "${base[@]}" --file compose/session-proxy.yaml --profile session-proxy
     placed session-proxy 'agents session' "${base[@]}" --file compose/session-proxy.yaml \

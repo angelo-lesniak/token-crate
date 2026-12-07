@@ -23,6 +23,8 @@ from tokencrate import TokenCrateError, agenthome, agents, env, profiles, publis
 from tokencrate.features import Feature
 
 LLAMA_ADDRESS = "10.89.0.3"
+# The session of a proxied start, as `Launch.session` yields it.
+PROXY = session.SessionProxy("tokencrate-proxy-agent-x", "tokencrate_session-agent-x", "10.90.0.2", "10.90.0.1")
 
 
 def llama_on_default_network(engine: mock.MagicMock) -> None:
@@ -415,7 +417,7 @@ class LaunchTests(unittest.TestCase):
             mock.patch.object(agents.shutil, "rmtree", side_effect=lambda *a, **k: order.append("rmtree")) as rmtree,
             self.assertRaises(KeyboardInterrupt),
         ):
-            agents.agent_check(self.settings, self.engine, None, "pi", "", ui_targets="egress:tokencrate-ui-x:8504")
+            agents.agent_check(self.settings, self.engine, None, "pi", "", ui_targets="tokencrate-ui-x:8504")
         # The scratch project, then a session proxy's log of it.
         self.assertEqual(order, ["stop", "rmtree", "rmtree"])
         scratch = Path(rmtree.call_args_list[0].args[0])
@@ -426,13 +428,13 @@ class LaunchTests(unittest.TestCase):
         name = run.args[run.args.index("--name") + 1]
         self.assertRegex(name, r"^tokencrate-agent-check-[0-9a-f]{12}$")
         self.assertEqual(run.args[:4], ("run", "--rm", "--no-deps", "-T"))
-        self.assertIn("TOKENCRATE_UI_TARGETS=egress:tokencrate-ui-x:8504", run.args)
+        self.assertIn("TOKENCRATE_UI_TARGETS=tokencrate-ui-x:8504", run.args)
         self.assertIn("TOKENCRATE_AGENTS_GATEWAY=10.89.1.1", run.args)
         self.assertEqual(run.args[-2:], ("agent-pi", "/usr/local/bin/tokencrate-agent-check"))
         self.assertEqual(run.kwargs["check"], False)
         self.engine.lock.assert_called_once_with("smoke --agent")
 
-    def test_cloud_mounts_the_keys_on_every_run_and_implies_egress(self) -> None:
+    def test_cloud_mounts_the_keys_on_every_run(self) -> None:
         keys = self.scratch.tmp / "keys.env"
         keys.write_text("A_API_KEY=x\n")
         keys.chmod(0o600)
@@ -441,12 +443,13 @@ class LaunchTests(unittest.TestCase):
             self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_CLOUD_KEYS_FILE=str(keys)),
         )
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
-            launch = session.plan(settings, self.engine, None, "pi", "", self.scratch.project, egress="all", cloud=True)
-        self.assertEqual(launch.access, "all")
+            launch = session.plan(
+                settings, self.engine, None, "pi", "", self.scratch.project, egress="report", cloud=True
+            )
+        self.assertEqual(launch.access, "report")
         self.assertEqual(launch.keys, keys)
-        self.assertIn("internet access", stderr.getvalue())
         self.assertIn(f"keyed in {keys}", stderr.getvalue())
-        launch.run(self.engine, "tokencrate-agent-000000000000", "-e", "X=1", detach=True)
+        launch.run(self.engine, "tokencrate-agent-000000000000", "-e", "X=1", detach=True, proxy=PROXY)
         self.assertEqual(
             self.run_arguments(0),
             (
@@ -461,24 +464,24 @@ class LaunchTests(unittest.TestCase):
                 f"{keys}:{session.KEYS_MOUNT_TARGET}:ro",
                 "-e",
                 "TOKENCRATE_CLOUD=1",
+                "-e",
+                "TOKENCRATE_EGRESS_REPORT=1",
                 "agent-pi",
             ),
         )
-        self.assertEqual(self.engine.compose.call_args.kwargs["overlays"], ("agent-egress", "agent-llama"))
+        self.assertEqual(
+            self.engine.compose.call_args.kwargs["overlays"],
+            ("agent-session", "agent-filtered", "agent-peers", "agent-llama"),
+        )
         self.assertEqual(self.engine.compose.call_args.kwargs["check"], True)
 
-    def test_a_start_with_a_route_out_gets_the_model_server_by_address(self) -> None:
-        # Off the internal networks the name `llama` could resolve outside;
-        # the llama overlay makes it a hosts entry with this address.
-        with contextlib.redirect_stderr(io.StringIO()):
-            launch = session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project, egress="all")
-        launch.run(self.engine, "tokencrate-agent-000000000000")
-        self.engine.network_address.assert_called_once_with("llama-forward-id", "default")
-        compose = self.engine.compose.call_args.kwargs
-        self.assertEqual(compose["overlays"], ("agent-egress", "agent-llama"))
-        self.assertEqual(compose["TOKENCRATE_LLAMA_ADDRESS"], LLAMA_ADDRESS)
-        # Offline the name resolves on the internal networks alone.
-        self.engine.network_address.reset_mock()
+    def test_all_is_retired_for_every_start(self) -> None:
+        for egress in ("all", "all,pypi", "report,all"):
+            with self.subTest(egress=egress), self.assertRaisesRegex(TokenCrateError, "report is the widest mode"):
+                session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project, egress=egress)
+
+    def test_an_offline_start_reaches_the_model_by_name(self) -> None:
+        # The name resolves on the internal networks alone.
         launch = session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project)
         launch.run(self.engine, "tokencrate-agent-000000000000")
         self.engine.network_address.assert_not_called()
@@ -494,15 +497,18 @@ class LaunchTests(unittest.TestCase):
                     contextlib.redirect_stderr(io.StringIO()),
                     self.assertRaisesRegex(TokenCrateError, "llama service has no IPv4 address on the default"),
                 ):
-                    session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project, egress="all")
+                    session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project, egress="report")
 
-    def test_without_a_model_server_a_route_out_asks_for_no_llama_address(self) -> None:
+    def test_without_a_model_server_a_relay_asks_for_no_llama_address(self) -> None:
         settings = env.load(self.scratch.root, self.scratch.environment(LLM_MODEL_SERVER="false"))
         with contextlib.redirect_stderr(io.StringIO()):
-            launch = session.plan(settings, self.engine, None, "pi", "", self.scratch.project, egress="all")
-        launch.run(self.engine, "tokencrate-agent-000000000000")
+            launch = session.plan(settings, self.engine, None, "pi", "", self.scratch.project, egress="report")
+        launch.run(self.engine, "tokencrate-agent-000000000000", proxy=PROXY)
         self.engine.running_llama_id.assert_not_called()
-        self.assertEqual(self.engine.compose.call_args.kwargs["overlays"], ("agent-egress",))
+        self.assertEqual(launch.relays, ())
+        self.assertEqual(
+            self.engine.compose.call_args.kwargs["overlays"], ("agent-session", "agent-filtered", "agent-peers")
+        )
 
     def test_the_terminal_is_ours_only_in_the_foreground_of_a_terminal(self) -> None:
         with mock.patch.object(sys, "stdin") as stdin, mock.patch.object(sys, "stdout") as stdout:
@@ -685,10 +691,11 @@ class RenderNodeTests(unittest.TestCase):
 
 
 class JudgeAddressTests(unittest.TestCase):
-    """A start with a route out reaches the judge by its forwarder's address
-    on the default network, never by name, and only while the judge runs;
-    against a mocked engine, with the pre-flight proper mocked as in
-    LaunchTests. The judge and its forwarder share one mocked ID."""
+    """A terminal start with a session proxy has the judge relayed at its
+    forwarder's address on the default network, never by name, and only
+    while the judge runs; against a mocked engine, with the pre-flight
+    proper mocked as in LaunchTests. The judge and its forwarder share one
+    mocked ID."""
 
     def setUp(self) -> None:
         self.scratch = Scratch()
@@ -701,40 +708,34 @@ class JudgeAddressTests(unittest.TestCase):
         prepared.start()
         self.addCleanup(prepared.stop)
 
-    def judge_arguments(self, *, server: str = "true", features: str = "judge", **options) -> list:
+    def judge_relays(self, *, server: str = "true", features: str = "judge", **options) -> list:
         settings = env.load(
             self.scratch.root,
             self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_JUDGE_SERVER=server),
         )
+        options.setdefault("egress", "report")
         with contextlib.redirect_stderr(io.StringIO()):
             launch = session.plan(
-                settings,
-                self.engine,
-                None,
-                "pi",
-                "",
-                self.scratch.project,
-                feature_names=features,
-                **options,
+                settings, self.engine, None, "pi", "", self.scratch.project, feature_names=features, **options
             )
-        launch.run(self.engine, "tokencrate-agent-000000000000")
-        args = self.engine.compose.call_args.args
-        return [args[index + 1] for index, value in enumerate(args) if value == "-e" and "JUDGE" in args[index + 1]]
+        return [relay for relay in launch.relays if relay.name == "judge"]
 
-    def test_an_egress_start_gets_the_judge_address_on_the_default_network(self) -> None:
-        self.assertEqual(self.judge_arguments(egress="all"), ["TOKENCRATE_JUDGE_URL=http://10.89.0.4:8080"])
+    def test_a_proxied_start_relays_the_judge_at_its_forwarders_address(self) -> None:
+        self.assertEqual(self.judge_relays(), [session.allowlists.Relay("judge", 8081, "10.89.0.4", 8080)])
         self.assertEqual(judge_lookups(self.engine), [mock.call("judge"), mock.call("judge-forward")])
         self.assertEqual(other_addresses(self.engine), [mock.call("judge-id", "default")])
-        # A browser UI with the judge feature and a route out is planned the same way.
+        # A browser UI keeps the judge by name on `ui`: no relay.
+        self.engine.reset_mock()
         ui = mock.Mock(ui=mock.Mock(state=".ui-state"), render_node="")
         ui.name = "pi-web"
-        self.assertEqual(self.judge_arguments(egress="all", ui=ui), ["TOKENCRATE_JUDGE_URL=http://10.89.0.4:8080"])
-
-    def test_an_offline_start_keeps_the_name_and_asks_the_engine_nothing(self) -> None:
-        self.assertEqual(self.judge_arguments(), [])
+        self.assertEqual(self.judge_relays(ui=ui), [])
         self.assertEqual(judge_lookups(self.engine), [])
 
-    def test_without_a_running_judge_the_overlay_leaves_the_url_empty(self) -> None:
+    def test_an_offline_start_keeps_the_name_and_asks_the_engine_nothing(self) -> None:
+        self.assertEqual(self.judge_relays(egress=""), [])
+        self.assertEqual(judge_lookups(self.engine), [])
+
+    def test_without_a_running_judge_no_judge_is_relayed(self) -> None:
         for change, expected_engine_call in (
             ({"server": "false"}, False),
             ({"features": "coding"}, False),
@@ -744,17 +745,17 @@ class JudgeAddressTests(unittest.TestCase):
                 self.engine.reset_mock()
                 if expected_engine_call:
                     self.engine.container_ids.return_value = []
-                self.assertEqual(self.judge_arguments(egress="all", **change), [])
+                self.assertEqual(self.judge_relays(**change), [])
                 self.assertEqual(bool(judge_lookups(self.engine)), expected_engine_call)
 
-    def test_only_an_ipv4_address_becomes_a_url(self) -> None:
+    def test_only_an_ipv4_address_is_relayed(self) -> None:
         for address in ("", "judge", "judge.lan", "fe80::1", "10.89.0.4:8080", "10.89.0.256"):
             with self.subTest(address=address):
                 self.engine.network_address.return_value = address
-                self.assertEqual(self.judge_arguments(egress="all"), [])
+                self.assertEqual(self.judge_relays(), [])
         self.engine.container_ids.return_value = ["one", "two"]
         self.engine.network_address.return_value = "10.89.0.4"
-        self.assertEqual(self.judge_arguments(egress="all"), [], "two running judges give no single address")
+        self.assertEqual(self.judge_relays(), [], "two running judges give no single address")
 
 
 class MemorySessionTests(unittest.TestCase):
@@ -790,7 +791,7 @@ class MemorySessionTests(unittest.TestCase):
                 memory=scope,
                 **options,
             )
-        launch.run(self.engine, "tokencrate-agent-000000000000")
+        launch.run(self.engine, "tokencrate-agent-000000000000", proxy=PROXY if launch.proxied else None)
         return settings, launch, self.engine.compose.call_args.args, stderr.getvalue()
 
     def test_project_memory_binds_the_homes_store_and_nothing_else(self) -> None:
@@ -810,23 +811,26 @@ class MemorySessionTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(store.stat().st_mode), 0o700)
 
     def test_a_session_with_a_route_out_joins_no_other_network_for_its_memory(self) -> None:
-        _settings, _launch, _run, _stderr = self.plan("project", egress="all")
+        _settings, _launch, _run, _stderr = self.plan("project", egress="report")
         compose = self.engine.compose.call_args.kwargs
-        self.assertEqual(compose["overlays"], ("agent-egress", "agent-llama"))
-        self.assertNotIn("TOKENCRATE_MEMORY_ADDRESS", compose)
+        self.assertEqual(compose["overlays"], ("agent-session", "agent-filtered", "agent-peers", "agent-llama"))
 
     def test_a_cloud_session_is_told_where_the_store_goes(self) -> None:
         keys = self.scratch.tmp / "keys.env"
         keys.write_text("A_API_KEY=x\n")
         keys.chmod(0o600)
         _settings, _launch, _run, stderr = self.plan(
-            "global", "memory", egress="all", cloud=True, env={"LLM_CLOUD_KEYS_FILE": str(keys)}
+            "global", "memory", egress="report", cloud=True, env={"LLM_CLOUD_KEYS_FILE": str(keys)}
         )
-        self.assertIn("what the global memory puts in a prompt, notes and recalled memories, go to the cloud", stderr)
+        self.assertIn("the notes the global memory puts in a prompt go to the cloud model", stderr)
 
     def test_a_session_with_a_route_out_is_warned_about_the_global_store(self) -> None:
         warning = "the global memory store holds every project's notes, and this session has a route out"
-        for memory, egress, expected in (("global", "all", True), ("global", "", False), ("project", "all", False)):
+        for memory, egress, expected in (
+            ("global", "report", True),
+            ("global", "", False),
+            ("project", "report", False),
+        ):
             with self.subTest(memory=memory, egress=egress):
                 _settings, _launch, _run, stderr = self.plan(memory, "memory", egress=egress)
                 self.assertEqual(warning in stderr, expected, stderr)
@@ -891,17 +895,17 @@ class CloudSessionTests(unittest.TestCase):
         return ("agent", "pi", "--profile", self.PROFILE, "--dir", self.project, *flags)
 
     def test_without_cloud_a_session_stays_local_whatever_is_configured(self) -> None:
-        for flags, overlay in (((), False), (("--egress", "all"), True)):
+        for flags, overlay in (((), False), (("--egress", "report"), True)):
             with self.subTest(flags=flags):
                 output = self.succeed(*self.agent(*flags))
                 self.assertIn("env_keys= key_file= ", output)
-                self.assertEqual("compose/agent-egress.yaml" in output, overlay)
+                self.assertEqual("compose/agent-filtered.yaml" in output, overlay)
                 self.assertNotIn("TOKENCRATE_CLOUD", output)
                 self.assertNotIn("offers the cloud provider", output)
 
     def test_cloud_mounts_the_keys_file_read_only_names_the_container_and_implies_egress(self) -> None:
-        output = self.succeed(*self.agent("--cloud", "all"))
-        self.assertIn("compose/agent-egress.yaml", output)
+        output = self.succeed(*self.agent("--cloud", "report"))
+        self.assertIn("compose/agent-filtered.yaml", output)
         self.assertIn(f"this session offers the cloud providers keyed in {self.keys}", output)
         self.assertIn("every process in the session can read the keys", output)
         # Only the `run` mounts the file, with its own `-v`; the build before
@@ -910,7 +914,7 @@ class CloudSessionTests(unittest.TestCase):
         self.assertRegex(
             output,
             rf"run --rm -T --name tokencrate-agent-[0-9a-f]{{12}} -v {self.keys}:{session.KEYS_MOUNT_TARGET}:ro "
-            "-e TOKENCRATE_CLOUD=1 agent-pi pi",
+            "-e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 agent-pi pi",
         )
         self.assertNotIn("sk-ant-test", output)
 
@@ -965,8 +969,8 @@ class CloudSessionTests(unittest.TestCase):
 
     def test_cloud_refuses_before_the_session_without_a_usable_file(self) -> None:
         self.keys.unlink()
-        self.expect_failure("no cloud keys file at", *self.agent("--cloud", "all"))
-        self.expect_failure("no cloud keys file at", "ui", "pi-web", "--dir", self.project, "--cloud", "all")
+        self.expect_failure("no cloud keys file at", *self.agent("--cloud", "report"))
+        self.expect_failure("no cloud keys file at", "ui", "pi-web", "--dir", self.project, "--cloud", "report")
         self.expect_failure("--cloud is only valid with agent or ui", "bench", "--cloud")
         self.expect_failure("--egress is only valid with smoke --agent, agent, or ui", "bench", "--egress")
 
@@ -986,28 +990,32 @@ class CloudSessionTests(unittest.TestCase):
                 "--port",
                 port,
                 "--cloud",
-                "all",
+                "report",
                 **common,
             )
         self.assertIn(f"this session offers the cloud providers keyed in {self.keys}", output)
-        ui_run, forward_run = (line for line in output.splitlines() if " run --detach " in line)
-        self.assertIn("--file compose/agent-egress.yaml --file compose/agent-llama.yaml --profile ui", ui_run)
+        proxy_run, ui_run, forward_run = (line for line in output.splitlines() if " run --detach " in line)
+        self.assertIn("--file compose/agent-session.yaml --file compose/agent-filtered.yaml --profile ui", ui_run)
         self.assertRegex(
             ui_run,
             r"run --detach --no-deps -T --name tokencrate-ui-pi-web "
-            + re.escape(f"-v {self.keys}:{session.KEYS_MOUNT_TARGET}:ro -e TOKENCRATE_CLOUD=1 agent-ui"),
+            + re.escape(
+                f"-v {self.keys}:{session.KEYS_MOUNT_TARGET}:ro -e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 "
+                "agent-ui"
+            ),
         )
         self.assertIn(f"key_file={self.keys} ", ui_run)
-        self.assertIn("key_file= ", forward_run)
-        self.assertNotIn("TOKENCRATE_CLOUD", forward_run)
-        self.assertNotIn("compose/agent-egress.yaml", forward_run)
+        for other in (proxy_run, forward_run):
+            self.assertIn("key_file= ", other)
+            self.assertNotIn("TOKENCRATE_CLOUD", other)
+        self.assertNotIn("compose/agent-filtered.yaml", forward_run)
         self.assertNotIn("sk-ant-test", output)
 
     def test_the_containment_check_carries_no_key(self) -> None:
-        for flags in ((), ("--egress", "all")):
+        for flags in ((), ("--egress", "report")):
             with self.subTest(flags=flags):
                 check = self.succeed("smoke", "--agent", "pi", "--profile", self.PROFILE, *flags)
-                self.assertEqual("compose/agent-egress.yaml" in check, bool(flags))
+                self.assertEqual("compose/agent-filtered.yaml" in check, bool(flags))
                 self.assertIn("env_keys= key_file= ", check)
                 self.assertNotIn("TOKENCRATE_CLOUD", check)
         self.expect_failure("--egress applies to smoke --agent", "smoke", "--egress", "--profile", self.PROFILE)
@@ -1114,7 +1122,6 @@ class SessionProxyTests(unittest.TestCase):
                 session.allowlists.Relay("judge", 8081, "10.89.0.4", 8080),
             ),
         )
-        self.assertEqual((launch.llama, launch.judge), ("", ""))
         directory = self.settings.build_dir / "sessions" / "agent-x"
         written: list[str] = []
         self.engine.compose.side_effect = lambda *args, **kwargs: written.append(
@@ -1205,11 +1212,12 @@ class SessionProxyTests(unittest.TestCase):
         launch, _, _ = self.plan(egress="pypi", memory="project", feature_names="memory")
         self.assertEqual(launch.peers, session.FILTERED_PEERS)
 
-    def test_a_route_out_of_its_own_refuses_no_peers(self) -> None:
-        # Rootless Podman lets UDP from a network with a route out into every
-        # internal network, so no such session network is offered as isolated.
+    def test_all_is_refused_with_no_peers_too(self) -> None:
         for egress in ("all", "all,pypi", "report,all"):
-            with self.subTest(egress=egress), self.assertRaisesRegex(TokenCrateError, "^--no-peers needs a session"):
+            with (
+                self.subTest(egress=egress),
+                self.assertRaisesRegex(TokenCrateError, "^--egress all and --cloud all are retired"),
+            ):
                 self.plan(egress=egress, no_peers=True)
         self.engine.create_network.assert_not_called()
         self.engine.compose.assert_not_called()
@@ -1285,7 +1293,7 @@ class SessionProxyTests(unittest.TestCase):
                 self.assertEqual([call.args[1] for call in builds], [launch.service, "session-proxy"])
                 self.assertEqual(builds[1].kwargs["compose_profiles"], ("session-proxy",))
         self.engine.reset_mock()
-        launch, _, _ = self.plan(egress="all")
+        launch, _, _ = self.plan()
         launch.build(self.engine)
         self.assertEqual([call.args[1] for call in self.engine.compose.call_args_list], [launch.service])
 
@@ -1296,8 +1304,8 @@ class SessionProxyTests(unittest.TestCase):
         self.assertEqual(launch.relays, ())
         out, _ = self.start(launch, "tokencrate-ui-pi-web", keep=True)
         self.assertIn(f"  peers: {session.FILTERED_UI}\n", out)
-        self.assertEqual(self.proxy_call().kwargs["TOKENCRATE_LLAMA_ADDRESS"], "")
         agent = self.engine.compose.call_args
+        self.assertEqual(self.proxy_call().kwargs["TOKENCRATE_LLAMA_ADDRESS"], "")
         self.assertEqual(agent.kwargs["overlays"], ("agent-session", "agent-filtered"))
         self.assertFalse(any(argument.startswith("TOKENCRATE_JUDGE_URL") for argument in agent.args))
         self.engine.remove_network.assert_not_called()
@@ -1322,10 +1330,8 @@ class SessionProxyTests(unittest.TestCase):
                 ("pypi", False, None, "session-agent-x"),
                 ("report", True, None, "session-agent-x"),
                 ("", True, None, "session-agent-x"),
-                ("all", False, None, "default"),
                 ("", False, None, "agents"),
                 ("pypi", False, ui, "session-agent-x"),
-                ("all", False, ui, "ui"),
                 ("", False, ui, "ui"),
             )
             for egress, no_peers, chosen, network in placements:
@@ -1451,10 +1457,9 @@ class SessionProxyTests(unittest.TestCase):
         _, _, err = self.plan(cloud=True, egress="anthropic")
         self.assertIn("can read the keys (all of them: the allowlist does not narrow the mounted file).", err)
         # With every host reachable there is no allowlist to speak of.
-        for egress in ("all", "report"):
-            _, _, err = self.plan(cloud=True, egress=egress)
-            self.assertIn("every process in the session can read the keys.", err)
-            self.assertNotIn("allowlist", err)
+        _, _, err = self.plan(cloud=True, egress="report")
+        self.assertIn("every process in the session can read the keys.", err)
+        self.assertNotIn("allowlist", err)
 
     def test_the_check_gets_the_session_proxy_and_the_other_sessions(self) -> None:
         def item(name: str, service: str, address: str) -> dict:

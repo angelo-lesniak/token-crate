@@ -5,14 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import shutil
 import time
 from pathlib import Path
 
 from . import TokenCrateError, devices, profiles, warn
 from .agenthome import AGENTS
-from .engine import PROJECT_LABEL, SERVICE_LABEL, Engine, addresses
+from .engine import PROJECT_LABEL, Engine
 from .env import Settings
 from .localhttp import http_get, http_post
 
@@ -207,41 +206,26 @@ def remove_stopped(engine: Engine, service: str) -> None:
     engine.remove_containers([{"Id": container} for container in sorted(stopped)])
 
 
-def warn_about_stale_llama_entries(engine: Engine) -> None:
-    """Name the running sessions and UIs whose hosts entry for `llama`
-    (compose/agent-llama.yaml) holds another address than llama-forward's
-    on the default network, as after `up` recreated that forwarder, and
-    the session proxies that
-    relay to such an address (their label; an offline relay names the
-    server and holds none): that address can pass to another container on
-    the default network, which would receive their conversations. An
-    entry that names a session proxy is its relay. `up` warns and starts
-    anyway, since the sessions belong to the user."""
+def warn_about_stale_relays(engine: Engine) -> None:
+    """Name the running session proxies that relay to another address than
+    llama-forward's on the default network (their label; an offline relay
+    names the server and holds none), as after `up` recreated that
+    forwarder: their sessions reach no model, and the address can pass to
+    another container on the default network, which would receive their
+    conversations. `up` warns and starts anyway, since the sessions belong
+    to the user."""
     engine.running_llama_id()
     forwarder = engine.container_ids(FORWARDERS["llama"])
     address = engine.network_address(forwarder[0], "default") if len(forwarder) == 1 else ""
-    running = engine.containers(all_states=False)
-    relays = {
-        held
-        for item in running
-        if item["Config"]["Labels"].get(SERVICE_LABEL) == "session-proxy"
-        for held in addresses(item).values()
-    }
     stale = sorted(
         item["Name"].lstrip("/")
-        for item in running
+        for item in engine.containers(all_states=False)
         if item["Config"]["Labels"].get(LLAMA_ADDRESS_LABEL, "") not in ("", address)
-        or any(
-            # Podman keeps `llama:<address>`; Docker Compose may write `llama=<address>`.
-            (held := re.fullmatch(r"llama[:=](.+)", entry)) and held[1] not in (address, *relays)
-            for entry in (item.get("HostConfig") or {}).get("ExtraHosts") or []
-        )
     )
     if stale:
         warn(
-            f"llama is at {address} (llama-forward) now, but these sessions and session proxies still send to its "
-            f"old address, which another container may take: {', '.join(stale)}; end each and start it again "
-            "(a UI: ui stop <name>, then ui <name> with its flags)"
+            f"llama is at {address} (llama-forward) now, but these session proxies still relay to its old "
+            f"address, which another container may take: {', '.join(stale)}; end each session and start it again"
         )
 
 

@@ -8,10 +8,9 @@ it checks the keys file, resolves the profile and the home, prepares the
 mounts, renders the image, and warns once, and returns a `Launch` whose
 `build` and `run` are the only way a start reaches Compose. Every `run`
 names its container, stops it on any unwind, and carries the Compose profiles,
-the access, the keys mount (`run_arguments`), the GPU render node a
-feature asks for (`render_node`), and with a route out the addresses of
-the model server (`llama_address`) and the judge (`judge_url`) of the
-plan; a caller chooses only the command, whether to detach, and the terminal. A start
+the access, the keys mount (`run_arguments`), and the GPU render node a
+feature asks for (`render_node`) of the plan; a caller chooses only the
+command, whether to detach, and the terminal. A start
 with an allowlist (`--egress <lists>`, `--egress report`) or `--no-peers`
 runs inside `Launch.session`: its own network, shared only with its
 session proxy and port forwarder; the proxy relays the model services
@@ -45,8 +44,8 @@ from .env import CLOUD_ONLY_HINT, Settings
 # so the answer to whether --cloud alone should mean an allowlist changes
 # one place.
 CLOUD_NEEDS_EGRESS = (
-    "--cloud needs a route out: name the provider's allowlist (--cloud anthropic), every host (--cloud all), "
-    "or the hosts with --egress (--cloud --egress anthropic,pypi)"
+    "--cloud needs a route out: name the provider's allowlist (--cloud anthropic), every host, logged "
+    "(--cloud report), or the hosts with --egress (--cloud --egress anthropic,pypi)"
 )
 # LLM_MODEL_SERVER=false: no profile is served, so a session's model is a
 # cloud model of the keys file.
@@ -83,13 +82,6 @@ FILTERED_PEERS = (
 NO_PEERS_NEEDS_MODEL_SERVER = (
     f"--no-peers without a route out reaches the local model through its relay, and {NO_MODEL_SERVER}: name the "
     "provider's allowlist (--cloud <allowlist> --no-peers; smoke --agent: --egress <allowlist> --no-peers)"
-)
-# A network with a route out cannot be kept apart from the internal ones
-# on rootless Podman: netavark lets UDP from it into every internal bridge.
-NO_PEERS_ALL = (
-    "--no-peers needs a session without a route out of its own: --egress all and --cloud all put the session "
-    "on a network that rootless Podman cannot keep apart from the internal networks. For an isolated session "
-    "name its hosts (--egress <allowlists> --no-peers) or start it offline (--no-peers)"
 )
 
 
@@ -130,8 +122,6 @@ def warn_about(access: str, keys: Path | None, memory: str = "") -> None:
     The allowlist of a filtered start is printed when its proxy starts
     (`allowlists.start_lines`)."""
     egress = access != "offline"
-    if access == "all":
-        warn("this agent session has internet access (--egress all).")
     if keys:
         # An allowlist limits where the session connects, not what it reads.
         whole = " (all of them: the allowlist does not narrow the mounted file)" if access == "filtered" else ""
@@ -142,8 +132,8 @@ def warn_about(access: str, keys: Path | None, memory: str = "") -> None:
         )
     if keys and memory:
         warn(
-            f"what the {memory} memory puts in a prompt, notes and recalled memories, go to the cloud model "
-            "with each request, and what this session writes there reaches later sessions."
+            f"the notes the {memory} memory puts in a prompt go to the cloud model with each request, and what "
+            "this session writes there reaches later sessions."
         )
     if egress and memory == "global":
         warn(
@@ -176,11 +166,9 @@ def model_address(engine: Engine, service: str, network: str) -> str:
     return service_address(engine, runtime.FORWARDERS[service], network) if engine.container_ids(service) else ""
 
 
-def llama_address(engine: Engine, network: str = "default") -> str:
-    """The model server's address for a session with a route out:
-    compose/agent-llama.yaml makes it the hosts entry of the server's
-    name, so no resolver sees the name. A session proxy relays to its
-    address on the network the proxy shares with it (`model_address`)."""
+def llama_address(engine: Engine, network: str) -> str:
+    """The model server's address on the network a session proxy shares
+    with it (`model_address`), which the proxy relays to."""
     engine.running_llama_id()
     address = model_address(engine, "llama", network)
     if not address:
@@ -188,18 +176,6 @@ def llama_address(engine: Engine, network: str = "default") -> str:
             f"the llama service has no IPv4 address on the {network} network (run: bash bin/tokencrate up)"
         )
     return address
-
-
-def judge_url(settings: Settings, engine: Engine) -> str:
-    """TOKENCRATE_JUDGE_URL for a start with a route out: the judge's
-    IPv4 address on the default network (`model_address`), never its
-    name, which that container's resolver could send off the machine;
-    empty when LLM_JUDGE_SERVER is off or the judge is not running, and
-    the judge feature then stays silent."""
-    if not settings.judge_server:
-        return ""
-    address = model_address(engine, "judge", "default")
-    return f"http://{address}:{runtime.JUDGE_PORT}" if address else ""
 
 
 def resolve_project_directory(settings: Settings, requested: str) -> Path:
@@ -558,18 +534,12 @@ class Launch:
     project: Path
     home: Path
     profile: str
-    # offline, all, filtered, or report (`allowlists.Policy.mode`).
+    # offline, filtered, or report (`allowlists.Policy.mode`).
     access: str
     keys: Path | None
     variables: dict[str, str]
     # The `run` arguments of `--memory` (`memory_arguments`).
     memory: tuple[str, ...] = ()
-    # With a route out of its own and the model server, its address
-    # (`llama_address`); it adds the llama overlay.
-    llama: str = ""
-    # With a route out of its own, the judge's address (`judge_url`); the
-    # egress overlay leaves the variable empty otherwise.
-    judge: str = ""
     # The GPU render node the selection asks for (`render_node`); it adds
     # the render-node overlay, and the render-group one for a node not
     # everyone may open.
@@ -603,19 +573,17 @@ class Launch:
     def network(self, name: str) -> str:
         """The network a port forwarder joins to reach the container `name`
         of this start (`publish.start`): its session network when it has
-        one, otherwise `ui` for a browser UI, the default network with a
-        route out of its own, and `agents` offline. The forwarder has a
-        route out, so it joins no other: never `filtered`."""
+        one, otherwise `ui` for a browser UI and `agents` for a terminal
+        session. The forwarder has a route out, so it joins no other: never
+        `filtered`."""
         if self.proxied:
             return session_names(self.build_dir, name).network
-        if self.service == "agent-ui":
-            return "ui"
-        return "default" if self.access == "all" else "agents"
+        return "ui" if self.service == "agent-ui" else "agents"
 
     def build(self, engine: Engine) -> None:
         """The image, from the rendered Dockerfile, and the session proxy's
-        when the start runs one. The egress overlay only changes networks,
-        so a build never needs it."""
+        when the start runs one. The session overlays only change networks,
+        so a build never needs them."""
         engine.compose("build", self.service, compose_profiles=self.compose_profiles, **self.variables)
         if self.proxied:
             engine.compose("build", "session-proxy", compose_profiles=("session-proxy",), **self.variables)
@@ -687,7 +655,7 @@ class Launch:
                 warn(message)
         offline = self.access == "offline"
         # An offline relay names its peers, so it holds no address to go
-        # stale (`runtime.warn_about_stale_llama_entries`).
+        # stale (`runtime.warn_about_stale_relays`).
         llama = "" if offline else next((relay.host for relay in self.relays if relay.name == "llama"), "")
         try:
             engine.compose(
@@ -766,17 +734,16 @@ class Launch:
 
     def placement(self, proxy: SessionProxy | None) -> tuple[tuple[str, ...], dict[str, str], tuple[str, ...]]:
         """The agent overlays in order, the variables, and the `run`
-        arguments of the start's networks: the route out of its own
-        (agent-egress), the session network (agent-session) with the
-        proxy variables (agent-filtered) and the peers' network
-        (agent-peers), and the model services by address, on the relay
-        when there is one."""
+        arguments of the start's networks: the session network
+        (agent-session) with the proxy variables (agent-filtered) and the
+        peers' network (agent-peers), and the model services on the relay
+        (agent-llama, the judge's URL) when there is one."""
         if self.proxied and proxy is None:
             raise TokenCrateError("a start with a session proxy runs inside Launch.session")
-        overlays = ["agent-egress"] if self.access == "all" else []
+        overlays: list[str] = []
         variables = dict(self.variables)
         arguments: tuple[str, ...] = ()
-        llama, judge = self.llama, self.judge
+        llama = judge = ""
         if proxy is not None:
             overlays.append("agent-session")
             variables["TOKENCRATE_SESSION_NETWORK"] = proxy.network_name
@@ -864,10 +831,8 @@ def plan(
     to which the browser UI `ui` is added. The home is the per-project one unless the caller has one
     of its own (the containment check uses a scratch home). `memory` is
     the scope of `--memory` (`project` or `global`), which needs the memory
-    feature. With a route out of its own (`--egress all`), a start gets the model
-    server's address (`llama_address`) and a pi start with the judge
-    feature the judge's (`judge_url`); a terminal start with a session
-    proxy gets them through the relay. A selection that
+    feature. A terminal start with a session proxy reaches the model
+    services through its relay. A selection that
     asks for a GPU render node gets it (`render_node`), with a warning when
     a model service runs on that GPU. With LLM_MODEL_SERVER false the
     start has no profile, so `--profile` and an
@@ -879,8 +844,6 @@ def plan(
     keys = cloud_keys_file(settings, project) if cloud else None
     policy = allowlists.resolve(settings.root, egress) if egress else None
     access = policy.mode if policy else "offline"
-    if no_peers and access == "all":
-        raise TokenCrateError(NO_PEERS_ALL)
     if no_peers and access == "offline" and not settings.model_server:
         raise TokenCrateError(NO_PEERS_NEEDS_MODEL_SERVER)
     if settings.model_server:
@@ -906,8 +869,6 @@ def plan(
         settings, engine, configuration, agent, profile, project, home, selected=selected, ui=ui, request=skill_request
     )
     proxied = access in FORWARDING or no_peers
-    direct = access == "all"
-    llama = llama_address(engine) if direct and settings.model_server else ""
     relays: list[allowlists.Relay] = []
     if proxied and ui is None:
         # The relay sits where the services are. On the default network,
@@ -926,7 +887,6 @@ def plan(
                 allowlists.Relay("judge", RELAY_PORTS["judge"], "judge" if offline else found, runtime.JUDGE_PORT)
             )
     arguments = memory_arguments(settings, home, memory) if memory else ()
-    judge = judge_url(settings, engine) if direct and "judge" in names else ""
     warn_about(access, keys, memory)
     peers = ""
     if ui is not None and proxied:
@@ -954,8 +914,6 @@ def plan(
         keys,
         variables,
         arguments,
-        llama,
-        judge,
         node,
         policy,
         no_peers,

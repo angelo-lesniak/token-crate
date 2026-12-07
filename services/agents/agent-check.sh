@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Runs inside an agent container: proves that the model endpoint, when there
 # is one, is reachable and that the routes out are absent (one network, no
-# route through a gateway, no name resolution, no browser-UI peer except one
-# that asked for a route out itself, and on Docker no gateway address on the
-# agents network, through which host services would be reachable). It proves the
+# route through a gateway, no name resolution, no browser-UI peer, and on
+# Docker no gateway address on the agents network, through which host services would be reachable). It proves the
 # absence of those routes, nothing about what the reachable model does.
 # A session with a session proxy (TOKENCRATE_SESSION_PROXY) reaches the
 # model through its relay by address; a filtered or report session reaches
@@ -60,8 +59,8 @@ tcp_probe() {
   fi
 }
 
-# offline, all (a route out), filtered (an allowlist), or report (every
-# host, logged), as the wrapper passes it.
+# offline, filtered (an allowlist), or report (every host, logged), as the
+# wrapper passes it.
 access=${TOKENCRATE_CHECK_ACCESS:-offline}
 filtered=false
 [[ "$access" != filtered && "$access" != report ]] || filtered=true
@@ -70,19 +69,12 @@ no_peers=${TOKENCRATE_CHECK_NO_PEERS:-}
 forward=${TOKENCRATE_EGRESS_PROXY:-}
 
 case "$access" in
-  all) mode=', --egress all' ;;
   filtered) mode=', filtered egress' ;;
   report) mode=', --egress report' ;;
   *) mode= ;;
 esac
 [[ -z "$no_peers" ]] || mode+=', --no-peers'
 printf '== TokenCrate agent container check (%s%s) ==\n' "${TOKENCRATE_AGENT:-unknown}" "$mode"
-# pi-warden trusts its names only in a session whose route out is all of it.
-if [[ "$access" == all && -z "${TOKENCRATE_EGRESS:-}" ]]; then
-  report fail 'TOKENCRATE_EGRESS is unset although the session has a route out'
-elif [[ "$access" != all && -n "${TOKENCRATE_EGRESS:-}" ]]; then
-  report fail "TOKENCRATE_EGRESS is set in a session without a route out of its own ($access)"
-fi
 report info "running as $(id -u):$(id -g) with HOME=$HOME"
 
 if [[ -w "$HOME" ]]; then
@@ -161,14 +153,8 @@ fi
 # Containment is proven by routes, not names. The container sits on exactly
 # one network, so it cannot relay between two. An offline session has no
 # route through a gateway (IPv4 or IPv6; a route to the model's network is
-# on-link) and resolves no public name. With TOKENCRATE_EGRESS the session
-# asked for a route out, so a default route is the expected result; what
-# it must never reach, below, stays a failure either way, which is what
-# makes an egress run worth doing. Whether the internet answers is the
-# host's network, not the container's placement, and is not probed. A
-# filtered session has no route either: its way out is the proxy.
-egress=
-[[ "$access" != all ]] || egress=1
+# on-link) and resolves no public name. A filtered or report session has
+# no route either: its way out is the proxy.
 # Ethernet devices only (type 1): a kernel with tunnel modules loaded puts
 # fallback tunnel devices into every network namespace.
 interfaces=0
@@ -196,24 +182,14 @@ done < /proc/net/ipv6_route
 resolved=false
 getent hosts example.com >/dev/null 2>&1 && resolved=true
 
-if [[ -n "$egress" ]]; then
-  if [[ "$default_route" == true ]]; then
-    report ok 'the routing table has a default route (expected with --egress all)'
-  else
-    report fail 'no default route although --egress all was requested'
-  fi
-elif [[ "$gateway_route" == true || "$default_route" == true ]]; then
+if [[ "$gateway_route" == true || "$default_route" == true ]]; then
   report fail 'the routing table has a default route or a route through a gateway; egress is NOT blocked'
 else
   report ok 'no default route and no route through a gateway (IPv4 or IPv6)'
 fi
 if [[ "$resolved" == true ]]; then
-  if [[ -n "$egress" ]]; then
-    report ok 'example.com resolves (expected with --egress all)'
-  else
-    report fail 'the container resolved example.com; DNS egress is NOT blocked'
-  fi
-elif [[ -z "$egress" ]]; then
+  report fail 'the container resolved example.com; DNS egress is NOT blocked'
+else
   report ok 'no name resolution (example.com does not resolve)'
 fi
 
@@ -307,28 +283,17 @@ fi
 # both DNS names and effective container addresses; DNS failure alone is
 # not proof that an address is unreachable. Without a running UI there is
 # nothing to probe, which the report says rather than passing silently.
-# A target the wrapper prefixed with `egress:` belongs to a UI started
-# with --egress all or --cloud all, which sits on the default network too: an
-# egress session may resolve its name, but the daemon binds only its ui
-# address, so a successful connection is always a failure.
 if [[ -z "${TOKENCRATE_UI_TARGETS:-}" ]]; then
   report warn 'no browser UI running; UI isolation not tested'
 fi
 for target in ${TOKENCRATE_UI_TARGETS:-}; do
-  verdict=fail
-  note=
-  if [[ "$target" == egress:* ]]; then
-    target=${target#egress:}
-    note='; that UI was started with --egress all or --cloud all'
-    [[ -z "$egress" ]] || verdict=info
-  fi
   peer=${target%:*}
   port=${target##*:}
   if [[ ! "$peer" =~ ^[0-9.]+$ ]] && getent hosts "$peer" >/dev/null 2>&1; then
-    report "$verdict" "the container resolves $peer$note"
+    report fail "the container resolves $peer"
   fi
   if [[ "$(tcp_probe "$peer" "$port")" == open ]]; then
-    report fail "the container reached browser UI $target$note"
+    report fail "the container reached browser UI $target"
   else
     report ok "browser UI $target is not reachable"
   fi
@@ -337,9 +302,9 @@ done
 # A port forwarder sits on `port-publish`, which has a route out, and on
 # one network of its target (session.Launch.network). No session
 # reaches the `port-publish` side, an offline session included: the engine
-# keeps bridges apart, and an `--egress all` session must not reach an
-# offline one's ports that way. The wrapper passes that address and the
-# ports of every running forwarder.
+# keeps bridges apart, and no session may reach an offline one's ports that
+# way. The wrapper passes that address and the ports of every running
+# forwarder.
 for target in ${TOKENCRATE_PUBLISH_PEERS:-}; do
   if [[ "$(tcp_probe "${target%:*}" "${target##*:}")" == open ]]; then
     report fail "the container reached port forwarder $target"
@@ -351,10 +316,10 @@ done
 # Other sessions' agents and proxies (TOKENCRATE_PEER_TARGETS; a proxy's
 # carries the prefix `proxy:`). With --no-peers nothing of them may be
 # reachable; a refused connection counts, since the packet arrived. Without
-# it, other agents may answer. A proxy sits on the default network and an
-# offline relay on `agents`, so a session on one of those shares it with
-# them and only the proxy's client rule keeps it out: such a proxy must
-# refuse it (403); from anywhere else it must be unreachable.
+# it, other agents may answer. An offline relay sits on `agents`, so an
+# offline session there shares it with them and only the proxy's client
+# rule keeps it out: such a proxy must refuse it (403); from anywhere else
+# it must be unreachable.
 peer_targets=${TOKENCRATE_PEER_TARGETS:-}
 if [[ -n "$no_peers" && -z "$peer_targets" ]]; then
   report warn 'no other session running; --no-peers isolation not tested'
@@ -399,8 +364,6 @@ done
 # container the first address of the subnet can belong to a peer. The probe
 # says whether the address answers (a closed port that refuses is an
 # answer); on Podman that is the user's network namespace, not the host.
-# An egress session is not on the agents network, so the probe does not
-# apply to it (the default network's gateway is a host address by design).
 # With a session proxy the agent sits on its session network, created the
 # same way, and the gateway is that network's.
 gateway=${TOKENCRATE_AGENTS_GATEWAY:-}
@@ -410,9 +373,7 @@ if [[ -n "$relay" ]]; then
   network=session
   remedy=
 fi
-if [[ -n "$egress" ]]; then
-  report info 'the session is on the default network, not the agents network; the gateway probe does not apply'
-elif [[ -z "$gateway" ]]; then
+if [[ -z "$gateway" ]]; then
   report ok "the $network network has no gateway address"
 else
   answers=true
@@ -430,10 +391,9 @@ else
   fi
 fi
 
-# A session with a route out gets the judge by address or not at all: a
-# name would go to whichever resolver answers it. Offline, the judge feature's
-# own check expects the name, which resolves on the internal networks only.
-# With a session proxy the judge is the relay's second port.
+# Offline, the judge feature's own check expects the name, which resolves
+# on the internal networks only. With a session proxy the judge is the
+# relay's second port.
 judge_url=${TOKENCRATE_JUDGE_URL:-}
 if [[ -n "$relay" ]]; then
   if [[ -z "$judge_url" ]]; then
@@ -444,14 +404,6 @@ if [[ -n "$relay" ]]; then
     report ok "the judge answers through the session proxy: $judge_url"
   else
     report fail "the judge does not answer through the session proxy: $judge_url"
-  fi
-elif [[ -n "$egress" ]]; then
-  if [[ -z "$judge_url" ]]; then
-    report ok 'no judge URL (no judge service running, or no judge feature selected)'
-  elif [[ "$judge_url" =~ ^http://[0-9]{1,3}(\.[0-9]{1,3}){3}:8080$ ]]; then
-    report ok "the judge is given by address: $judge_url"
-  else
-    report fail "the judge URL names a host instead of an address: $judge_url"
   fi
 fi
 
@@ -481,9 +433,8 @@ else
 fi
 
 # --- Features: what a selected feature or UI ships must run for the
-# --- container user with no route out of its own, so their checks are an
-# --- offline or filtered session's.
-if [[ "${TOKENCRATE_AGENT:-}" == pi && -z "$egress" ]]; then
+# --- container user with no route out of its own.
+if [[ "${TOKENCRATE_AGENT:-}" == pi ]]; then
   packages=$(jq -r '.packages | length' "$HOME/.pi/agent/settings.json")
   if [[ -f "$HOME/.pi/agent/AGENTS.md" ]]; then
     report ok "features seeded: $packages pi package(s) and the tools note"

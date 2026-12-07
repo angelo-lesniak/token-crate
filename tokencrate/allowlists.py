@@ -2,9 +2,9 @@
 
 An *allowlist* (config/allowlists/<name>.toml, local/allowlists/<name>.toml)
 names hosts with a class that says what reaching them gives away. `--egress`
-and `--cloud` take `all` (the full route out), `report` (every host,
-logged), or a comma-separated list of allowlists, features (their `egress`
-key), and hosts; `resolve` turns that value into a `Policy`, and
+and `--cloud` take `report` (every host, logged) or a comma-separated list
+of allowlists, features (their `egress` key), and hosts; `resolve` turns
+that value into a `Policy`, and
 `session_conf` renders the part of the session proxy's Squid configuration
 (services/egress/squid.conf) that differs per session.
 """
@@ -30,6 +30,12 @@ UNCLASSIFIED = "unclassified (treat as equivalent to full egress)"
 # The source of the hosts a value names itself.
 NAMED_HOSTS = "named hosts"
 RESERVED = features.EGRESS_RESERVED
+# `all`, the unproxied route out, is retired; it stays reserved, so no
+# allowlist or feature takes the name and the refusal names the way out.
+ALL_RETIRED = (
+    "--egress all and --cloud all are retired: report is the widest mode (every public host name through the "
+    "session proxy, logged). SSH remotes, other ports, UDP, LAN, and host services stay on the host"
+)
 LIST_NAME_RE = features.EGRESS_NAME_RE
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 # A lowercase DNS name with at least one dot and a top-level label that
@@ -135,7 +141,7 @@ def read_allowlist(path: Path, origin: str) -> Allowlist:
         raise TokenCrateError(f"unsafe allowlist filename: {path.name}")
     context = f"allowlist {name}"
     if name in RESERVED:
-        raise TokenCrateError(f"{context}: {name} is reserved for --egress {name}")
+        raise TokenCrateError(f"{context}: {name} is a reserved --egress value")
     document = read_toml(path, {"schema", "description", "class", "hosts", "deny"}, context)
     description = read_description(document, context)
     kind = document.get("class")
@@ -198,9 +204,8 @@ class Grant:
 
 @dataclass(frozen=True)
 class Policy:
-    """What one start may reach: `all` (the route out), `report` (every
-    host, through the logging proxy), or `filtered` (the grants' hosts,
-    minus `deny`, which wins)."""
+    """What one start may reach, through its proxy: `report` (every host,
+    logged) or `filtered` (the grants' hosts, minus `deny`, which wins)."""
 
     mode: str
     grants: tuple[Grant, ...] = ()
@@ -217,16 +222,18 @@ class Policy:
 def tokens(value: str) -> list[str]:
     found = list(dict.fromkeys(token.strip() for token in value.split(",") if token.strip()))
     if not found:
-        raise TokenCrateError(f"{value!r} names nothing; give all, report, or allowlists, features, and hosts")
+        raise TokenCrateError(f"{value!r} names nothing; give report, or allowlists, features, and hosts")
     return found
 
 
 def resolve(root: Path, value: str) -> Policy:
-    """The policy of an --egress value (with --cloud's, joined): every token
-    is checked, then `all` absorbs everything and `report` the lists. A
-    token with a dot is a host, a bare word an allowlist or a feature with
-    an `egress` key."""
+    """The policy of an --egress value (with --cloud's, joined): `all` is
+    refused (ALL_RETIRED), every other token is checked, then `report`
+    absorbs the lists. A token with a dot is a host, a bare word an
+    allowlist or a feature with an `egress` key."""
     named = tokens(value)
+    if "all" in named:
+        raise TokenCrateError(ALL_RETIRED)
     lists: dict[str, Allowlist] | None = None
     grants: dict[str, Grant] = {}
     hosts: list[str] = []
@@ -254,8 +261,6 @@ def resolve(root: Path, value: str) -> Policy:
             entry = lists[name]
             previous = grants.get(name, Grant(name, entry.kind, entry.hosts, entry.deny))
             grants[name] = Grant(name, entry.kind, entry.hosts, entry.deny, (*previous.via, token))
-    if "all" in named:
-        return Policy("all")
     if "report" in named:
         return Policy("report")
     # A named host a selected list already admits keeps that list's class.
@@ -320,7 +325,7 @@ def start_lines(policy: Policy, log: Path, peers: str = "") -> tuple[list[str], 
     `full` is a warning; named hosts say so on their own line."""
     if policy.mode == "report":
         return [], [
-            "report mode: this session reaches every public host name through its proxy, as with --egress all, "
+            "report mode: this session reaches every public host name through its proxy, "
             f"and the proxy logs each request's host to {log}" + (f"; {peers}." if peers else ".")
         ]
     lines = [f"Egress allowlist (the proxy logs each request's host to {log}):"]

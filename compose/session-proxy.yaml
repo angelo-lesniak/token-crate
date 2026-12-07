@@ -7,7 +7,7 @@
 # configuration writes none, so /dev/null stands in. The default network
 # comes first: on rootless Podman the first non-internal network turns
 # IPv4 forwarding on for every bridge that exists, so the session's bridge
-# is created after that (compose/agent-egress.yaml).
+# is created after that.
 services:
   session-proxy:
     networks: [session]

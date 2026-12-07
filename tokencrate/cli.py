@@ -138,10 +138,7 @@ MEMORY = Flag("project or global", ("project", "global").__contains__)
 CONTAINER = Flag("a container name", bool)
 DISPLAY = Flag("a display number, such as :0", re.compile(r"^:?[0-9]+$").fullmatch)
 PUBLISH = Flag(publish.SPEC, bool, repeatable=True)
-EGRESS_WHAT = (
-    "all (the full route out), report (every host, logged), or a comma-separated list of allowlists, features, "
-    "and hosts"
-)
+EGRESS_WHAT = "report (every host, logged) or a comma-separated list of allowlists, features, and hosts"
 EGRESS = Flag(EGRESS_WHAT, lambda raw: raw and not raw.startswith("-"))
 CLOUD = Flag(EGRESS_WHAT, EGRESS.valid, optional=True)
 
@@ -438,7 +435,7 @@ def cmd_up(context: Context, options: Options, _names: list[str]) -> None:
     if weights_catalog:
         run_weights(settings, "fetch", weights_catalog)
     runtime.start_stack(settings, engine, loaded, int(options.get("--timeout", 600)))
-    runtime.warn_about_stale_llama_entries(engine)
+    runtime.warn_about_stale_relays(engine)
 
 
 def cmd_down(context: Context, _options: Options, _names: list[str]) -> None:
@@ -760,7 +757,7 @@ COMMANDS = (
     Command(
         "smoke --agent",
         "pi [--profile id] [--stack name] [--features names] [--ui name] "
-        "[--skills names] [--skill-sets names] [--egress all|report|<allowlists,features,hosts>] [--no-peers] "
+        "[--skills names] [--skill-sets names] [--egress report|<allowlists,features,hosts>] [--no-peers] "
         "[--publish ports]",
         "Prove from inside an agent container what is reachable: only the model, or with --egress also the routes out "
         "it names; --publish also proves the host reaches those ports on 127.0.0.1 alone.",
@@ -810,8 +807,8 @@ COMMANDS = (
     Command(
         "agent",
         "pi [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] "
-        "[--dir path] [--egress all|report|<allowlists,features,hosts>] "
-        "[--cloud [all|report|<allowlists,features,hosts>]] [--no-peers] [--memory project|global] "
+        "[--dir path] [--egress report|<allowlists,features,hosts>] "
+        "[--cloud [report|<allowlists,features,hosts>]] [--no-peers] [--memory project|global] "
         "[--publish ports] [-- args]",
         "Open a coding agent in the current (or named) project directory; --egress names the hosts it reaches; "
         "--cloud mounts LLM_CLOUD_KEYS_FILE; --no-peers leaves the network of the other sessions; "
@@ -845,8 +842,8 @@ COMMANDS = (
     Command(
         "ui",
         "<name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] "
-        "[--port port] [--egress all|report|<allowlists,features,hosts>] "
-        "[--cloud [all|report|<allowlists,features,hosts>]] [--publish ports]",
+        "[--port port] [--egress report|<allowlists,features,hosts>] "
+        "[--cloud [report|<allowlists,features,hosts>]] [--publish ports]",
         "Start a browser UI for pi in the background; --cloud mounts LLM_CLOUD_KEYS_FILE into it; "
         "--publish publishes more of its ports on 127.0.0.1.",
         {

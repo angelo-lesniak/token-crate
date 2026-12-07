@@ -578,7 +578,7 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(failures(lines), [])
         self.assertIn(
             "[warn] Podman podman version 5.4.2 is older than 6, which is the oldest version TokenCrate is validated "
-            "on; run bash bin/tokencrate smoke --agent pi --egress all while a browser UI runs to check the network "
+            "on; run bash bin/tokencrate smoke --agent pi --egress report while a browser UI runs to check the network "
             "boundary",
             lines,
         )
