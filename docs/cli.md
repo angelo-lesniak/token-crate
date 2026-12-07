@@ -48,9 +48,8 @@ bin/tokencrate init
 ```
 
 Creates the host storage directories and, if missing, a `.env` that
-holds only a comment, with mode `0600`. An existing `.env` keeps its
-content and must already pass the owner and mode rule in [The `.env`
-file](configuration.md#the-env-file). The cloud keys file is not created
+holds only a comment; an existing `.env` keeps its content. Either way
+the `.env` gets mode `0600`. The cloud keys file is not created
 ([Cloud providers](agents.md#cloud-providers)).
 
 ## doctor
@@ -399,10 +398,9 @@ the agent's name: in `agent --cloud pi` the flag has none. The wrapper
 warns that every process in the session can read every key in the file
 and that the conversation and file contents sent to a cloud model leave
 this machine. `--cloud` refuses a file that is missing, not a regular
-file, not private to your user, carries `:` or `,` in its path, or lies
-inside the project, a storage directory, `config/`, `local/features/`,
-`services/`, or `build/agents/pi/`, which containers mount or image
-builds read. The entrypoint then refuses a line it cannot use, naming
+file, carries `:` or `,` in its path, or lies inside the project, a
+storage directory, `config/`, `local/features/`, `services/`, or
+`build/agents/pi/`, which containers mount or image builds read. The entrypoint then refuses a line it cannot use, naming
 it; [Cloud providers](agents.md#cloud-providers) states the line rule.
 `--egress` alone hands the container no key.
 

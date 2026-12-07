@@ -101,7 +101,7 @@ it. Start from the template, which lists the variables the pinned pi
 reads for single-key providers:
 
 ```bash
-cp cloud-keys.env.example local/cloud-keys.env && chmod 600 local/cloud-keys.env
+cp cloud-keys.env.example local/cloud-keys.env
 bash bin/tokencrate agent pi --cloud anthropic --dir ~/src/my-project
 ```
 

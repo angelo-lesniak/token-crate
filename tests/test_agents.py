@@ -285,24 +285,15 @@ class CloudKeysFileTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "contains ':' or ','"):
             session.cloud_keys_file(self.settings(LLM_CLOUD_KEYS_FILE=str(odd)), self.scratch.project)
 
-    def test_the_file_must_be_the_callers_and_readable_by_the_caller_alone(self) -> None:
+    def test_the_file_is_accepted_whatever_its_mode(self) -> None:
+        # Other local users are outside the threat model (SECURITY.md).
         settings = self.settings()
         path = settings.cloud_keys_file
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("OPENAI_API_KEY=sk\n")
-        for mode in (0o644, 0o640, 0o604, 0o660):
-            path.chmod(mode)
-            with self.assertRaisesRegex(
-                TokenCrateError, f"^{path} must be readable by your user only; run: chmod 600 {path}$"
-            ):
-                session.cloud_keys_file(settings, self.scratch.project)
-        for mode in (0o600, 0o400):
+        for mode in (0o644, 0o660, 0o400):
             path.chmod(mode)
             self.assertEqual(session.cloud_keys_file(settings, self.scratch.project), path)
-        other = os.getuid() + 1
-        with mock.patch("tokencrate.env.os.getuid", return_value=other):
-            with self.assertRaisesRegex(TokenCrateError, f"^{path} must be owned by your user \\(uid {other}\\)"):
-                session.cloud_keys_file(settings, self.scratch.project)
 
     def test_the_file_is_refused_inside_a_directory_a_container_reads(self) -> None:
         # Every offline session mounts the storage directories and the

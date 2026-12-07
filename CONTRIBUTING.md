@@ -465,10 +465,9 @@ against its reason.
   swap out the session's model at every check. Reconsider if the router
   keeps a second model loaded.
 - **Filesystem hardening covers the user's own storage.** The symlink
-  refusals, owner checks, and per-directory modes also cover the model
-  library, which only the host writes; they cost code size, not
-  behavior. Reconsider when the threat model in `SECURITY.md` changes or
-  a check refuses a layout a user needs.
+  refusals also cover the model library, which only the host writes;
+  they cost code size, not behavior. Reconsider if a check refuses a
+  layout a user needs.
 - **Vision is a profile's default, not a setting.** A profile on weights
   with a projector loads it unless it sets `mmproj = false`, so a profile
   id has one GPU footprint, the one its `[requires]` and comments state;

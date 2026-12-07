@@ -8,7 +8,6 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from tests.support import SOURCE_ROOT
 from tokencrate import TokenCrateError, env, features, skills
@@ -246,23 +245,12 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, r"\.env:2: expected KEY=VALUE"):
             env.load(self.tmp, {})
 
-    def test_the_env_file_must_be_the_users_and_readable_by_the_user_alone(self) -> None:
-        # It may hold the token; `init` creates it with mode 0600, a copy by
-        # hand may not. The remedy is the same as for the cloud keys file.
+    def test_the_env_file_is_read_whatever_its_mode(self) -> None:
+        # Other local users are outside the threat model (SECURITY.md).
         self.write_env("LLM_PORT=4210\n")
-        path = self.tmp / ".env"
-        for mode in (0o644, 0o640, 0o604):
-            path.chmod(mode)
-            with self.assertRaisesRegex(
-                TokenCrateError, f"^{path} must be readable by your user only; run: chmod 600 {path}$"
-            ):
-                env.load(self.tmp, {})
-        path.chmod(0o400)
-        self.assertEqual(env.load(self.tmp, {}).port, "4210")
-        other = os.getuid() + 1
-        with mock.patch("tokencrate.env.os.getuid", return_value=other):
-            with self.assertRaisesRegex(TokenCrateError, f"^{path} must be owned by your user \\(uid {other}\\)"):
-                env.load(self.tmp, {})
+        for mode in (0o644, 0o640, 0o400):
+            (self.tmp / ".env").chmod(mode)
+            self.assertEqual(env.load(self.tmp, {}).port, "4210")
 
     def test_the_wrappers_switches_accept_eight_words_and_refuse_the_rest(self) -> None:
         for word, expected in (("1", True), ("YES", True), (" on ", True), ("0", False), ("No", False), ("off", False)):

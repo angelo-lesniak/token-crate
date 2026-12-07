@@ -14,18 +14,14 @@ and the environment of every subprocess into `Settings.hf_token`, which the
 downloader reads. Provider keys are not settings at all: they live in the
 file `LLM_CLOUD_KEYS_FILE` names, which the wrapper never reads (`agents`).
 The container identity (`HOST_UID`, `HOST_GID`) is the calling user, never
-a setting. `.env` and the keys file are the two files that may hold a
-credential; `require_private` is the one check that each is the calling
-user's and readable by that user alone, and `Settings.storage` the one
-list of the host paths the wrapper owns or mounts with the rules that
-apply to each.
+a setting. `Settings.storage` is the one list of the host paths the
+wrapper owns or mounts with the rules that apply to each.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -105,16 +101,6 @@ def is_true(value: str, key: str) -> bool:
         return BOOLEAN_WORDS[value.strip().lower()]
     except KeyError:
         raise TokenCrateError(f"{key} must be one of 1/true/yes/on or 0/false/no/off, not {value!r}") from None
-
-
-def require_private(path: Path, info: os.stat_result) -> None:
-    """A file that may hold a credential (`.env`, the cloud keys file) is
-    the calling user's and readable by that user alone (SECURITY.md);
-    `info` is its `os.stat`."""
-    if info.st_uid != os.getuid():
-        raise TokenCrateError(f"{path} must be owned by your user (uid {os.getuid()}), since it may hold credentials")
-    if stat.S_IMODE(info.st_mode) & 0o077:
-        raise TokenCrateError(f"{path} must be readable by your user only; run: chmod 600 {path}")
 
 
 def parse_env_file(path: Path, *, plain: bool = False) -> dict[str, str]:
@@ -407,8 +393,6 @@ def load(root: Path, environ: dict[str, str] | None = None) -> Settings:
         raise TokenCrateError(f"refusing symbolic link for local settings: {env_file}")
     file_values = {}
     if env_file.is_file():
-        # It may hold the token; `init` creates it with mode 0600.
-        require_private(env_file, os.stat(env_file))
         file_values = parse_env_file(env_file)
     for key, message in REPLACED_KEYS.items():
         if key in file_values or key in environ:

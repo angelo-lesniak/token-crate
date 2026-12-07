@@ -142,28 +142,19 @@ def announce_hashing(located: list[tuple[Path, ModelFile]], verify: bool = False
 
 
 def prepare_staging_directory(path: Path) -> None:
-    current_uid = os.getuid() if hasattr(os, "getuid") else None
     if os.path.lexists(path):
-        path_stat = path.lstat()
-        if not stat.S_ISDIR(path_stat.st_mode) or path.is_symlink():
+        if not stat.S_ISDIR(path.lstat().st_mode):
             raise TokenCrateError(f"refusing unsafe staging path: {path}")
-        if current_uid is not None and path_stat.st_uid != current_uid:
-            raise TokenCrateError(f"staging path is owned by another user: {path}")
     else:
         path.mkdir(mode=0o700)
-    path.chmod(0o700)
 
     for directory, directory_names, file_names in os.walk(path, followlinks=False):
         for name in directory_names + file_names:
             entry = Path(directory) / name
-            entry_stat = entry.lstat()
-            if stat.S_ISLNK(entry_stat.st_mode):
+            entry_mode = entry.lstat().st_mode
+            if stat.S_ISLNK(entry_mode):
                 raise TokenCrateError(f"refusing symlink inside resumable staging: {entry}")
-            if current_uid is not None and entry_stat.st_uid != current_uid:
-                raise TokenCrateError(f"staging entry is owned by another user: {entry}")
-            if stat.S_ISDIR(entry_stat.st_mode):
-                entry.chmod(0o700)
-            elif not stat.S_ISREG(entry_stat.st_mode):
+            if not stat.S_ISDIR(entry_mode) and not stat.S_ISREG(entry_mode):
                 raise TokenCrateError(f"refusing unsafe staging entry: {entry}")
 
 

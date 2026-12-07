@@ -102,7 +102,7 @@ template:
 
 ```bash
 echo LLM_MODEL_SERVER=false >> .env
-cp cloud-keys.env.example local/cloud-keys.env && chmod 600 local/cloud-keys.env
+cp cloud-keys.env.example local/cloud-keys.env
 ```
 
 Set your provider's key in `local/cloud-keys.env`; the template lists

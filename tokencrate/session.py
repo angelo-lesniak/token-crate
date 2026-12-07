@@ -40,7 +40,7 @@ from . import TokenCrateError, allowlists, devices, features, profiles, runtime,
 from .agenthome import GLOBAL_MEMORY, MEMORY_DIRECTORY, agent_home_name, persistent_directories
 from .devices import DRI_DIRECTORY, DRM_CLASS
 from .engine import Engine
-from .env import CLOUD_ONLY_HINT, Settings, require_private
+from .env import CLOUD_ONLY_HINT, Settings
 
 # Refused by the `agent` and `smoke --agent` handlers before the pre-flight.
 FEATURES_ARE_PI_ONLY = "--features applies to pi only; oh-my-pi has no features"
@@ -124,11 +124,10 @@ NO_PEERS_ALL = (
 
 
 def cloud_keys_file(settings: Settings, project: Path) -> Path:
-    """The file `--cloud` mounts: a regular file of the calling user,
-    readable by that user alone, whose path a `-v` argument can carry,
-    outside every directory an agent container or an image build reads,
-    since those would carry it into every session. The wrapper never
-    opens it; the entrypoint reads it."""
+    """The file `--cloud` mounts: a regular file whose path a `-v`
+    argument can carry, outside every directory an agent container or an
+    image build reads, since those would carry it into every session. The
+    wrapper never opens it; the entrypoint reads it."""
     path = settings.cloud_keys_file
     try:
         info = os.stat(path)
@@ -139,7 +138,6 @@ def cloud_keys_file(settings: Settings, project: Path) -> Path:
         ) from None
     if not stat.S_ISREG(info.st_mode):
         raise TokenCrateError(f"the cloud keys file is not a regular file: {path}")
-    require_private(path, info)
     if ":" in str(path) or "," in str(path):
         raise TokenCrateError(f"the cloud keys file path contains ':' or ',', which a mount cannot carry: {path}")
     places = [("the project", project)] + [(p.label, p.path) for p in settings.storage if p.refuses_keys]
