@@ -286,7 +286,6 @@ class InitAndListingTests(unittest.TestCase):
             settings.skills_dir,
             settings.local_skills_dir,
             root / "reports",
-            root / "data" / "dashboard" / "victoria",
         ):
             self.assertTrue(path.is_dir(), path)
         env_file.chmod(0o644)
@@ -655,7 +654,7 @@ class IsolatedNetworkTests(unittest.TestCase):
         engine.network_document.return_value = None
         runtime.require_isolated_networks(engine)
         asked = [call.args[0] for call in engine.network_document.call_args_list]
-        self.assertEqual(sorted(asked), ["agents", "dashboard", "filtered", "model", "ui"])
+        self.assertEqual(sorted(asked), ["agents", "filtered", "model", "ui"])
 
     def test_a_bridge_with_forwarding_off_passes_silently(self) -> None:
         with mock.patch.object(runtime, "warn") as warn:
@@ -680,64 +679,12 @@ class IsolatedNetworkTests(unittest.TestCase):
                     CONTAINER_ENGINE="podman",
                     FAKE_ENGINE_NETWORK_AGENTS=self.BRIDGED,
                     FAKE_ENGINE_NETWORK_UI="missing",
-                    FAKE_ENGINE_NETWORK_DASHBOARD="missing",
                     FAKE_ENGINE_FORWARDING="fail",
                 )
             )
         warn.assert_called_once_with(
             "could not read the forwarding flag of the agents network's bridge podman1: Error: cannot join the "
             "rootless network namespace"
-        )
-
-
-class DashboardStartTests(unittest.TestCase):
-    """The dashboard services's services are started by name, and the GPU
-    exporter's profile follows the llama service's device (the CLI test
-    covers the CPU path through the fake engine; the doctor refuses a GPU
-    `up` there)."""
-
-    def setUp(self) -> None:
-        self.scratch = Scratch()
-        self.addCleanup(self.scratch.close)
-
-    def start(self, **devices: str) -> list[tuple]:
-        calls: list[tuple] = []
-        settings = env.load(self.scratch.root, self.scratch.environment(LLM_DASHBOARD="true", **devices))
-        engine = type("Engine", (), {"compose": lambda self, *args, **kwargs: calls.append((args, kwargs))})()
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            runtime.start_dashboard(settings, engine)
-        # The samples directory is init's (the storage map), not the start's.
-        self.assertFalse((self.scratch.root / "data" / "dashboard" / "victoria").exists())
-        self.assertIn("Dashboard at http://127.0.0.1:4211/", out.getvalue())
-        return calls
-
-    def test_the_gpu_exporter_follows_the_llama_services_device(self) -> None:
-        plain = [
-            (
-                ("up", "--no-build", "--detach", "llama-exporter", "victoriametrics", "grafana"),
-                {"compose_profiles": ("dashboard",), "model_overlays": True},
-            )
-        ]
-        # The exporter reads the CDI device of compose/llama-cuda.yaml.
-        self.assertEqual(self.start(LLM_DEVICE="amd"), plain)
-        self.assertEqual(self.start(LLM_DEVICE="cpu", LLM_JUDGE_DEVICE="nvidia", LLM_JUDGE_SERVER="true"), plain)
-        self.assertEqual(
-            self.start(LLM_DEVICE="cpu"),
-            [
-                (
-                    ("up", "--no-build", "--detach", "llama-exporter", "victoriametrics", "grafana"),
-                    {"compose_profiles": ("dashboard",), "model_overlays": True},
-                )
-            ],
-        )
-        self.assertEqual(
-            self.start(LLM_DEVICE="nvidia"),
-            [
-                (
-                    ("up", "--no-build", "--detach", "llama-exporter", "victoriametrics", "grafana", "gpu-exporter"),
-                    {"compose_profiles": ("dashboard", "dashboard-gpu"), "model_overlays": True},
-                )
-            ],
         )
 
 

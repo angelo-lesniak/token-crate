@@ -174,20 +174,13 @@ class CliTests(unittest.TestCase):
         self.assertFalse((self.scratch.root / "build").exists())
         self.expect_failure("unknown option for profiles check: --check", "profiles", "check", "--check")
 
-    def test_up_starts_the_dashboard_services_after_the_model_is_ready(self) -> None:
+    def test_up_with_llm_dashboard_starts_only_the_model(self) -> None:
         # A loopback listener answers GET /models the way a router with
-        # nothing rendered would; with no default profile that is "healthy",
-        # and the dashboard services follow by name under their Compose profile.
+        # nothing rendered would; with no default profile that is "healthy".
+        # LLM_DASHBOARD starts no service and creates no directory of its own.
         import http.server
         import threading
 
-        self.expect_failure(
-            "LLM_DASHBOARD_PORT requires a port",
-            "up",
-            LLM_DASHBOARD="true",
-            LLM_DASHBOARD_PORT="99999",
-            LLM_DEVICE="cpu",
-        )
         handler = type("Models", (http.server.BaseHTTPRequestHandler,), {})
         handler.log_message = lambda *_args: None
         handler.do_GET = lambda self: (
@@ -200,27 +193,12 @@ class CliTests(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        dashboard_port = str(free_port())
         started = self.succeed(
-            "up",
-            "--timeout",
-            "5",
-            FAKE_ENGINE_LLAMA_RUNNING="true",
-            LLM_DEVICE="cpu",
-            LLM_DASHBOARD="true",
-            LLM_DASHBOARD_PORT=dashboard_port,
+            "up", "--timeout", "5", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_DEVICE="cpu", LLM_DASHBOARD="true"
         )
         self.assertIn("TokenCrate is healthy", started)
-        self.assertIn(
-            "--profile dashboard --env-file pins.env up --no-build --detach llama-exporter victoriametrics grafana",
-            started,
-        )
-        self.assertNotIn("gpu-exporter", started)
-        self.assertIn(f"Dashboard at http://127.0.0.1:{dashboard_port}/", started)
-        self.assertTrue((self.scratch.root / "data" / "dashboard" / "victoria").is_dir())
-        # Off by default: no profile, no directory, no address.
-        plain = self.succeed("up", "--timeout", "5", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_DEVICE="cpu")
-        self.assertNotIn("dashboard", plain)
+        self.assertNotIn("dashboard", started.lower())
+        self.assertFalse((self.scratch.root / "data" / "dashboard").exists())
 
     def test_up_runs_the_host_checks_first_and_stops_on_a_failure(self) -> None:
         # The scratch host has no GPU: with the GPU wanted, doctor fails and

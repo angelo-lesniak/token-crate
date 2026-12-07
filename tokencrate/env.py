@@ -299,10 +299,6 @@ class Settings:
         return is_true(self.values["LLM_JUDGE_SERVER"], "LLM_JUDGE_SERVER")
 
     @property
-    def dashboard_port(self) -> str:
-        return validate_port(self.values["LLM_DASHBOARD_PORT"], "LLM_DASHBOARD_PORT")
-
-    @property
     def project_name(self) -> str:
         return self.values["COMPOSE_PROJECT_NAME"]
 
@@ -346,7 +342,6 @@ class Settings:
             HostPath("the rendered pi images", root / "build" / "agents" / "pi", refuses_keys=True),
             HostPath("the cloud keys file", self.cloud_keys_file, "LLM_CLOUD_KEYS_FILE", refuses_projects=True),
             HostPath("the reports directory", root / "reports", created_by_init=True),
-            HostPath("the dashboard's samples", root / "data" / "dashboard" / "victoria", created_by_init=True),
         )
 
     def subprocess_env(self, **extra: str) -> dict[str, str]:

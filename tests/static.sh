@@ -48,7 +48,6 @@ done
 node --check config/features/godot/godot-serve
 node --check config/features/metrics/timings/index.js
 node --check services/agents/ui-forward.js
-node --check services/dashboard/llama-exporter.js
 node --check tokencrate/stats/pages/live.js
 node --check tokencrate/stats/pages/stats.js
 node --check tokencrate/stats/pages/vendor/uPlot.iife.js
@@ -166,9 +165,6 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml --file compose/agent-session.yaml \
     --file compose/agent-llama.yaml --profile agent-pi --profile ui
   render_compose docker --file compose.yaml --file compose/docker.yaml --profile ui
-  render_compose docker --file compose.yaml --file compose/docker.yaml --profile dashboard
-  render_compose docker --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml \
-    --profile dashboard --profile dashboard-gpu
   TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=989 render_compose docker --file compose.yaml \
     --file compose/docker.yaml --file compose/agent-render-node.yaml --file compose/agent-render-group.yaml \
     --profile agent-pi --profile ui
@@ -228,7 +224,7 @@ for name in ("agent-pi", "agent-ui"):
       --file compose/session-proxy-offline.yaml --profile session-proxy
     # The model services on internal networks alone, their forwarders on
     # the default network and `model`.
-    placed llama 'agents dashboard model ui' "${base[@]}"
+    placed llama 'agents model ui' "${base[@]}"
     placed judge 'agents model ui' "${base[@]}" --profile judge
     placed llama-forward 'default model' "${base[@]}"
     placed judge-forward 'default model' "${base[@]}" --profile judge

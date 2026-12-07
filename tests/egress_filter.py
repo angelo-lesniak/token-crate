@@ -1058,7 +1058,7 @@ def refusals(run: Run) -> tuple[str, str]:
     refused("ui", UI, "--egress", "all", "--dir", str(project), reason=retired)
     # Offline --no-peers without the model server would have a proxy that
     # neither forwards nor relays; the refusal names --cloud <list> --no-peers.
-    # The services that need the model server (the judge, the dashboard)
+    # The settings that need the model server (env.MODEL_CLIENT_KEYS)
     # would be refused first.
     no_model = {"LLM_MODEL_SERVER": "false", **dict.fromkeys(env.MODEL_CLIENT_KEYS, "false")}
     refused("smoke", "--agent", "pi", "--no-peers", reason="--cloud", extra=no_model)

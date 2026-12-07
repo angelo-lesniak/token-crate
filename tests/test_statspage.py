@@ -16,7 +16,6 @@ from pathlib import Path
 from string import Template
 from tempfile import TemporaryDirectory
 
-from tests.support import SOURCE_ROOT
 from tests.test_stats import write_transcripts
 from tokencrate import TokenCrateError, env, stats
 from tokencrate.stats import live
@@ -269,17 +268,12 @@ class LiveSamplerTests(unittest.TestCase):
         self.assertEqual(self.router.loads, [])
         self.assertIsNone(self.router.loaded)
 
-    def test_both_scrapers_ask_without_loading(self) -> None:
-        # The sampler and the dashboard exporter each scrape the router, and
+    def test_the_sampler_asks_without_loading(self) -> None:
         # `autoload=false` is all that stops a scrape from loading the
         # profile it asks about: a router-mode request that names a model
         # loads it, so a profile that just unloaded would be loaded again.
-        # Python and Node cannot share the line, so a change to one copy
-        # must be made to the other.
         sampler_source = Path(live.__file__).read_text(encoding="utf-8")
-        exporter_source = (SOURCE_ROOT / "services" / "dashboard" / "llama-exporter.js").read_text(encoding="utf-8")
         self.assertIn('f"{self.settings.service_url}/metrics?model={model}&autoload=false"', sampler_source)
-        self.assertIn("`/metrics?model=${encodeURIComponent(profile)}&autoload=false`", exporter_source)
 
 
 class StatsPageTests(unittest.TestCase):

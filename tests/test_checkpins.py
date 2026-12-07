@@ -31,12 +31,6 @@ PINS = {
     "NODE_TAG": "24.21.0-trixie-slim",
     "NODE_DIGEST": "b" * 64,
     "SQUID_VERSION": "6.13-2+deb13u4",
-    "VICTORIAMETRICS_TAG": "v1.152.0",
-    "VICTORIAMETRICS_DIGEST": "d" * 64,
-    "GRAFANA_TAG": "13.2.2",
-    "GRAFANA_DIGEST": "e" * 64,
-    "DCGM_EXPORTER_TAG": "4.6.1-4.8.4",
-    "DCGM_EXPORTER_DIGEST": "f" * 64,
     "PLAYWRIGHT_VERSION": "1.65.0",
     "CUDA_MIN_DRIVER_MAJOR": "580",
 }
@@ -313,20 +307,15 @@ class RegistryResolverTests(unittest.TestCase):
             f"NODE_DIGEST={'22' * 32}\n",
         )
 
-    def test_the_dashboard_images_follow_release_tags_within_their_major(self) -> None:
-        values = {"VICTORIAMETRICS_TAG": "v1.150.0", "GRAFANA_TAG": "13.2.2"}
+    def test_a_tag_without_a_search_follows_release_tags_within_its_major(self) -> None:
+        pattern = re.compile(rf"^v{checkpins.STABLE_TAG_RE}$")
         published = {
             tag: f"sha256:{index:064x}" for index, tag in enumerate(["v1.152.0", "v1.152.0-cluster", "v1.151.0"])
         }
         with mock.patch.object(checkpins, "docker_hub_tags", return_value=published) as listed:
-            result = resolve("VICTORIAMETRICS_TAG", values)
-        self.assertEqual(listed.call_args.args[:3], ("victoriametrics", "victoria-metrics", "v1."))
-        self.assertEqual((result.key, result.latest, result.digest), ("VICTORIAMETRICS_TAG", "v1.152.0", "00" * 32))
-        published = {tag: f"sha256:{index:064x}" for index, tag in enumerate(["13.2.2", "13.2.2-ubuntu", "13.3.0"])}
-        with mock.patch.object(checkpins, "docker_hub_tags", return_value=published) as listed:
-            result = resolve("GRAFANA_TAG", values)
-        self.assertEqual(listed.call_args.args[:3], ("grafana", "grafana", "13."))
-        self.assertEqual((result.key, result.latest), ("GRAFANA_TAG", "13.3.0"))
+            result = checkpins.resolve_tag("IMAGE_TAG", "example", "image", pattern, {"IMAGE_TAG": "v1.150.0"})
+        self.assertEqual(listed.call_args.args[:3], ("example", "image", "v1."))
+        self.assertEqual((result.key, result.latest, result.digest), ("IMAGE_TAG", "v1.152.0", "00" * 32))
 
     def test_request_rejects_non_https_url_before_opening_it(self) -> None:
         with (
@@ -369,9 +358,6 @@ class ReportTests(unittest.TestCase):
                 "pi",
                 "node",
                 "squid",
-                "victoriametrics",
-                "grafana",
-                "dcgm-exporter",
                 "playwright",
                 "cuda-min-driver-major",
             ],
@@ -393,8 +379,6 @@ class ReportTests(unittest.TestCase):
             ),
             "pi": checkpins.Resolution("PI_VERSION", "0.85.1", "0.86.0", ("  Package history: https://npm/pi",)),
             "node": current("NODE_TAG", "24.21.0-trixie-slim"),
-            "victoriametrics": current("VICTORIAMETRICS_TAG", "v1.152.0"),
-            "grafana": current("GRAFANA_TAG", "13.2.2"),
             "playwright": current("PLAYWRIGHT_VERSION", "1.65.0"),
         }
         resolvers = {key: mock.Mock(return_value=resolution) for key, resolution in resolutions.items()}
@@ -415,9 +399,6 @@ class ReportTests(unittest.TestCase):
             # The pins without a resolver are rows too, so the coverage of
             # the check is its output.
             "squid: 6.13-2+deb13u4 (no resolver; look it up by hand)\n"
-            "victoriametrics: v1.152.0 (latest eligible)\n"
-            "grafana: 13.2.2 (latest eligible)\n"
-            "dcgm-exporter: 4.6.1-4.8.4 (no resolver; look it up by hand)\n"
             "playwright: 1.65.0 (latest eligible)\n"
             "cuda-min-driver-major: 580 (no resolver; look it up by hand)\n"
             "\n"
@@ -441,7 +422,7 @@ class ReportTests(unittest.TestCase):
     def test_a_pin_without_a_resolver_can_be_selected_and_qualifies_the_summary(self) -> None:
         with mock.patch.dict(checkpins.RESOLVERS, {}, clear=True):
             self.assertEqual(
-                checkpins.check("dcgm-exporter", PINS), "dcgm-exporter: 4.6.1-4.8.4 (no resolver; look it up by hand)\n"
+                checkpins.check("squid", PINS), "squid: 6.13-2+deb13u4 (no resolver; look it up by hand)\n"
             )
         resolvers = {"node": mock.Mock(return_value=current("NODE_TAG", "24.21.0-trixie-slim"))}
         with mock.patch.dict(checkpins.RESOLVERS, resolvers, clear=True):
@@ -536,9 +517,7 @@ class ReportTests(unittest.TestCase):
         ]
         pattern = re.compile(rf"^v{checkpins.STABLE_TAG_RE}$")
         with mock.patch.object(checkpins, "request_json", side_effect=pages) as request:
-            tags = checkpins.docker_hub_tags(
-                "victoriametrics", "victoria-metrics", "v1.", lambda tag: checkpins.version_key(tag, pattern)
-            )
+            tags = checkpins.docker_hub_tags("example", "image", "v1.", lambda tag: checkpins.version_key(tag, pattern))
         self.assertEqual(request.call_count, 2)
         self.assertIn("ordering=last_updated", request.call_args_list[0].args[0])
         self.assertEqual(tags, {"latest": "sha256:l", "v1.154.0": "sha256:a", "v1.136.20": "sha256:b"})
@@ -558,7 +537,7 @@ class ReportTests(unittest.TestCase):
             self.assertRaisesRegex(
                 TokenCrateError,
                 "unknown pin component 'rust'; choose from: llama-cpp, pi, node, squid, "
-                "victoriametrics, grafana, dcgm-exporter, playwright, cuda-min-driver-major, all",
+                "playwright, cuda-min-driver-major, all",
             ),
         ):
             checkpins.check("rust", PINS)

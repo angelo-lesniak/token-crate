@@ -330,7 +330,6 @@ class SettingsTests(unittest.TestCase):
                 Path("services"),
                 Path("build/agents/pi"),
                 Path("reports"),
-                Path("data/dashboard/victoria"),
             },
         )
 

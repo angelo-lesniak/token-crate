@@ -740,7 +740,7 @@ COMMANDS = (
     Command(
         "down",
         "",
-        "Stop and remove the model, terminal agents, browser UIs, the dashboard, and Compose networks.",
+        "Stop and remove the model, terminal agents, browser UIs, and Compose networks.",
         {},
         cmd_down,
     ),

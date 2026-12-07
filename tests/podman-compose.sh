@@ -84,9 +84,6 @@ TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=1
   --file compose/llama-cuda.yaml --file compose/podman.yaml --file compose/agent-session.yaml \
   --file compose/agent-llama.yaml --profile agent-pi --profile ui
 render --file compose.yaml --file compose/podman.yaml --profile ui
-render --file compose.yaml --file compose/podman.yaml --profile dashboard
-render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml --profile dashboard \
-  --profile dashboard-gpu
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-agent-x:3128 \
   TOKENCRATE_PROXY_ADDRESS=10.90.0.2 TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
   render --file compose.yaml --file compose/podman.yaml --file compose/agent-session.yaml \
@@ -292,7 +289,7 @@ grep -Fq -- '--entrypoint' "$network_log" \
 # llama-server downloads a request's image URLs itself: each model service,
 # on every backend, sits on internal networks alone.
 run_logged llama "${podman_files[@]}"
-networks llama model agents ui dashboard
+networks llama model agents ui
 run_logged judge --file compose.yaml --file compose/podman.yaml --env-file pins.env --profile judge
 networks judge model agents ui
 if grep -Fq -- '--device' "$network_log"; then
@@ -309,7 +306,7 @@ test "$(grep -o -- '--device [^ ]*' "$network_log" | tr '\n' ' ')" = '--device /
   || { printf 'podman-compose compatibility: llama on Vulkan does not get the render node alone\n' >&2; exit 1; }
 grep -Fq -- '--group-add keep-groups' "$network_log" \
   || { printf 'podman-compose compatibility: the render-group overlay kept no groups for llama\n' >&2; exit 1; }
-networks llama model agents ui dashboard
+networks llama model agents ui
 run_logged judge "${amd_files[@]}" --profile judge
 networks judge model agents ui
 test "$(grep -o -- '--device [^ ]*' "$network_log" | tr '\n' ' ')" = '--device /dev/kfd --device /dev/dri/renderD128 ' \
@@ -328,7 +325,7 @@ test "$llama_tag" = "LLAMA_CPP_TAG=$(sed -n 's/^LLAMA_CPP_VULKAN_TAG=//p' pins.e
   || { printf 'podman-compose compatibility: the Vulkan build ends with %s\n' "$llama_tag" >&2; exit 1; }
 
 run_logged llama "${podman_files[@]}"
-networks llama model agents ui dashboard
+networks llama model agents ui
 grep -Fq -- '--device' "$network_log" \
   || { printf 'podman-compose compatibility: llama has no GPU device with the CUDA overlay\n' >&2; exit 1; }
 grep -Fq -- 'keep-id' "$network_log" \
@@ -341,47 +338,6 @@ if grep -Fq -- '--device' "$network_log"; then
 fi
 grep -Eq -- '--network=tokencrate_ui(:|$| )' "$network_log" \
   || { printf 'podman-compose compatibility: llama does not join the ui network\n' >&2; exit 1; }
-grep -Eq -- '--network=tokencrate_dashboard(:|$| )' "$network_log" \
-  || { printf 'podman-compose compatibility: llama does not join the dashboard network\n' >&2; exit 1; }
-
-# The dashboard services: the exporter and VictoriaMetrics on the internal
-# dashboard network alone; Grafana also on dashboard-publish for its port.
-for service in llama-exporter victoriametrics; do
-  run_logged "$service" "${podman_files[@]}" --profile dashboard
-  grep -Eq -- '--network=tokencrate_dashboard(:|$| )' "$network_log" \
-    || { printf 'podman-compose compatibility: %s does not join the dashboard network\n' "$service" >&2; exit 1; }
-  if grep -Eq -- '--network=tokencrate_(agents|default|ui|ui-publish|dashboard-publish)' "$network_log"; then
-    printf 'podman-compose compatibility: %s joined a network other than dashboard\n' "$service" >&2
-    exit 1
-  fi
-  grep -Fq -- '--read-only' "$network_log" \
-    || { printf 'podman-compose compatibility: %s is not read-only\n' "$service" >&2; exit 1; }
-done
-# The GPU exporter: the dashboard network alone, the CDI device only
-# through llama's CUDA overlay, and read-only like the rest.
-run_logged gpu-exporter "${podman_files[@]}" --profile dashboard-gpu
-grep -Eq -- '--network=tokencrate_dashboard(:|$| )' "$network_log" \
-  || { printf 'podman-compose compatibility: gpu-exporter does not join the dashboard network\n' >&2; exit 1; }
-grep -Fq -- '--device' "$network_log" \
-  || { printf 'podman-compose compatibility: gpu-exporter has no GPU device with the CUDA overlay\n' >&2; exit 1; }
-grep -Fq -- '--read-only' "$network_log" \
-  || { printf 'podman-compose compatibility: gpu-exporter is not read-only\n' >&2; exit 1; }
-run_logged gpu-exporter --file compose.yaml --file compose/podman.yaml --env-file pins.env --profile dashboard-gpu
-if grep -Fq -- '--device' "$network_log"; then
-  printf 'podman-compose compatibility: gpu-exporter has a GPU device without the CUDA overlay\n' >&2
-  exit 1
-fi
-run_args=(--service-ports)
-run_logged grafana "${podman_files[@]}" --profile dashboard
-run_args=()
-grep -Fq -- '--network=tokencrate_dashboard-publish' "$network_log" \
-  || { printf 'podman-compose compatibility: grafana does not join the dashboard-publish network\n' >&2; exit 1; }
-grep -Fq -- "-p 127.0.0.1:$LLM_DASHBOARD_PORT:8080" "$network_log" \
-  || { printf 'podman-compose compatibility: grafana does not publish its port on loopback\n' >&2; exit 1; }
-if grep -Eq -- '--network=tokencrate_(agents|default|ui|ui-publish)' "$network_log"; then
-  printf 'podman-compose compatibility: grafana joined an agent or UI network\n' >&2
-  exit 1
-fi
 
 # The browser UI sits on the ui network only; the forwarder publishes from ui-publish, which no
 # agent joins. The wrapper starts both with `run` and sets the UI

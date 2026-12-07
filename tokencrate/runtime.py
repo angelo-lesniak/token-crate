@@ -87,13 +87,6 @@ def config_digest(settings: Settings) -> str:
     return hashlib.sha256((settings.build_dir / profiles.CONFIG_FILE_NAME).read_bytes()).hexdigest()
 
 
-# The dashboard services's services, started by name: `compose up llama`
-# starts llama alone, and a profile flag by itself starts nothing. The GPU
-# exporter has its own profile, added when the llama service runs on nvidia
-# (compose/llama-cuda.yaml gives it the device).
-DASHBOARD_SERVICES = ("llama-exporter", "victoriametrics", "grafana")
-DASHBOARD_GPU_SERVICE = "gpu-exporter"
-DASHBOARD_RETENTION = "90 days"
 # The judge service (LLM_JUDGE_SERVER=true) serves these weights,
 # at the path its command in compose.yaml names, and takes about this much
 # memory of its device beside the default profile: VRAM on nvidia, the
@@ -135,18 +128,13 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     the llama service in the background, and wait until it is ready. The
     hash of the rendered models.ini travels as a container label, so
     Compose recreates the container when the file changed and keeps it
-    otherwise. With LLM_DASHBOARD=true the dashboard services follow, and
-    with LLM_JUDGE_SERVER=true the judge service. The stack lock covers
-    the Compose `up` calls and the stack record only: the image build is
-    content-addressed and the readiness wait polls, so a `down` meanwhile
-    removes the container and the wait reports that."""
-    # The ports are judged first so a taken one fails before the build,
+    otherwise. With LLM_JUDGE_SERVER=true the judge service follows. The
+    stack lock covers the Compose `up` calls and the stack record only:
+    the image build is content-addressed and the readiness wait polls, so
+    a `down` meanwhile removes the container and the wait reports that."""
+    # The port is judged first so a taken one fails before the build,
     # and again under the lock, which is the judgement that counts.
     engine.require_port(FORWARDERS["llama"], settings.port)
-    if settings.dashboard:
-        if settings.dashboard_port == settings.port:
-            raise TokenCrateError("LLM_DASHBOARD_PORT must differ from LLM_PORT")
-        engine.require_port("grafana", settings.dashboard_port)
     if shares_memory(settings) and not settings.default_profile:
         raise TokenCrateError(
             "LLM_JUDGE_SERVER needs LLM_DEFAULT_PROFILE, the profile doctor and up keep room for the judge beside"
@@ -185,10 +173,6 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     # Doctor judged the card against the default profile beside the judge,
     # so another profile the running router kept loaded gives way first.
     wait_until_ready(settings, engine, timeout, replace_other=shares_card(settings))
-    if settings.dashboard:
-        with engine.lock("up"):
-            engine.require_port("grafana", settings.dashboard_port)
-            start_dashboard(settings, engine)
     if settings.judge_server:
         with engine.lock("up"):
             remove_stopped(engine, "judge")
@@ -227,22 +211,6 @@ def warn_about_stale_relays(engine: Engine) -> None:
             f"llama is at {address} (llama-forward) now, but these session proxies still relay to its old "
             f"address, which another container may take: {', '.join(stale)}; end each session and start it again"
         )
-
-
-def start_dashboard(settings: Settings, engine: Engine) -> None:
-    """The dashboard services beside the running model: VictoriaMetrics'
-    samples live under data/dashboard, Grafana answers on loopback."""
-    services, compose_profiles = list(DASHBOARD_SERVICES), ["dashboard"]
-    if settings.device == "nvidia":
-        services.append(DASHBOARD_GPU_SERVICE)
-        compose_profiles.append("dashboard-gpu")
-    engine.compose(
-        "up", "--no-build", "--detach", *services, compose_profiles=tuple(compose_profiles), model_overlays=True
-    )
-    print(
-        f"Dashboard at http://127.0.0.1:{settings.dashboard_port}/ "
-        f"(Grafana over VictoriaMetrics; the samples of the last {DASHBOARD_RETENTION} stay under data/dashboard)"
-    )
 
 
 def stop_stack(engine: Engine) -> None:
@@ -287,7 +255,7 @@ def require_isolated_networks(engine: Engine) -> None:
     itself, which creates the network again."""
     again = "up" if engine.settings.model_server else "start the session again"
     rebuild = f"Run: bash bin/tokencrate down, then {again}"
-    for network in ("agents", "ui", "dashboard", "filtered", "model"):
+    for network in ("agents", "ui", "filtered", "model"):
         document = engine.network_document(network, missing_ok=True)
         if document is None:
             continue

@@ -19,8 +19,7 @@ from . import TokenCrateError, warn
 from .engine import SERVICE_LABEL, Engine
 from .transcriptlog import clean
 
-# `display view` without `--port`, next to the stats page (4210) and the
-# dashboard (4211).
+# `display view` without `--port`, next to the stats page (4210).
 VIEW_PORT = 4212
 # The services whose containers run pi with the selected features.
 AGENT_SERVICES = ("agent-pi", "agent-ui")

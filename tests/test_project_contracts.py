@@ -48,9 +48,6 @@ UI_SERVICES = ("agent-ui", "ui-forward")
 PUBLISH_SERVICE = "port-forward"
 # The model services' forwarders on the default network, the same script.
 MODEL_FORWARDERS = ("llama-forward", "judge-forward")
-# The dashboard services: the exporter on the Node image, VictoriaMetrics, Grafana,
-# and with the GPU the DCGM exporter in its own profile.
-DASHBOARD_SERVICES = ("llama-exporter", "victoriametrics", "grafana", "gpu-exporter")
 # The decision model of the judge feature (Compose profile `judge`).
 JUDGE_SERVICE = "judge"
 # One per session that needs one (Compose profile `session-proxy`): the
@@ -83,10 +80,6 @@ SERVICE_KEYS = {
     "ui-forward": HARDENED_KEYS | {"image", "profiles", "labels", "ports", "environment", "volumes", "command"},
     # Its ports are `run --publish` arguments, one per published port.
     "port-forward": HARDENED_KEYS | {"image", "profiles", "sysctls", "labels", "environment", "volumes", "command"},
-    "llama-exporter": HARDENED_KEYS | {"image", "profiles", "environment", "volumes", "command"},
-    "victoriametrics": HARDENED_KEYS | {"image", "profiles", "volumes", "command"},
-    "grafana": HARDENED_KEYS | {"image", "profiles", "ports", "environment", "volumes"},
-    "gpu-exporter": HARDENED_KEYS | {"image", "profiles", "environment"},
     "judge": HARDENED_KEYS
     | {
         "image",
@@ -121,10 +114,6 @@ MOUNT_TARGETS = {
     "port-forward": {"/etc/tokencrate/port-forward.js"},
     "llama-forward": {"/etc/tokencrate/port-forward.js"},
     "judge-forward": {"/etc/tokencrate/port-forward.js"},
-    "llama-exporter": {"/etc/tokencrate/llama-exporter.js"},
-    "victoriametrics": {"/etc/tokencrate/scrape.yaml", "/victoria-metrics-data"},
-    "grafana": {"/etc/tokencrate/provisioning"},
-    "gpu-exporter": set(),
     "judge": {"/models"},
     SESSION_PROXY: {"/etc/tokencrate/egress"},
 }
@@ -166,11 +155,10 @@ COMPOSE_FILES = (
     "compose/session-proxy-offline.yaml",
 )
 # The internal networks: agents and the model; the browser UI, the model, and
-# the forwarder; the dashboard services and the model; the filtered sessions
-# that keep their peers; the model services and their forwarders.
-# ui-publish carries the forwarder's published port alone,
-# dashboard-publish Grafana's.
-INTERNAL_NETWORKS = ("agents", "ui", "dashboard", "filtered", "model")
+# the forwarder; the filtered sessions that keep their peers; the model
+# services and their forwarders. ui-publish carries the forwarder's
+# published port alone.
+INTERNAL_NETWORKS = ("agents", "ui", "filtered", "model")
 # The variables one agent or UI start sets, and the labels `up` and a
 # session proxy's start set: the only ones a Compose file may give a fallback, because both parsers
 # interpolate every service on every call (compose.yaml, the interpolation
@@ -331,9 +319,9 @@ class ProjectContractTests(unittest.TestCase):
 
     def test_llama_server_refuses_media_urls_of_private_addresses(self) -> None:
         """Pins llama-server's refusal of media URLs (image_url) that point
-        to private addresses: llama sits on `ui` and `dashboard` as well as
-        `agents` and downloads a chat request's image URLs itself, so that
-        refusal alone keeps a terminal session off those networks. It is the
+        to private addresses: llama sits on `ui` as well as `agents` and
+        downloads a chat request's image URLs itself, so that refusal alone
+        keeps a terminal session off the `ui` network. It is the
         default of `--media-allow-private-urls` (and of the MCP proxy's
         `--ui-mcp-proxy-allow-private-urls`) in b12826, read from its --help.
         Pinned: no Compose file, llama Dockerfile line, or rendered models.ini
@@ -423,9 +411,9 @@ class ProjectContractTests(unittest.TestCase):
         self.assertIn('f"compose/{service}-render-group.yaml"', read_text("tokencrate/engine.py"))
 
     def test_a_gpu_reaches_a_model_service_only_through_its_overlay(self) -> None:
-        # NVIDIA's CDI device on the CUDA overlays (and the dashboard's GPU
-        # exporter beside llama's); the one AMD render node the wrapper
-        # found on Vulkan and ROCm, plus ROCm's compute node; nothing else.
+        # NVIDIA's CDI device on the CUDA overlays; the one AMD render node
+        # the wrapper found on Vulkan and ROCm, plus ROCm's compute node;
+        # nothing else.
         expected = {
             "cuda": ["${GPU_DEVICE:?exported by bin/tokencrate from .env}"],
             "vulkan": ["${TOKENCRATE_AMD_RENDER_NODE:?set by bin/tokencrate}"],
@@ -437,9 +425,6 @@ class ProjectContractTests(unittest.TestCase):
                 self.assertEqual(overlay[service]["devices"], devices, f"{service} on {backend}")
             group = load_yaml(f"compose/{service}-render-group.yaml")["services"]
             self.assertEqual(group, {service: {"group_add": ["${TOKENCRATE_AMD_RENDER_GROUP:?set by bin/tokencrate}"]}})
-        self.assertEqual(
-            load_yaml("compose/llama-cuda.yaml")["services"]["gpu-exporter"], {"devices": expected["cuda"]}
-        )
         for service in ("llama", JUDGE_SERVICE):
             cuda = load_yaml(f"compose/{service}-cuda.yaml")["services"][service]["environment"]
             self.assertEqual(cuda.get("NVIDIA_TF32_OVERRIDE"), "0", f"{service} on CUDA keeps fp32 GEMMs exact")
@@ -496,9 +481,6 @@ class ProjectContractTests(unittest.TestCase):
             "1",
             "the llama service must set LLAMA_ARG_OFFLINE=1 so no model server downloads files at start",
         )
-        exporter = self.service(compose, "gpu-exporter")
-        self.assertNotIn("devices", exporter, "the GPU exporter's device request belongs in compose/llama-cuda.yaml")
-        self.assertEqual(exporter["environment"].get("NVIDIA_VISIBLE_DEVICES"), "void")
 
     def test_the_network_layout_contains_agents_and_publishes_on_loopback_alone(self) -> None:
         # The placement the privacy model rests on, as invariants over who
@@ -516,14 +498,11 @@ class ProjectContractTests(unittest.TestCase):
         # it is given, and no session reaches its `port-publish` side
         # (`smoke --agent`); a terminal agent reaches the model and the
         # other offline sessions; a browser UI reaches the model and its
-        # forwarder; the dashboard reaches the model and itself; every
-        # published port binds the loopback address.
+        # forwarder; every published port binds the loopback address.
         compose = load_yaml("compose.yaml")
         networks = compose.get("networks") or {}
         internal = {name for name, network in networks.items() if (network or {}).get("internal")}
-        self.assertEqual(
-            internal, set(INTERNAL_NETWORKS), "the internal networks are agents, ui, dashboard, filtered, model"
-        )
+        self.assertEqual(internal, set(INTERNAL_NETWORKS), "the internal networks are agents, ui, filtered, model")
         publish = {name for name in networks if name.endswith("-publish")}
         self.assertEqual(
             set(networks) - internal, {"default", *publish}, "every other network is default or a publisher's"
@@ -537,12 +516,11 @@ class ProjectContractTests(unittest.TestCase):
                 *UI_SERVICES,
                 PUBLISH_SERVICE,
                 *MODEL_FORWARDERS,
-                *DASHBOARD_SERVICES,
                 JUDGE_SERVICE,
                 SESSION_PROXY,
             },
-            "compose.yaml must define exactly the llama, agent, UI, port forwarder, model forwarder, dashboard, "
-            "judge, and session proxy services; helpers run in-process",
+            "compose.yaml must define exactly the llama, agent, UI, port forwarder, model forwarder, judge, "
+            "and session proxy services; helpers run in-process",
         )
         placement = {name: set(service.get("networks") or ["default"]) for name, service in services.items()}
         for name, joined in placement.items():
@@ -556,6 +534,9 @@ class ProjectContractTests(unittest.TestCase):
         )
         for name in ("llama", JUDGE_SERVICE):
             self.assertLessEqual(placement[name], internal, f"{name} must sit on internal networks alone")
+        self.assertEqual(
+            services["llama"]["networks"], ["model", "agents", "ui"], "llama sits with its forwarder, sessions, and UIs"
+        )
         self.assertEqual(
             {name for name, joined in placement.items() if "model" in joined},
             {"llama", JUDGE_SERVICE, *MODEL_FORWARDERS},
@@ -626,10 +607,6 @@ class ProjectContractTests(unittest.TestCase):
             {"llama", "ui-forward", JUDGE_SERVICE},
             "a browser UI reaches the model, the judge server, and its forwarder",
         )
-        for name in DASHBOARD_SERVICES:
-            self.assertLessEqual(
-                neighbours(name), {"llama", *DASHBOARD_SERVICES}, f"{name} reaches the model and the dashboard"
-            )
         # Docker keeps a host address on an internal bridge unless told
         # otherwise; the overlay isolates exactly the internal networks.
         docker = load_yaml("compose/docker.yaml")
@@ -670,7 +647,6 @@ class ProjectContractTests(unittest.TestCase):
             # service; NVIDIA's environment; the group of an AMD node.
             "compose/llama-cuda.yaml": {
                 "llama": {"image", "build", "devices", "environment"},
-                "gpu-exporter": {"devices"},
             },
             "compose/judge-cuda.yaml": {JUDGE_SERVICE: {"image", "build", "devices", "environment"}},
             **{
@@ -812,72 +788,6 @@ class ProjectContractTests(unittest.TestCase):
         self.assertIn(f" AS {agent}\n", dockerfile, f"services/agents/Dockerfile must define the stage {agent}")
         environment = service.get("environment") or {}
         self.assertEqual(environment.get("TOKENCRATE_AGENT"), agent, f"{name} must set TOKENCRATE_AGENT={agent}")
-
-    def test_the_dashboard_services_are_hardened_pinned_and_read_only(self) -> None:
-        # The dashboard services are hardened like the rest, pull pinned
-        # images, and publish Grafana alone, on the dashboard port setting.
-        compose = load_yaml("compose.yaml")
-        for name in DASHBOARD_SERVICES:
-            service = self.service(compose, name)
-            self.assert_hardened(name, service)
-            compose_profile = "dashboard-gpu" if name == "gpu-exporter" else "dashboard"
-            self.assertEqual(
-                service.get("profiles"), [compose_profile], f"{name} must be in the {compose_profile} Compose profile"
-            )
-            self.assertRegex(str(service.get("image")), r"@sha256:\$\{[A-Z_]+_DIGEST:\?", f"{name} must pin a digest")
-            ports = [str(port) for port in service.get("ports") or []]
-            if name == "grafana":
-                self.assertEqual(len(ports), 1, "grafana publishes one port")
-                self.assertTrue(
-                    ports[0].startswith("127.0.0.1:${LLM_DASHBOARD_PORT"), f"grafana's port is the setting: {ports}"
-                )
-            else:
-                self.assertEqual(ports, [], f"{name} publishes nothing")
-        grafana = self.service(compose, "grafana")
-        self.assertEqual(grafana["environment"].get("GF_AUTH_ANONYMOUS_ORG_ROLE"), "Viewer")
-        for switch in (
-            "GF_ANALYTICS_REPORTING_ENABLED",
-            "GF_ANALYTICS_CHECK_FOR_UPDATES",
-            "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES",
-            "GF_ANALYTICS_FEEDBACK_LINKS_ENABLED",
-            "GF_NEWS_NEWS_FEED_ENABLED",
-            "GF_SNAPSHOTS_EXTERNAL_ENABLED",
-        ):
-            self.assertEqual(grafana["environment"].get(switch), "false", f"grafana must switch {switch} off")
-        for switch in (
-            "GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED",
-            "GF_PLUGINS_PREINSTALL_DISABLED",
-            "GF_SECURITY_DISABLE_GRAVATAR",
-            "GF_SERVER_ENFORCE_DOMAIN",
-        ):
-            self.assertEqual(grafana["environment"].get(switch), "true", f"grafana must set {switch}")
-        # The Host check redirects every other name to the address the
-        # wrapper prints, on the published port.
-        self.assertEqual(grafana["environment"].get("GF_SERVER_DOMAIN"), "127.0.0.1")
-        self.assertRegex(
-            str(grafana["environment"].get("GF_SERVER_ROOT_URL")),
-            r"^http://127\.0\.0\.1:\$\{LLM_DASHBOARD_PORT[:?].*\}/$",
-        )
-        self.assert_mount(
-            "grafana", grafana, "/etc/tokencrate/provisioning", "./config/dashboard/grafana", read_only=True
-        )
-        # The provisioned dashboard: valid JSON, read-only, every panel on
-        # the provisioned datasource, and no soft axis maximum (Grafana
-        # ignores it on a stat panel).
-        dashboard = json.loads(
-            (PROJECT_ROOT / "config/dashboard/grafana/dashboards/model-server.json").read_text(encoding="utf-8")
-        )
-        self.assertEqual((dashboard["uid"], dashboard["editable"]), ("tokencrate-model-server", False))
-        for panel in dashboard["panels"]:
-            self.assertEqual(panel["datasource"]["uid"], "tokencrate-victoriametrics", panel["title"])
-            self.assertNotIn("axisSoftMax", json.dumps(panel), panel["title"])
-        self.assert_mount(
-            "victoriametrics",
-            self.service(compose, "victoriametrics"),
-            "/etc/tokencrate/scrape.yaml",
-            "./config/dashboard/scrape.yaml",
-            read_only=True,
-        )
 
     def test_the_judge_server_is_the_llama_server_on_the_judge_weights(self) -> None:
         compose = load_yaml("compose.yaml")

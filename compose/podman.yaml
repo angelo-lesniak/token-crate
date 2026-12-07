@@ -11,10 +11,6 @@ services:
   agent-ui: *keep-id
   ui-forward: *keep-id
   port-forward: *keep-id
-  llama-exporter: *keep-id
-  victoriametrics: *keep-id
-  grafana: *keep-id
-  gpu-exporter: *keep-id
   judge: *keep-id
   judge-forward: *keep-id
   session-proxy: *keep-id
