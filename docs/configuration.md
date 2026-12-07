@@ -8,8 +8,6 @@ its default.
 
 `.env` is not committed to Git. `init` writes a `.env` that holds only a
 comment; copy a line from `.env.example` into it to change a setting.
-The file must be owned by your user and readable by your user only
-(mode `0600`); the wrapper refuses it otherwise and names the fix.
 
 Precedence is the shell environment, then `.env`, then `.env.example`,
 so a shell variable overrides `.env` for one command. [Pins](#pins)
@@ -41,7 +39,7 @@ so select a local Docker context or Podman connection first.
 | `COMPOSE_PROJECT_NAME` | The next command, which addresses a new project and leaves the old project's containers running on their ports; run `down` before changing it |
 | `LLM_PORT` | The next `up`, which recreates `llama-forward` and, on Podman, the llama container, which loads the default profile again; `status`, `smoke`, and `bench` use the new value at once, so run `up` first |
 | `LLM_DEFAULT_PROFILE` | The next `up` for the profile loaded at start; the next command for the commands that use it without `--profile` |
-| `LLM_FEATURES`, `LLM_SKILL_SETS`, `LLM_SKILLS`, `LLM_PROJECT_ROOTS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `UMASK`, `LLM_AGENT_TMPFS_SIZE`, the [agent settings files](agents.md#agent-configuration), and the [allowlists](privacy.md#allowlists) | The next `agent`, `ui`, or `smoke --agent` start; running sessions keep their values |
+| `LLM_FEATURES`, `LLM_SKILL_SETS`, `LLM_SKILLS`, `LLM_PROJECT_ROOTS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `UMASK`, `LLM_AGENT_TMPFS_SIZE`, `LLM_AGENT_MEMORY_LIMIT`, the [agent settings files](agents.md#agent-configuration), and the [allowlists](privacy.md#allowlists) | The next `agent`, `ui`, or `smoke --agent` start; running sessions keep their values |
 | `LLM_CLOUD_KEYS_FILE` and the file's contents | The next `agent --cloud` or `ui --cloud` start |
 | `LLM_WEIGHTS_DIR`, `LLM_AGENTS_DIR`, `LLM_SKILLS_DIR`, `LLM_LOCAL_SKILLS_DIR`, `CONTAINER_ENGINE` | The next command; a running llama container keeps its mounts until `up` recreates it. Between `up` and `down`, a `CONTAINER_ENGINE` other than the one in `build/stack.json` is refused until `down` |
 | `HF_TOKEN` | The next `weights fetch`, `weights draft`, or `up --weights` |
@@ -210,10 +208,9 @@ session can change for a later one through the retained directories.
 
 Below `LLM_AGENTS_DIR` the retained mount sources and their ancestors
 must be real paths: the wrapper refuses a symbolic link there, because a
-session writes its home. Each per-project directory is readable by your
-user only. Deleting it removes its saved sessions, UI state, and
-memory store permanently; the project's Hindsight bank stays on the
-memory server.
+session writes its home. Deleting a per-project directory removes its
+saved sessions, UI state, and memory store permanently; the project's
+Hindsight bank stays on the memory server.
 
 ## Remove TokenCrate
 

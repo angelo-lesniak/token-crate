@@ -400,8 +400,9 @@ and that the conversation and file contents sent to a cloud model leave
 this machine. `--cloud` refuses a file that is missing, not a regular
 file, carries `:` or `,` in its path, or lies inside the project, a
 storage directory, `config/`, `local/features/`, `services/`, or
-`build/agents/pi/`, which containers mount or image builds read. The entrypoint then refuses a line it cannot use, naming
-it; [Cloud providers](agents.md#cloud-providers) states the line rule.
+`build/agents/pi/`, which containers mount or image builds read. The
+entrypoint then refuses a line it cannot use, naming it;
+[Cloud providers](agents.md#cloud-providers) states the line rule.
 `--egress` alone hands the container no key.
 
 `--no-peers` puts the session on a network of its own beside its session

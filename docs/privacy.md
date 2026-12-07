@@ -146,10 +146,9 @@ that they do not reach directly: a server on `0.0.0.0` answers every
 container on its network. No session reaches the `port-publish` side.
 
 Plain TCP means no `Host` check: a published app answers every process
-on the host, those of other local users included, and a web page in
-your browser whose name resolves to `127.0.0.1` (DNS rebinding). Publish
-a port only while you need it, and let an app that matters check `Host`
-itself. The [settled
+on the host and a web page in your browser whose name resolves to
+`127.0.0.1` (DNS rebinding). Publish a port only while you need it, and
+let an app that matters check `Host` itself. The [settled
 decisions](../CONTRIBUTING.md#settled-decisions) give the reason.
 
 ### llama API
@@ -246,7 +245,9 @@ the request and the edits.
 
 Every service runs with a read-only root filesystem, no Linux
 capabilities, `no-new-privileges`, a PID limit, and a size-limited tmpfs
-`/tmp`; no service has a memory limit.
+`/tmp`. Agent and UI containers also load Docker's default seccomp
+profile on both engines and have a memory limit
+(`LLM_AGENT_MEMORY_LIMIT`); no other service has a memory limit.
 
 ### Internal networks
 
@@ -366,10 +367,9 @@ The forward proxy logs one JSON object per request, allowed or refused:
 the time, method, host, port, status, and Squid's result, never a path,
 a query, a header, or a key. The log is
 `LLM_AGENTS_DIR/egress/<project>-<hash>/<session>.jsonl`, outside every
-agent mount and readable by your user only; each terminal session writes
-its own file, and a browser UI appends to one across its launches. After
-a `report` session, the `host` values of its log are the hosts to choose
-an allowlist from.
+agent mount; each terminal session writes its own file, and a browser UI
+appends to one across its launches. After a `report` session, the `host`
+values of its log are the hosts to choose an allowlist from.
 
 ### Router API
 
