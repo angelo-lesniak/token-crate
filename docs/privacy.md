@@ -33,7 +33,6 @@ provider.
 | An agent image build | docker.io (the Node base image), the Debian and npm mirrors, and the `url` of every asset and Git checkout in the selected [features](features.md) and UI, with the hosts those URLs redirect to | At the first `agent`, `smoke --agent`, or `ui <name>` with that selection |
 | The session proxy's image build | The Debian mirrors (the Squid package), and docker.io when the Node base image is missing | At the first `agent`, `ui`, or `smoke --agent` start with an allowlist, `report`, or `--no-peers`, and after a `NODE_TAG` or `SQUID_VERSION` change |
 | The forwarders' base image pull | docker.io (the Node image) | At the first `up`, `ui <name>`, or `--publish` |
-| The [dashboard](configuration.md#dashboard) image pulls | docker.io (the VictoriaMetrics, Grafana, and Node images) and, with `LLM_DEVICE=nvidia`, nvcr.io (the DCGM exporter image) | At the first `up` with `LLM_DASHBOARD=true` |
 | `--egress` and `--cloud` sessions and browser UIs | With `report`, every public host that the agent, the UI, or your commands contact on ports 443 and 80; with an allowlist, its hosts ([Egress](#egress)) | Only when you ask for it |
 | The `search` feature's tools | `web_search`: Exa's keyless endpoint (`mcp.exa.ai`), or Exa, Brave, Tavily, or Jina with a key from the keys file; `fetch_content`: the page's host, or Firecrawl or Crawl4AI when the keys file sets one up | When the model calls them in a session whose `--egress` or `--cloud` value reaches that host |
 | The conversation so far: every prompt, file content, and tool output of the session, the turns the local model answered included; with `--memory`, the memory store's notes; with the `roles` feature, what its orchestrator and reviewer read, what a child reads that runs on a cloud model `work/PROJECT.md` names ([Long projects](projects.md)) | The provider whose model you picked in the agent or `work/PROJECT.md` names, over its own endpoint | Only in a `--cloud` session or browser UI, with each request to that model |
@@ -56,26 +55,24 @@ the browser. llama.cpp runs in offline mode (`LLAMA_ARG_OFFLINE=1` in
 `compose.yaml`), which stops model downloads at startup, and the profile
 renderer passes only a short list of `[server.extra]` options through,
 so a profile cannot enable the server's tools, MCP proxy, file serving,
-or remote compute. The [dashboard](configuration.md#dashboard) stores
-the server's numeric counters, never prompt text, under
-`data/dashboard`; of its containers, Grafana alone has a route out.
+or remote compute.
 
 ## Telemetry switches
 
 TokenCrate switches off the known telemetry and update checks of its
 bundled components, so they stay off even with a route out. The agent
 `Dockerfile`, the entrypoint, `config/agents/`, the feature manifests in
-`config/features/`, the UI manifests and launchers in `config/uis/`,
-and the `grafana` service in `compose.yaml` set the switches. Not
-switched off, and able to reach the internet with a route out: what you
-start in pi-web's settings (skill search, installs, and update checks,
-plugin installs, model discovery and the models.dev catalogue, provider
-usage, and the connection test of "Add MCP", which starts the server's
-command or contacts its URL even with pi's MCP client off) and its
-browser notifications, the `browser` feature's `playwright-cli` and
-`playwright test`, the `search` feature's tools, pi-warden's `/warden
-model download` (Hugging Face and the npm registry), and pi-lens's
-download of a tree-sitter grammar it does not bundle (unpkg.com).
+`config/features/`, and the UI manifests and launchers in `config/uis/`
+set the switches. Not switched off, and able to reach the internet with
+a route out: what you start in pi-web's settings (skill search,
+installs, and update checks, plugin installs, model discovery and the
+models.dev catalogue, provider usage, and the connection test of "Add
+MCP", which starts the server's command or contacts its URL even with
+pi's MCP client off) and its browser notifications, the `browser`
+feature's `playwright-cli` and `playwright test`, the `search` feature's
+tools, pi-warden's `/warden model download` (Hugging Face and the npm
+registry), and pi-lens's download of a tree-sitter grammar it does not
+bundle (unpkg.com).
 
 | Component | Switched off |
 | --- | --- |
@@ -84,7 +81,6 @@ download of a tree-sitter grammar it does not bundle (unpkg.com).
 | pi-lens (`coding` feature) | On-demand installs of language servers and tools; tsserver's typings acquisition, which asks the npm registry for the project's dependency names |
 | .NET SDK (`dotnet` feature) | Usage telemetry and the workload update check; NuGet sources point at the image cache |
 | pi-web (`pi-web` UI) | The release check, Next.js telemetry, the model-catalogue refresh, and plugin update checks |
-| Grafana (dashboard services) | Usage reporting, update checks, the news feed, plugin preinstalls and key retrieval, external snapshot publishing, Gravatar lookups |
 
 ## Defaults and their limits
 
@@ -94,7 +90,7 @@ Every host port listens on `127.0.0.1` only, and no setting exposes it
 on another address ([Ports](configuration.md#ports) lists them). Access
 from another machine needs a reverse proxy with authentication and TLS
 on this host; TokenCrate ships none, and no run covers one. A browser
-UI's forwarder, the stats server, and Grafana check the `Host` header; the
+UI's forwarder and the stats server check the `Host` header; the
 llama API ([llama API](#llama-api)) and the ports `--publish` names
 ([Published ports](#published-ports)) do not.
 
@@ -180,12 +176,10 @@ other's listeners. Terminal sessions started with an allowlist or
 `report` share the internal `filtered` network the same way, without the
 model; `--no-peers` keeps a terminal session off both ([Session
 proxy](#session-proxy)). All browser UIs, their forwarders, and the
-model share the internal `ui` network. The dashboard services share the
-internal `dashboard` network with the model; no agent or UI container is
-on it. No terminal session reaches a UI. A UI started with `--egress` or
-`--cloud` has a route out through its session proxy, so
-while it runs every other running UI, of any project, has a transitive
-route out through the shared `ui` network (a [settled
+model share the internal `ui` network. No terminal session reaches a UI.
+A UI started with `--egress` or `--cloud` has a route out through its
+session proxy, so while it runs every other running UI, of any project,
+has a transitive route out through the shared `ui` network (a [settled
 decision](../CONTRIBUTING.md#settled-decisions)). Browser UIs are not
 isolated from each other: treat them as trusted peers with access to
 their mounted projects.
@@ -230,7 +224,7 @@ profile on both engines and have a memory limit
 
 ### Internal networks
 
-The internal `model`, `agents`, `ui`, `dashboard`, and `filtered`
+The internal `model`, `agents`, `ui`, and `filtered`
 networks have no route out and no gateway through which
 agents reach host services. Compose keeps an existing network's options,
 so `up` and every agent or UI start refuse a network of that name that
@@ -421,7 +415,6 @@ bash bin/tokencrate smoke --agent pi                  # no route out, no UI peer
 bash bin/tokencrate smoke --agent pi --egress npm     # the session proxy as the only route out
 bash bin/tokencrate smoke --agent pi --publish 5173   # the host reaches 5173, published on 127.0.0.1 alone
 podman network inspect tokencrate_model tokencrate_agents tokencrate_ui --format '{{.Internal}}'   # true, true, true
-podman network inspect tokencrate_dashboard --format '{{.Internal}}'              # true (with the dashboard)
 docker network inspect tokencrate_agents --format '{{json .IPAM.Config}}'         # Docker only: no Gateway
 ```
 

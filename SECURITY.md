@@ -21,9 +21,9 @@ files of the project, and what the session downloads can all steer it.
 The container keeps the agent away from the host and your other files
 while the session runs, and the network defaults keep it offline unless
 the session asks for a route out. A web page in your own browser is
-untrusted too: the forwarder of a browser UI, the stats server, and
-Grafana check the `Host` header; the llama API and published ports do
-not ([Ports](docs/privacy.md#ports)).
+untrusted too: the forwarder of a browser UI and the stats server check
+the `Host` header; the llama API and published ports do not
+([Ports](docs/privacy.md#ports)).
 
 ### One person uses the computer
 

@@ -199,7 +199,8 @@ allowlist or `report`, and the keys file above. pi starts on its own
 default model of the first provider with a key, `/model` or `-- --model
 <provider>/<model>` picks another, and every `roles` subagent runs on
 the session's model. What needs the local model is refused: the judge
-service, the dashboard, and the commands [CLI reference](cli.md) lists.
+service, `LLM_DASHBOARD=true`, and the commands [CLI
+reference](cli.md) lists.
 
 ## Skills
 

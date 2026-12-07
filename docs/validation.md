@@ -21,7 +21,7 @@ on the date.
 | [Cloud check](#cloud-check) | not run | not run | not run |
 | [Cloud-only check](#cloud-only-check) | not run | not run | not run |
 | [Filtered egress check](#filtered-egress-check) | 2026-12-05, Podman 6.2.1, Squid 6.13: the `smoke --agent` commands, and every check of `tests/egress_filter.py --dns-log` on a resolver with DNS64, with `CLOUD` answered by Anthropic on a real key | 2026-12-05, Podman 6.2.0, Squid 6.13, with `--dns-log` and `--cloud-dummy`; 2026-12-04 with the judge (a stand-in model) relayed, `dotnet restore` through `nuget`, and `--publish` on the session network | 2026-12-05, Engine 29.10.0 with Docker Compose 5.8.0, Squid 6.13, with `--dns-log` and `--cloud-dummy`; 2026-12-04 with the judge (a stand-in model) relayed, and `--publish` on the session network |
-| [Dashboard and stats check](#dashboard-and-stats-check) | 2026-11-23 scripted, with the GPU exporter; 2026-11-09 for the rendered dashboard and the live panel during an agent turn | 2026-11-22, on the CPU fixture profile, without an agent turn | not run |
+| [Stats check](#stats-check) | 2026-11-09, during an agent turn | 2026-11-22, on the CPU fixture profile, without an agent turn | not run |
 
 Each run used the pins of its date.
 
@@ -37,8 +37,8 @@ No run covers:
   accepts (the runs used 29.7.2 and newer);
 - on Docker Engine: the UI daemon's bind address, a `--cloud` terminal
   session and the removal of its container on `SIGTERM`, the llama API's
-  CORS setting, the dashboard services, and a machine on the LAN
-  reaching a port forwarder's bridge address;
+  CORS setting, and a machine on the LAN reaching a port forwarder's
+  bridge address;
 - `glm-5.3-flash-q2-uncensored-64k`, which waits behind the
   [build gate](models.md#build-gate), and on the pinned llama.cpp build
   `qwen3.8-27b-q3-32k`, `glm-5.3-flash-q2-128k`, and the Flash-Next
@@ -56,8 +56,6 @@ No run covers:
   seeded `xhigh`;
 - pi's project trust: that `defaultProjectTrust: ask` keeps a project's
   `.pi/` resources from loading until the prompt is accepted;
-- the dashboard services over weeks (the 90-day retention, Grafana's
-  growth on its tmpfs);
 - a cloud answer through pi's interactive model picker or a pi-web
   session, a paid provider, and the reported cost: every
   recorded cloud answer came from a scripted prompt on a free model;
@@ -317,24 +315,13 @@ one with 10.0.0.1 inside it refused; `--cloud-dummy` runs `CLOUD` with
 an invalid key, expecting the provider's `401`. It removes what it
 started.
 
-### Dashboard and stats check
+### Stats check
 
-Run after a change to the dashboard services, the exporter, or the `stats`
-modules, with `LLM_DASHBOARD=true` (and `LLM_DEVICE=nvidia` on the NVIDIA
-host):
+Run after a change to the `stats` modules:
 
-1. `bash bin/tokencrate up`, then `status`: it lists the dashboard
-   services' containers.
-2. In Grafana at the address `up` printed: the dashboard renders, an
-   anonymous `POST /api/dashboards/db` answers 403, and a foreign `Host`
-   is redirected to `127.0.0.1`.
-3. After `smoke` and `bench`, Grafana's query API returns
-   `llamacpp:prompt_tokens_total` and, with the GPU exporter,
-   `DCGM_FI_DEV_FB_USED_BYTES`.
-4. `bash bin/tokencrate stats --serve` during an agent turn: the live
+1. `bash bin/tokencrate up`.
+2. `bash bin/tokencrate stats --serve` during an agent turn: the live
    panel fills, and `/live` answers 403 for a foreign `Host`.
-5. `bash bin/tokencrate down` also removes the dashboard services'
-   containers and networks.
 
 ### Record a run
 

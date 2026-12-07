@@ -35,7 +35,8 @@ so select a local Docker context or Podman connection first.
 | `LLM_DEVICE`, `LLM_AMD_BACKEND`, `GPU_DEVICE`, `LLM_TMPFS_SIZE`, `LLM_PIDS_LIMIT`, `RESTART_POLICY` | The next `up`, which recreates the llama container |
 | `LLM_JUDGE_DEVICE` | The next `up` for the judge service; the next `agent`, `ui`, or `smoke --agent` start for how long the judge feature waits |
 | `LLM_MODEL_SERVER` | The next command ([Without a local model](agents.md#without-a-local-model)); a running llama service keeps running until `down` |
-| `LLM_DASHBOARD`, `LLM_DASHBOARD_PORT`, `LLM_JUDGE_SERVER` | The next `up`; `up` with a service off leaves a running one in place, and `down` removes it |
+| `LLM_JUDGE_SERVER` | The next `up`; `up` with the service off leaves a running one in place, and `down` removes it |
+| `LLM_DASHBOARD` | Never: `up` starts nothing for it. With `LLM_MODEL_SERVER=false`, every command that reads `.env` refuses `LLM_DASHBOARD=true` |
 | `COMPOSE_PROJECT_NAME` | The next command, which addresses a new project and leaves the old project's containers running on their ports; run `down` before changing it |
 | `LLM_PORT` | The next `up`, which recreates `llama-forward` and, on Podman, the llama container, which loads the default profile again; `status`, `smoke`, and `bench` use the new value at once, so run `up` first |
 | `LLM_DEFAULT_PROFILE` | The next `up` for the profile loaded at start; the next command for the commands that use it without `--profile` |
@@ -85,7 +86,6 @@ does not.
 | Port | Serves | Changed by | Default |
 | --- | --- | --- | --- |
 | API | The model server's API and the built-in chat UI | `LLM_PORT` | `4207` |
-| Dashboard | Grafana, with `LLM_DASHBOARD=true` | `LLM_DASHBOARD_PORT`, which must differ from `LLM_PORT` | `4211` |
 | Browser UI | One UI's forwarder | `--port` of [`ui <name>`](cli.md#ui), else the manifest's `host_port` | `4224` for `pi-web` |
 | Published ports | Ports of one session or browser UI, through its port forwarder | `--publish` of [`agent`](cli.md#agent) and [`ui <name>`](cli.md#ui) | - |
 | Stats page | `stats --serve`, a host process | `--port` of [`stats`](cli.md#stats) | `4210` |
@@ -98,27 +98,6 @@ defaults of the built-in llama chat UI on `LLM_PORT` for a browser's
 first visit; a browser keeps the preferences it saved. llama-server
 reads the file at startup, so after editing it run `down`, then `up`;
 [`down`](cli.md#down) also stops running agent and UI sessions.
-
-## Dashboard
-
-With `LLM_DASHBOARD=true`, [`up`](cli.md#up) starts the dashboard
-services beside the model server: Grafana on `LLM_DASHBOARD_PORT`,
-VictoriaMetrics, which keeps the samples under `data/dashboard/victoria/`
-for 90 days, an exporter for the model server's counters, and, with
-`LLM_DEVICE=nvidia`, NVIDIA's dcgm-exporter, without which the GPU panels
-show no data. The exporter never loads a profile, and it is Grafana's
-only way to the samples: a query gate that forwards the Prometheus read
-paths and refuses everything else, writes and deletions included.
-
-Grafana has no password: anyone on this host can read the dashboards and
-query the samples as an anonymous viewer. Viewers cannot change
-anything: the login form and basic authentication are off. A dashboard
-is a JSON file under `config/dashboard/grafana/dashboards/`; after
-editing or adding one, run `down`, then `up`. [Privacy and
-containment](privacy.md#telemetry-switches) lists what TokenCrate
-switches off in Grafana. Without the dashboard, the live panel of
-[`stats --serve`](cli.md#stats) shows the same counters for the last ten
-minutes.
 
 ## Judge service
 
@@ -171,7 +150,6 @@ profile, run `down`, then `up` with `LLM_JUDGE_DEVICE=cpu` or
 | `build/locks/` | Locks for the steps that start or stop containers; never delete them ([CLI reference](cli.md) says why) |
 | `build/stack.json` | The engine and project of the running containers, written by `up` and removed by `down` |
 | `reports/` | Smoke, bench, and stats reports |
-| `data/dashboard/victoria/` | The [dashboard](#dashboard)'s samples |
 
 `data/`, `local/`, `build/`, and `reports/` are ignored by Git. To keep
 the model library on another disk, point `LLM_WEIGHTS_DIR` at it;
@@ -266,9 +244,9 @@ images of equal pins and selections.
 
    | Pin | How to find the value |
    | --- | --- |
-   | `LLAMA_CPP_*_TAG`, `PI_VERSION`, `NODE_TAG`, `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
+   | `LLAMA_CPP_*_TAG`, `PI_VERSION`, `NODE_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
    | `SQUID_VERSION` | The `squid` version of the Debian release `NODE_TAG` names, from [Debian's package list](https://qa.debian.org/madison.php?package=squid); the session proxy's build fails once Debian's mirrors drop the pinned version |
-   | Every other pin `pins check` prints as `no resolver`, and a new CUDA family or VictoriaMetrics/Grafana major | By hand: the image's repository is in its `image:` line in `compose.yaml` or its `FROM` line in the Dockerfile, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
+   | Every other pin `pins check` prints as `no resolver`, and a new CUDA family | By hand: the image's repository is in its `image:` line in `compose.yaml` or its `FROM` line in the Dockerfile, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
    | The versions a feature or UI pins | Its manifest and lockfile ([Upgrade a feature](features.md#upgrade-a-feature)); `PLAYWRIGHT_VERSION` moves with the `browser` feature's |
 
    Update an image's tag and digest together; changing only the tag leaves
@@ -285,9 +263,8 @@ images of equal pins and selections.
    | --- | --- |
    | Every pin | `bash tests/static.sh` and `python3 tests/integration.py` |
    | `LLAMA_CPP_*_TAG` | The [NVIDIA host baseline](validation.md#nvidia-host-baseline); the [router observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on); for weights whose gate the new build opens, their profiles' fallback ladder with `smoke` and `bench`; one chat request on a vision profile with an `image_url` that names an address, which must answer with an error ([What leaves the machine](privacy.md#what-leaves-the-machine)) |
-   | `PI_VERSION`, `NODE_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` with each `--features` selection you use; for `NODE_TAG`, which also runs the UI forwarder, the dashboard's exporter, and the session proxy, also one `ui pi-web` launch, the [filtered egress check](validation.md#filtered-egress-check), and, if you use it, the dashboard |
+   | `PI_VERSION`, `NODE_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` with each `--features` selection you use; for `NODE_TAG`, which also runs the UI forwarder and the session proxy, also one `ui pi-web` launch and the [filtered egress check](validation.md#filtered-egress-check) |
    | `SQUID_VERSION` | The [filtered egress check](validation.md#filtered-egress-check) |
-   | `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `DCGM_EXPORTER_TAG` | `up` with `LLM_DASHBOARD=true`, then open Grafana |
    | `PLAYWRIGHT_VERSION` | `bash bin/tokencrate smoke --agent pi --features browser` |
 
 3. Record the run as [Validation](validation.md#record-a-run)

@@ -76,7 +76,7 @@ elsewhere:
 - `README.md#start-here`: the install and the quick start;
   `README.md#scope-and-support`: the supported platforms.
 - `docs/cli.md`: every command and flag.
-- `docs/configuration.md`: storage, pins, ports, and the dashboard;
+- `docs/configuration.md`: storage, pins, and ports;
   `.env.example` is the settings reference.
 - `docs/models.md`: weights, profiles, their manifest keys, and the
   build gate.
@@ -193,8 +193,7 @@ change of the llama.cpp pins.
   a `model` field; the probe sends one to each. A `/metrics`
   request for an unloaded profile loads it unless it carries
   `autoload=false`, which answers 400 `model is not loaded` instead
-  and proxies only to a running profile; the dashboard exporter and
-  the live panel send it.
+  and proxies only to a running profile; the live panel sends it.
 - Preset file (`models.ini`): keys are llama-server option names
   without dashes (`ui-config-file` becomes `--webui-config-file`,
   `gpu-layers` `--n-gpu-layers`); a key given twice keeps the last value
@@ -441,12 +440,6 @@ against its reason.
   value fails the Compose call naming the variable and no second default
   can disagree with `.env.example`. Reconsider if a setting gains a second reader that
   can disagree with Compose about its default.
-- **The dashboard is an opt-in Compose profile, and two scrapers carry
-  one rule.** The Compose profile is off by default because it adds three or four
-  containers; the exporter and the live panel both scrape with
-  `autoload=false` ([Router behavior](#router-behavior-the-wrapper-relies-on)),
-  which `tests/test_statspage.py` pins in both copies. Reconsider the
-  second copy when the page can read the exporter instead.
 - **Memory is files, with no server.** The `memory` feature keeps notes
   in a store that only an `agent pi --memory` session mounts. A memory
   server that every session reaches would let an online session read

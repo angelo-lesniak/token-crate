@@ -235,7 +235,6 @@ models, sessions, and images. If a command fails, start with
 | Look up any command or flag | [CLI reference](docs/cli.md) |
 | Fix a failing command or check | [Troubleshooting](docs/troubleshooting.md) |
 | Measure tokens per second, or token usage across agent sessions | [`bench`](docs/cli.md#bench), [`stats`](docs/cli.md#stats) |
-| Watch the model server over weeks in Grafana | [Dashboard](docs/configuration.md#dashboard) |
 | Pick another profile, write one for another card, or add a GGUF model | [Models and profiles](docs/models.md) |
 | Use a cloud model, a browser UI, skills, or network access | [Coding agents and skills](docs/agents.md) |
 | Run a project larger than one context with subagents | [Long projects](docs/projects.md) |

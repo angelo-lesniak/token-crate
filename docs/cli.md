@@ -106,14 +106,11 @@ In order:
    meanwhile, since the build and the wait run without the lock), the
    profile's llama-server process exits while loading, or the timeout
    expires.
-9. With `LLM_DASHBOARD=true`, starts the
-   [dashboard](configuration.md#dashboard) services (pulling their pinned
-   images on the first start).
-10. With `LLM_JUDGE_SERVER=true`, starts the [judge
-    service](configuration.md#judge-service) and waits until it answers.
-    That wait fails if the judge container stops (as when Kev-4B does
-    not fit beside the default profile) or the timeout expires.
-11. Names each running session, UI, and session proxy that holds
+9. With `LLM_JUDGE_SERVER=true`, starts the [judge
+   service](configuration.md#judge-service) and waits until it answers.
+   That wait fails if the judge container stops (as when Kev-4B does
+   not fit beside the default profile) or the timeout expires.
+10. Names each running session, UI, and session proxy that holds
     another address for `llama` than `llama-forward`'s
     ([Networks](privacy.md#networks) says why to restart it).
 
@@ -134,10 +131,9 @@ bin/tokencrate down
 ```
 
 Stops and removes the model server, terminal-agent containers, all
-browser UIs, the port forwarders, the session proxies, the
-[dashboard](configuration.md#dashboard), the judge service, the
-Compose networks and session networks, and `build/sessions/`, which
-ends active agent sessions. Images and host data, the proxy logs
+browser UIs, the port forwarders, the session proxies, the judge
+service, the Compose networks and session networks, and
+`build/sessions/`, which ends active agent sessions. Images and host data, the proxy logs
 included, are kept. `down` finds its containers and networks by the
 Compose project labels, so it works even when the pins are invalid. A
 network of the project's name made without those labels is left alone,
@@ -281,8 +277,7 @@ token rates over the last ten minutes, with GPU tiles when a model
 service runs on `nvidia` and `nvidia-smi` is on the host's `PATH`. The rates follow counters
 that llama.cpp advances when a request completes, so a long answer
 shows as one burst at its end. The panel polls only while a page is
-open and, as the [dashboard](configuration.md#dashboard) does, never
-loads a profile. The server binds loopback only and
+open and never loads a profile. The server binds loopback only and
 answers only requests whose `Host` header names its own address;
 anything local that can open the port can read the report's numbers and
 the live samples. It runs in the foreground until Ctrl-C;
