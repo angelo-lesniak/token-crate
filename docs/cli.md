@@ -240,8 +240,8 @@ bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mt
 ## stats
 
 ```text
-bin/tokencrate stats [--since when] [--agent pi]
-bin/tokencrate stats --serve [--port port] [--since when] [--agent pi]
+bin/tokencrate stats [--since when]
+bin/tokencrate stats --serve [--port port] [--since when]
 ```
 
 Summarizes the retained transcripts below `LLM_AGENTS_DIR` ([storage
@@ -265,8 +265,7 @@ default selection, is loaded.
 `--since <when>` keeps the sessions whose last message is at or after a
 duration back from now (`30m`, `12h`, `7d`, `2w`) or an ISO date or
 date-time in local time (`2026-09-20`, `2026-09-20T10:00`); a session
-that spans the cutoff counts whole. `--agent` takes only `pi`, the one
-agent, and so keeps every session. With `--serve`, the cutoff is fixed
+that spans the cutoff counts whole. With `--serve`, the cutoff is fixed
 when the server starts.
 
 `--serve` serves the page at `http://127.0.0.1:4210/` (`--port` selects
@@ -285,13 +284,13 @@ the live samples. It runs in the foreground until Ctrl-C;
 
 ```bash
 bash bin/tokencrate stats --serve
-bash bin/tokencrate stats --since 7d --agent pi
+bash bin/tokencrate stats --since 7d
 ```
 
 ## transcripts
 
 ```text
-bin/tokencrate transcripts [--dir path] [--agent pi] [--since when] [--follow]
+bin/tokencrate transcripts [--dir path] [--since when] [--follow]
 ```
 
 Prints the retained transcripts below `LLM_AGENTS_DIR` one line per
@@ -307,8 +306,7 @@ most 160 characters, and control and format characters print as spaces,
 so transcript text cannot change the terminal.
 
 `--dir` selects the project directory that `agent` or `ui` ran in, also
-a deleted one; without it, every project is shown. `--agent` takes only
-`pi` and keeps every transcript. `--since` keeps the transcripts written
+a deleted one; without it, every project is shown. `--since` keeps the transcripts written
 to at or after the cutoff, given as for [`stats --since`](#stats).
 
 `--follow` keeps printing what the sessions write until Ctrl-C. A

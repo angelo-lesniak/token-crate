@@ -144,16 +144,16 @@ class StatsReportTests(unittest.TestCase):
     def test_the_report_aggregates_sessions_requests_models_and_timings(self) -> None:
         text = stats.report(stats.read_sessions(self.agents_dir))
         self.assertTrue(text.startswith("# TokenCrate stats report\n\n- Date: "), text)
-        self.assertIn("- Scope: 3 sessions, 6 requests, all agents, all time; none in the last 24 h\n", text)
+        self.assertIn("- Scope: 3 sessions, 6 requests, all time; none in the last 24 h\n", text)
         # Sessions: count, requests, turns p50, duration p50/p90 (first to
         # last message; the cloud session has one message, the timed one
         # four minutes, the second project's 1h 12m), first-request p50,
         # peak context p50/p90/max, compactions with the p50 context before
         # them.
-        self.assertIn("| pi | 3 | 6 | 1 | 4m 00s | 1h 12m | 2000 | 16500 | 19160 | 19160 | 1 | 16500 |", text)
+        self.assertIn("| 3 | 6 | 1 | 4m 00s | 1h 12m | 2000 | 16500 | 19160 | 19160 | 1 | 16500 |", text)
         # The headers say what they count, once each; the footnote is a
         # keyed list of definitions.
-        self.assertIn("| Agent | Sessions | Requests | Turns p50 | Length p50 | Length p90 | First request p50 |", text)
+        self.assertIn("| Sessions | Requests | Turns p50 | Length p50 | Length p90 | First request p50 |", text)
         self.assertIn("| Context p50 | Context p90 | Context max | over 16K | over 32K | over 48K |", text)
         self.assertIn("| TTFT p50 ms | TTFT p90 ms | Duration p50 ms | Duration p90 ms |", text)
         self.assertIn("\n## Definitions\n\n- **Context**: one request as the server saw it", text)
@@ -162,22 +162,22 @@ class StatsReportTests(unittest.TestCase):
         self.assertIn("## Profile fit\n\nNo rendered profiles: `up` renders them", text)
         # Requests: input and output are summed once per request; the context
         # columns are nearest-rank percentiles and the >16K/32K/48K shares.
-        self.assertIn("| pi | 6 | 25000 | 550 | 59% | 4000 | 19160 | 19160 | 50% | 0% | 0% |", text)
+        self.assertIn("| 6 | 25000 | 550 | 59% | 4000 | 19160 | 19160 | 50% | 0% | 0% |", text)
         # Providers and models: local and cloud rows stay apart, and a pipe
         # in a transcript-supplied name cannot break the table.
         self.assertIn("| tokencrate | qwen-fixture | 5 |", text)
         self.assertIn("| openrouter | acme/model/x | 1 | 2000 | 50 |", text)
         # The errored turn has no stop reason of its own to count.
-        self.assertIn("| pi | 2 | 1 | stop 4, toolUse 2 |", text)
+        self.assertIn("| 2 | 1 | stop 4, toolUse 2 |", text)
         # Thinking levels: the last change before each request; a malformed
         # level is "?", the cloud session has no level entry.
-        self.assertIn("| pi | xhigh | 2 | 100 | 100 |", text)
-        self.assertIn("| pi | low | 1 | 200 | 200 |", text)
-        self.assertIn("| pi | ? | 1 | 50 | 50 |", text)
-        self.assertIn("| pi | high | 2 | 40 | 60 |", text)
+        self.assertIn("| xhigh | 2 | 100 | 100 |", text)
+        self.assertIn("| low | 1 | 200 | 200 |", text)
+        self.assertIn("| ? | 1 | 50 | 50 |", text)
+        self.assertIn("| high | 2 | 40 | 60 |", text)
         # Timings exist only where a transcript carries numeric ttft and
         # duration.
-        self.assertIn("| pi | tokencrate | qwen-fixture | 3 | 800 | 1200 | 1500 | 3400 |", text)
+        self.assertIn("| tokencrate | qwen-fixture | 3 | 800 | 1200 | 1500 | 3400 |", text)
         self.assertNotIn("No timed requests", text)
 
     def test_the_summary_says_how_much_is_from_the_last_day(self) -> None:
@@ -191,7 +191,7 @@ class StatsReportTests(unittest.TestCase):
         self.assertEqual(recent_clause(sessions, stats.Filter(since=stats.since_cutoff("24h")), now=None), "")
         self.assertEqual(
             meta_text(sessions, now=pi_last + 3600),
-            "3 sessions, 6 requests, all agents, all time; 3 sessions and 6 requests in the last 24 h",
+            "3 sessions, 6 requests, all time; 3 sessions and 6 requests in the last 24 h",
         )
 
     def test_the_profile_fit_table_judges_every_rendered_slot(self) -> None:
@@ -218,19 +218,16 @@ class StatsReportTests(unittest.TestCase):
         self.assertEqual([session.agent for session in sessions], ["pi", "pi", "pi"])
         self.assertEqual(sum(len(session.requests) for session in sessions), 6)
 
-    def test_since_and_agent_keep_whole_sessions(self) -> None:
+    def test_since_keeps_whole_sessions(self) -> None:
         # A session counts whole when its last message is at or after the
-        # cutoff; the summary names the filters; nothing matching is its own
+        # cutoff; the summary names the cutoff; nothing matching is its own
         # sentence, distinct from an empty directory.
         cutoff = stats.since_cutoff("2026-09-21T17:30:00+00:00")
         kept = stats.read_sessions(self.agents_dir, stats.Filter(since=cutoff))
         self.assertEqual([session.agent for session in kept], ["pi", "pi"])
         self.assertEqual(sum(len(session.requests) for session in kept), 3)
         text = stats.report(kept, stats.Filter(since=cutoff))
-        self.assertIn("- Scope: 2 sessions, 3 requests, all agents, since 2026-09-21T17:30:00+00:00", text)
-        only_pi = stats.read_sessions(self.agents_dir, stats.Filter(agent="pi"))
-        self.assertEqual({session.agent for session in only_pi}, {"pi"})
-        self.assertEqual(len(stats.read_sessions(self.agents_dir, stats.Filter(since=cutoff, agent="pi"))), 2)
+        self.assertIn("- Scope: 2 sessions, 3 requests, since 2026-09-21T17:30:00+00:00", text)
         with self.assertRaises(TokenCrateError) as caught:
             stats.read_sessions(self.agents_dir, stats.Filter(since=stats.since_cutoff("2027-01-01")))
         self.assertIn("no agent transcripts match since 2027-01-01T00:00:00", str(caught.exception))
@@ -365,7 +362,7 @@ class StatsCommandTests(unittest.TestCase):
         self.assertIn("Saved stats report to", result.stdout)
         saved = list((self.scratch.root / "reports").glob("stats-*.md"))
         self.assertEqual(len(saved), 1, saved)
-        self.assertIn("| pi | 3 | 6 |", saved[0].read_text(encoding="utf-8"))
+        self.assertIn("| 3 | 6 |", saved[0].read_text(encoding="utf-8"))
         self.assertIn("Saved stats page to", result.stdout)
         page = saved[0].with_suffix(".html")
         self.assertIn('id="ecdf-data"', page.read_text(encoding="utf-8"))
@@ -388,17 +385,15 @@ class StatsCommandTests(unittest.TestCase):
         self.assertIn("--since requires a duration such as 30m, 12h, 7d, or 2w", result.stderr)
         result = self.scratch.run("bench", "--since", "7d")
         self.assertIn("--since is only valid with stats", result.stderr)
-        result = self.scratch.run("stats", "--agent", "claude")
-        self.assertIn("--agent requires pi", result.stderr)
-        result = self.scratch.run("stats", "--agent", "omp")
-        self.assertIn("--agent requires pi", result.stderr)
+        result = self.scratch.run("stats", "--agent", "pi")
+        self.assertIn("--agent is only valid with smoke", result.stderr)
 
-    def test_stats_filters_by_time_and_agent(self) -> None:
+    def test_stats_filters_by_time(self) -> None:
         write_transcripts(self.scratch.storage / "agents")
-        result = self.scratch.run("stats", "--since", "2026-09-21T17:30:00Z", "--agent", "pi", PATH=self.scratch.tools)
+        result = self.scratch.run("stats", "--since", "2026-09-21T17:30:00Z", PATH=self.scratch.tools)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
-            "- Scope: 2 sessions, 3 requests, agent pi, since 2026-09-21T17:30:00+00:00",
+            "- Scope: 2 sessions, 3 requests, since 2026-09-21T17:30:00+00:00",
             result.stdout,
         )
 

@@ -390,7 +390,7 @@ def apply_stack(context: Context, options: Options) -> Options:
 def stats_filter(options: Options) -> stats.Filter:
     """The cutoff is resolved once, so a served page shows what it says."""
     since = stats.since_cutoff(options["--since"]) if "--since" in options else None
-    return stats.Filter(since=since, agent=options.get("--agent", ""))
+    return stats.Filter(since=since)
 
 
 # -- Handlers ------------------------------------------------------------------
@@ -513,7 +513,7 @@ def cmd_transcripts(context: Context, options: Options, _names: list[str]) -> in
     # Like stats, reads the retained transcripts on the host: no engine or stack.
     project = Path(os.path.realpath(options["--dir"])) if "--dir" in options else None
     since = stats.since_cutoff(options["--since"]).timestamp() if "--since" in options else None
-    selection = transcriptlog.Selection(context.settings.agents_dir, options.get("--agent", ""), project, since)
+    selection = transcriptlog.Selection(context.settings.agents_dir, project, since)
     if "--follow" in options:
         warn(f"following {selection.describe()}; Ctrl-C stops")
         return transcriptlog.follow(selection, sys.stdout)
@@ -784,24 +784,24 @@ COMMANDS = (
     ),
     Command(
         "stats",
-        "[--since when] [--agent pi]",
+        "[--since when]",
         "Summarize token usage and context sizes from the retained agent transcripts and save a report.",
-        {"--since": SINCE, "--agent": AGENT},
+        {"--since": SINCE},
         cmd_stats,
     ),
     Command(
         "stats --serve",
-        "[--port port] [--since when] [--agent pi]",
+        "[--port port] [--since when]",
         "Serve the stats page on loopback and re-read the transcripts on each refresh (Ctrl-C stops it).",
-        {"--serve": SWITCH, "--port": PORT, "--since": SINCE, "--agent": AGENT},
+        {"--serve": SWITCH, "--port": PORT, "--since": SINCE},
         cmd_stats_serve,
     ),
     Command(
         "transcripts",
-        "[--dir path] [--agent pi] [--since when] [--follow]",
+        "[--dir path] [--since when] [--follow]",
         "Print the retained agent transcripts, one line per prompt, answer, tool call, and failure; "
         "--follow keeps printing what the agents write (Ctrl-C stops it).",
-        {"--dir": DIRECTORY, "--agent": AGENT, "--since": SINCE, "--follow": SWITCH},
+        {"--dir": DIRECTORY, "--since": SINCE, "--follow": SWITCH},
         cmd_transcripts,
     ),
     Command(

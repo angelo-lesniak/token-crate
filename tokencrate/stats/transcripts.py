@@ -252,26 +252,18 @@ def read_line(line: str, result: Session) -> None:
 
 @dataclass(frozen=True)
 class Filter:
-    """What `--since` and `--agent` keep: sessions of one agent, and sessions
-    whose last message is at or after the cutoff (a session counts whole)."""
+    """What `--since` keeps: sessions whose last message is at or after the
+    cutoff (a session counts whole)."""
 
     since: datetime | None = None
-    agent: str = ""
 
     def keeps(self, session: Session) -> bool:
-        if self.agent and session.agent != self.agent:
-            return False
         if self.since is not None:
             return session.last_at is not None and session.last_at >= self.since.timestamp()
         return True
 
     def describe(self) -> str:
-        parts = []
-        if self.agent:
-            parts.append(f"agent {self.agent}")
-        if self.since is not None:
-            parts.append(f"since {self.since.isoformat(timespec='seconds')}")
-        return ", ".join(parts)
+        return f"since {self.since.isoformat(timespec='seconds')}" if self.since is not None else ""
 
 
 def read_sessions(agents_dir: Path, selection: Filter | None = None) -> list[Session]:

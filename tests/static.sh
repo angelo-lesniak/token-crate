@@ -49,7 +49,7 @@ done
 node --check config/features/godot/godot-serve
 node --check config/features/metrics/timings/index.js
 node --check services/agents/ui-forward.js
-node --check tokencrate/stats/pages/live.js
+node --check tokencrate/stats/pages/served.js
 node --check tokencrate/stats/pages/stats.js
 node --check tokencrate/stats/pages/vendor/uPlot.iife.js
 

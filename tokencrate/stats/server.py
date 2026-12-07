@@ -1,9 +1,8 @@
 """The loopback server of `stats --serve`.
 
 `serve` re-reads the transcripts per request on a loopback-only server
-that answers only its own `Host` names, serves the page with its live
-panel, answers `/live` from the `live.LiveSampler` ring, and `/history`
-from the metrics collector's day files (`history.History`).
+that answers only its own `Host` names, serves the page, and answers
+`/history` from the metrics collector's day files (`history.History`).
 """
 
 from __future__ import annotations
@@ -12,20 +11,49 @@ import contextlib
 import json
 import threading
 import time
-from dataclasses import asdict
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .. import TokenCrateError
 from ..env import Settings
+from ..names import PROFILE_NAME_RE
 from ..profiles import rendered_slots
-from .history import History, QueryError
-from .live import LiveSampler, nvidia_smi_command
-from .page import html
+from ..runtime import model_states
+from .history import DEFAULT_RANGE, RANGES, SAMPLE_INTERVAL, History, QueryError
+from .page import Served, html
 from .transcripts import Filter, read_sessions
 
 # `stats --serve` without `--port`, clear of the API (4207) and UI (4224)
 # defaults.
 SERVE_PORT = 4210
+# A collector sample older than this does not say what is loaded now.
+FRESH_SECONDS = 6 * SAMPLE_INTERVAL
+
+
+def loaded_profile(settings: Settings, history: History, now: float) -> tuple[str | None, bool]:
+    """The profile the verdict judges and whether the model server is
+    down: the newest collector sample's when it is fresh, else what one
+    `GET /models` reports (the router holds one loaded model; the first
+    valid name by order if it ever reports several)."""
+    # Asked as of one interval later, so a profile span of the newest
+    # sample still runs past it.
+    recent = history.answer(f"since={int(now) - FRESH_SECONDS}", now + SAMPLE_INTERVAL)
+    newest = recent["newest_t"]
+    ups = [up for up in recent["series"]["up"] if up is not None]
+    if newest is not None and now - newest <= FRESH_SECONDS and ups:
+        spans = recent["profiles"]
+        return (spans[-1][2] if spans and spans[-1][1] > newest else None), not ups[-1]
+    states = model_states(settings)
+    if states is None:
+        return None, True
+    loaded = sorted(name for name, state in states.items() if state == "loaded" and PROFILE_NAME_RE.fullmatch(name))
+    return (loaded[0] if loaded else None), False
+
+
+def page_range(query: str) -> str:
+    """The history range a page URL names (`?range=24h`), else the default."""
+    asked = urllib.parse.parse_qs(query).get("range", [""])[0]
+    return asked if asked in RANGES else DEFAULT_RANGE
 
 
 def stats_server(
@@ -33,19 +61,16 @@ def stats_server(
     port: int,
     selection: Filter | None = None,
     *,
-    gpu_command: list[str] | None = None,
     history: History | None = None,
 ) -> ThreadingHTTPServer:
     """The page on 127.0.0.1:`port`, re-reading the transcripts (through
-    `selection`) and the rendered profiles on every request, `/live`, the
-    samples of the model server, and `/history`, its history from the
-    metrics collector's day files. Only the server's own loopback `Host`
-    names are answered, so a page on another site cannot use the browser's
-    name resolution to reach it; without CORS headers the response body
-    stays unreadable cross-origin either way."""
-    sampler = LiveSampler(settings, gpu_command=gpu_command)
+    `selection`) and the rendered profiles on every request, and
+    `/history`, the model server's history from the metrics collector's
+    day files. Only the server's own loopback `Host` names are answered, so
+    a page on another site cannot use the browser's name resolution to
+    reach it; without CORS headers the response body stays unreadable
+    cross-origin either way."""
     history = history or History(settings.metrics_dir)
-    api = settings.service_url.partition("://")[2]
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_arguments) -> None:
@@ -76,23 +101,15 @@ def stats_server(
                 except QueryError as error:
                     return self.refuse(400, str(error))
                 return self.answer(200, json.dumps(body).encode("utf-8"), "application/json")
-            if path == "/live":
-                body = {"api": api, "samples": [asdict(s) for s in sampler.snapshot()]}
-                return self.answer(200, json.dumps(body).encode("utf-8"), "application/json")
             if path != "/":
                 return self.refuse(404, "the stats page is at /")
             try:
-                # The page's verdict is about the profile the last sample saw
-                # loaded; the snapshot scrapes only when one is due anyway.
-                samples = sampler.snapshot()
+                loaded, down = loaded_profile(settings, history, time.time())
                 page = html(
                     read_sessions(settings.agents_dir, selection),
-                    live=api,
                     selection=selection,
                     slots=rendered_slots(settings.build_dir),
-                    loaded=samples[-1].model if samples else None,
-                    gpu=gpu_command is not None,
-                    down=bool(samples) and not samples[-1].up,
+                    served=Served(loaded, down, page_range(query), settings.dashboard, settings.device),
                 )
             except TokenCrateError as error:
                 return self.refuse(503, str(error))
@@ -107,8 +124,7 @@ def stats_server(
 def serve(settings: Settings, port: int, selection: Filter | None = None) -> int:
     """Serve until interrupted; Ctrl-C, SIGHUP, or SIGTERM stop it."""
     history = History(settings.metrics_dir)
-    gpu_command = nvidia_smi_command(settings.uses("nvidia"))
-    with stats_server(settings, port, selection, gpu_command=gpu_command, history=history) as server:
+    with stats_server(settings, port, selection, history=history) as server:
         print(f"Serving the stats page at http://127.0.0.1:{server.server_address[1]}/ (Ctrl-C stops it)")
         # The day files are read in the background, so a long range
         # answers from memory once that is done.

@@ -1,17 +1,21 @@
 """The stats report as a self-contained HTML page.
 
-`html` renders the `tables.build_tables` aggregation as one page: stat
-tiles, a context distribution chart, and the report's tables, with no
+`html` renders the `tables.build_tables` aggregation as one page with no
 external scripts, styles, or fonts, so the saved file works from
-`file://`. The page skeleton, stylesheet, and chart script are the assets
-under `pages/` beside this module; the chart is drawn by uPlot, inlined
-from the hash-pinned files under `pages/vendor/`. The skeleton is a
+`file://`. The page skeleton, stylesheet, and scripts are the assets under
+`pages/` beside this module; the charts are drawn by uPlot, inlined from
+the hash-pinned files under `pages/vendor/`. The skeleton is a
 `string.Template` whose slots receive only finished, pre-escaped HTML -
 every transcript-supplied string is escaped at the call site that formats
-it, and the JSON data island carries only trusted agent labels and
-numbers, with `</` escaped. The served page adds a verdict on the loaded
-profile and the live panel, whose script polls the server's `/live`
-endpoint.
+it, and the JSON data island carries only profile names from the rendered
+configuration and numbers, with `</` escaped.
+
+The saved page is the Usage band alone. The served page (`Served`) puts a
+sticky header with the status line, the history range, and the band links
+above three bands: Now (the last 60 s of the metrics collector's samples
+and the verdict on the loaded profile), History (the selected range), and
+Usage. Its script reads `/history` and fetches the page again every 60 s
+to replace the Usage band and the verdict in place.
 """
 
 from __future__ import annotations
@@ -23,18 +27,33 @@ import math
 import re
 import time
 from collections import Counter
+from dataclasses import dataclass
 from importlib.resources import files
 from string import Template
 
 from .. import TokenCrateError
-from ..agenthome import AGENTS
-from .live import LIVE_INTERVAL, LIVE_SAMPLES
-from .report import meta_text
+from .history import DEFAULT_RANGE, RANGES, bucket_for
+from .report import RECENT_HOURS, counts_text, since_text
 from .tables import DEFINITIONS, build_tables, fit_verdict, percentile, share
 from .transcripts import Filter, Request, Session
 
-# How often the served page asks the browser to reload it.
-REFRESH_SECONDS = 60
+# How often the served page reads the transcripts again, in seconds.
+USAGE_SECONDS = 60
+RANGE_LABELS = {"15m": "15 min", "1h": "1 h", "6h": "6 h", "24h": "24 h", "7d": "7 d", "30d": "30 d", "90d": "90 d"}
+
+
+@dataclass(frozen=True)
+class Served:
+    """What only the served page knows: the profile the verdict judges
+    (`loaded`) and whether the model server did not answer (`down`), the
+    history range in the URL, whether the metrics collector is switched
+    on, and the llama service's device."""
+
+    loaded: str | None = None
+    down: bool = False
+    range: str = DEFAULT_RANGE
+    collector: bool = False
+    device: str = ""
 
 
 @functools.cache
@@ -121,61 +140,46 @@ def slot_mark(sessions: list[Session], slots: dict[str, int], loaded: str | None
 
 def ecdf_chart(sessions: list[Session], slot: tuple[str, int] | None = None) -> str:
     """The context-per-request distribution as one figure: an ECDF step
-    line per agent, drawn by the inlined uPlot from the data island. The
-    island carries aligned arrays - one shared x axis of every plotted
-    context size, and per series the share of requests at or below each
-    of them, forward-filled (an ECDF is right-continuous, so the carried
-    value is exact) with leading zeros and the flat tail to `xmax` - and
-    the reference marks: the compaction p50 and `slot`. The axis extends
-    to a slot up to twice the largest context; a roomier slot is marked at
-    the right edge instead, so the distribution keeps its width. Without
-    a request the figure is an empty axis of one tick."""
-    series = []
-    for slot_index, agent in enumerate(AGENTS, start=1):
-        requests = [request for session in sessions if session.agent == agent for request in session.requests]
-        if requests:
-            series.append({"label": agent, "slot": slot_index, "points": ecdf_points(requests)})
-    largest = max((point[0] for entry in series for point in entry["points"]), default=0)
+    line drawn by the inlined uPlot from the data island. The island
+    carries aligned arrays - the x axis of every plotted context size, and
+    the share of requests at or below each of them, forward-filled (an
+    ECDF is right-continuous, so the carried value is exact) with leading
+    zeros and the flat tail to `xmax` - and the reference marks: the
+    compaction p50 and `slot`, each with a short label for a narrow chart.
+    The axis extends to a slot up to twice the largest context; a roomier
+    slot is marked at the right edge instead, so the distribution keeps
+    its width. Without a request the figure is an empty axis of one tick."""
+    requests = [request for session in sessions for request in session.requests]
+    points = ecdf_points(requests) if requests else []
+    largest = max((point[0] for point in points), default=0)
     marks = []
     compactions = [tokens for session in sessions for tokens in session.compaction_tokens]
     if compactions:
-        marks.append({"label": "compaction p50", "value": percentile(compactions, 0.5)})
+        marks.append({"label": "compaction p50", "short": "compaction", "value": percentile(compactions, 0.5)})
     if slot is not None:
-        marks.append({"label": slot[0], "value": slot[1], "beyond": slot[1] > 2 * largest})
+        marks.append({"label": slot[0], "short": "slot", "value": slot[1], "beyond": slot[1] > 2 * largest})
     span = max(largest, slot[1]) if slot is not None and slot[1] <= 2 * largest else largest
     tick = 8192
     while span > 8 * tick:
         tick *= 2
     xmax = max(tick, math.ceil(span / tick) * tick)
-    columns = sorted({0, xmax, *(value for entry in series for value, _ in entry["points"])})
-    for entry in series:
-        points, filled, index, value = entry.pop("points"), [], 0, 0.0
-        for column in columns:
-            while index < len(points) and points[index][0] <= column:
-                value = points[index][1]
-                index += 1
-            filled.append(value)
-        entry["values"] = filled
+    columns = sorted({0, xmax, *(value for value, _ in points)})
+    values, index, value = [], 0, 0.0
+    for column in columns:
+        while index < len(points) and points[index][0] <= column:
+            value = points[index][1]
+            index += 1
+        values.append(value)
 
-    # The island holds only the AGENTS labels, profile names from the
-    # maintainer's rendered configuration, and numbers; the "</" escape
-    # keeps a future transcript-supplied string from closing the tag.
-    data = {"xmax": xmax, "tick": tick, "x": columns, "series": series, "marks": marks}
+    # The island holds only profile names from the maintainer's rendered
+    # configuration and numbers; the "</" escape keeps a future
+    # transcript-supplied string from closing the tag.
+    data = {"xmax": xmax, "tick": tick, "x": columns, "values": values, "marks": marks}
     island = json.dumps(data).replace("</", "<\\/")
-    legend = "".join(
-        f'<span><span class="key" style="border-top-color: var(--series-{entry["slot"]})"></span>'
-        f"{html_text.escape(entry['label'])}</span>"
-        for entry in series
-    )
-    caption = "How many requests would fit in a context of a given size"
-    if len(series) == 1:
-        caption += f" ({html_text.escape(series[0]['label'])})"
-        legend = ""
     return (
         '<figure id="context">\n'
-        f"<figcaption>{caption}</figcaption>\n"
-        + (f'<div class="legend">{legend}</div>\n' if legend else "")
-        + '<div id="ecdf" role="img" tabindex="0" '
+        "<figcaption>How many requests would fit in a context of a given size</figcaption>\n"
+        '<div id="ecdf" role="img" tabindex="0" '
         'aria-label="Share of requests that fit at each context size; the arrow keys move the readout, '
         'and the Requests table carries the numbers"></div>\n'
         '<div id="tooltip"></div>\n'
@@ -185,9 +189,9 @@ def ecdf_chart(sessions: list[Session], slot: tuple[str, int] | None = None) -> 
 
 
 def verdict(sessions: list[Session], slots: dict[str, int], loaded: str | None, down: bool = False) -> str:
-    """The served page's lead: whether the loaded profile's slot fits the
-    report's requests, in words, with a status glyph and colour beside them;
-    `down` says the model server did not answer the last poll."""
+    """The Now band's last line: whether the loaded profile's slot fits the
+    report's requests, in words, with a status mark beside them; `down`
+    says the model server did not answer."""
     if loaded not in slots:
         if down:
             text = "Model server not reachable; "
@@ -196,111 +200,196 @@ def verdict(sessions: list[Session], slots: dict[str, int], loaded: str | None, 
         else:
             text = "No profile loaded; "
         return (
-            '<section class="verdict" data-status="none"><span class="dot" aria-hidden="true"></span>'
-            f"{text}the Profile fit table judges every rendered profile.</section>"
+            '<p class="verdict" id="verdict" data-status="none"><span class="dot" aria-hidden="true"></span>'
+            f"{text}the Profile fit table judges every rendered profile.</p>"
         )
     over, _, fits = fit_verdict(sessions, slots[loaded])
     total = sum(len(session.requests) for session in sessions)
     if fits:
-        status, glyph, text = "good", "✓", "every request fit"
+        status, glyph, text = "good", "✓", "every request in the usage report fits"
     else:
         status, glyph, text = (
             "critical",
             "✕",
-            f"{over:,} of {total:,} requests ({share(over, total)}) would not fit",
+            f"{over:,} of {total:,} requests in the usage report ({share(over, total)}) would not fit",
         )
     return (
-        f'<section class="verdict" data-status="{status}"><span class="dot" aria-hidden="true">{glyph}</span>'
-        f"<b>{html_text.escape(loaded)}</b> (slot {slots[loaded]:,} tokens, loaded): {text}</section>"
+        f'<p class="verdict" id="verdict" data-status="{status}"><span class="dot" aria-hidden="true">{glyph}</span>'
+        f"<span><b>{html_text.escape(loaded)}</b> (slot {slots[loaded]:,} tokens, loaded): {text}.</span></p>"
     )
 
 
-def live_panel(api: str, gpu: bool) -> str:
-    """The served page's live panel: one script that builds the panel and
-    polls `/live` at the sampler's pace and charts the window its ring
-    holds; `api` (host:port of the model server, as `server.stats_server`
-    derives it) names what is polled when it cannot be reached, and `gpu`
-    says whether the server runs a GPU query at all (without one the panel
-    shows no GPU tiles)."""
+def points_text(range_name: str) -> str:
+    """The history's resolution for a preset range, as the server buckets it."""
+    bucket = bucket_for(RANGES[range_name])
+    unit = f"{bucket // 3600}-h" if bucket % 3600 == 0 else f"{bucket // 60}-min" if bucket % 60 == 0 else f"{bucket}-s"
+    return f"{unit} points"
+
+
+def header(links: list[tuple[str, str]], served: Served | None) -> str:
+    """The sticky header: the title and the section links; on the served
+    page also the status line, the range control, and the band links."""
+    sub = "".join(f'<a class="sub" href="#{anchor}">{label}</a>' for label, anchor in links)
+    if served is None:
+        return (
+            '<header class="top"><div class="bar"><h1>TokenCrate stats</h1>'
+            f'<nav aria-label="Sections">{sub}</nav></div></header>'
+        )
+    radios = "".join(
+        f'<label><input type="radio" name="range" value="{name}"{" checked" if name == served.range else ""}>'
+        f"<span>{label}</span></label>"
+        for name, label in RANGE_LABELS.items()
+    )
+    options = "".join(
+        f'<option value="{name}"{" selected" if name == served.range else ""}>{label}</option>'
+        for name, label in RANGE_LABELS.items()
+    )
     return (
-        '<script id="live-script" '
-        f'data-api="{html_text.escape(api)}" data-interval="{int(LIVE_INTERVAL * 1000)}" '
-        f'data-window="{LIVE_SAMPLES * LIVE_INTERVAL:.0f}" data-gpu="{int(gpu)}">\n'
-        f"{asset('live.js')}</script>"
+        '<header class="top"><div class="bar">\n'
+        "<h1>TokenCrate stats</h1>\n"
+        '<p class="status" id="status" data-state="loading"><span class="dot" aria-hidden="true"></span>'
+        '<span id="status-text">Reading the newest samples…</span></p>\n'
+        '<fieldset class="range" id="range"><legend>History range</legend>'
+        f'<div class="segments">{radios}</div>'
+        f'<select id="range-select" aria-label="History range">{options}</select></fieldset>\n'
+        '<nav aria-label="Sections"><a href="#now">Now</a><a href="#history" id="history-link">History</a>'
+        f'<a href="#usage">Usage</a><span class="sep" aria-hidden="true"></span>{sub}</nav>\n'
+        '</div></header>\n<div class="visually-hidden" role="status" id="announce"></div>'
+    )
+
+
+def now_band(verdict_html: str, gpu: bool) -> str:
+    """The Now band's frame: four cells (three without a GPU) that the
+    script fills, each with a skeleton until the first answer, the notice
+    that replaces them in a state without numbers, and the verdict."""
+    cells = [
+        ("generation", "Generated tokens/s", " lead"),
+        ("prompt", "Prompt tokens/s", ""),
+        ("requests", "Requests", ""),
+    ] + ([("gpu", "GPU memory", "")] if gpu else [])
+    body = "".join(
+        f'<div class="cell{extra}" data-cell="{name}"><div class="label">{label}</div>'
+        '<div class="value"><span class="skeleton"></span></div><div class="note">Reading samples…</div>'
+        + ('<div class="meter" aria-hidden="true"><i></i></div>' if name == "gpu" else "")
+        + "</div>"
+        for name, label, extra in cells
+    )
+    return (
+        '<section class="band" id="now" aria-labelledby="now-h">\n'
+        '<h2 id="now-h">Now <small>last 60 s · updates every 5 s</small></h2>\n'
+        f'<div class="now" id="now-cells" aria-busy="true">{body}</div>\n'
+        '<div class="notice" id="now-notice" hidden></div>\n'
+        f"{verdict_html}\n</section>"
+    )
+
+
+def history_band(range_name: str) -> str:
+    """The History band's frame: the range and its resolution, the line
+    the script fills with the range's coverage or its state, and the
+    notice for an error, with a Retry button."""
+    return (
+        '<section class="band" id="history" aria-labelledby="history-h">\n'
+        f'<h2 id="history-h">History <small id="history-scope">last {RANGE_LABELS[range_name]} · '
+        f"{points_text(range_name)}</small></h2>\n"
+        '<p class="takeaway" id="history-summary"></p>\n'
+        '<p class="takeaway" id="history-gpu" hidden></p>\n'
+        '<div class="notice" id="history-notice" hidden></div>\n'
+        '<div id="history-charts"></div>\n</section>'
+    )
+
+
+def usage_band(
+    sessions: list[Session], selection: Filter | None, slots: dict[str, int], loaded: str | None, served: bool
+) -> tuple[str, list[tuple[str, str]]]:
+    """The Usage band and the links to its sections: a heading naming the
+    `--since` scope, three figures, the context chart, the tables, and the
+    definitions."""
+    tables = build_tables(sessions, slots)
+    requests = next(table for table in tables if table.title == "Requests")
+    totals = dict(zip(requests.header, requests.rows[0], strict=True)) if requests.rows else {}
+    cutoff = time.time() - RECENT_HOURS * 3600
+    recent = sum(session.last_at is not None and session.last_at >= cutoff for session in sessions)
+    figures = (
+        ("Cache-read share", totals.get("Cache-read share", "-")),
+        ("Requests over 32K", totals.get("over 32K", "-")),
+        (f"Sessions in the last {RECENT_HOURS} h", f"{recent:,}"),
+    )
+    links = [("Context", "context"), ("Profile fit", "profile-fit")]
+    sections = []
+    for table in tables:
+        anchor = slug(table.title)
+        if table.title != "Profile fit":
+            links.append((table.title.split(" ")[0], anchor))
+        sections.append(f'<h3 id="{anchor}">{html_text.escape(table.title)}</h3>')
+        if not table.rows:
+            sections.append(f"<p>{prose(table.empty_note)}</p>")
+            continue
+        label = html_text.escape(table.title)
+        sections.append(f'<div class="scroll" role="region" tabindex="0" aria-label="{label}">')
+        sections.append("<table>")
+        sections.append("<thead><tr>" + "".join(tags("th", table.header, table.numeric)) + "</tr></thead>")
+        sections.append("<tbody>")
+        sections += ["<tr>" + "".join(tags("td", row, table.numeric, table.header)) + "</tr>" for row in table.rows]
+        sections.append("</tbody>")
+        sections.append("</table>")
+        sections.append("</div>")
+    links.append(("Definitions", "definitions"))
+    read_at = f'<span class="read-at"> · read {time.strftime("%H:%M")}</span>' if served else ""
+    band = (
+        '<section class="band" id="usage" aria-labelledby="usage-h">\n'
+        f'<h2 id="usage-h">Usage <small>from the agent transcripts · {html_text.escape(counts_text(sessions))} · '
+        f"{html_text.escape(since_text(selection))}{read_at}</small></h2>\n"
+        '<p class="figures">'
+        + "".join(f"<span>{label} <b>{html_text.escape(value)}</b></span>" for label, value in figures)
+        + "</p>\n"
+        + ecdf_chart(sessions, slot_mark(sessions, slots, loaded))
+        + "\n"
+        + "\n".join(sections)
+        + '\n<h3 id="definitions">Definitions</h3>\n<ul class="definitions">\n'
+        + "\n".join(f"<li><b>{html_text.escape(term)}</b>: {prose(text)}</li>" for term, text in DEFINITIONS)
+        + "\n</ul>\n</section>"
+    )
+    return band, links
+
+
+def served_script(served: Served) -> str:
+    """The served page's script, with the facts it cannot read from
+    `/history` on its tag: whether the collector is switched on, the
+    llama service's device, the range a URL without one shows, and how
+    often the Usage band is read again (ms)."""
+    return (
+        f'<script id="served-script" data-collector="{int(served.collector)}" '
+        f'data-device="{html_text.escape(served.device)}" data-default-range="{DEFAULT_RANGE}" '
+        f'data-usage="{USAGE_SECONDS * 1000}">\n'
+        f"{asset('served.js')}</script>"
     )
 
 
 def html(
     sessions: list[Session],
-    live: str | None = None,
     selection: Filter | None = None,
     slots: dict[str, int] | None = None,
-    loaded: str | None = None,
-    gpu: bool = False,
-    down: bool = False,
+    served: Served | None = None,
 ) -> str:
-    """The stats report as one self-contained HTML page; `live` (the model
-    server's host:port) makes it the served page: it reloads itself every
-    REFRESH_SECONDS and carries the live panel and the verdict on `loaded`,
-    the profile the server saw loaded; `selection` names the filters the
-    meta line reports; `slots` are the rendered profiles' contexts per
-    slot."""
+    """The stats report as one self-contained HTML page; `selection` names
+    the `--since` scope the Usage heading reports, `slots` are the rendered
+    profiles' contexts per slot, and `served` makes it the served page."""
     slots = slots or {}
-    tables = build_tables(sessions, slots)
-    requests = next(table for table in tables if table.title == "Requests")
-    # Its last row is the `all` row, or the one present agent's.
-    totals = dict(zip(requests.header, requests.rows[-1], strict=True))
-    tiles = (
-        ("Sessions", f"{len(sessions):,}"),
-        ("Requests", f"{int(totals['Requests']):,}"),
-        ("Cache-read share", totals["Cache-read share"]),
-        ("Requests over 32K", totals["over 32K"]),
-    )
-    sections = []
-    links = [("Context", "context"), ("Profile fit", "profile-fit")]
-    for table in tables:
-        anchor = slug(table.title)
-        if table.title != "Profile fit":
-            links.append((table.title.split(" ")[0], anchor))
-        sections.append(f'<h2 id="{anchor}">{html_text.escape(table.title)}</h2>')
-        if not table.rows:
-            sections.append(f"<p>{prose(table.empty_note)}</p>")
-            continue
-        body, foot = (table.rows[:-1], table.rows[-1:]) if table.total else (table.rows, [])
-        sections.append(f'<div class="scroll" role="region" tabindex="0" aria-label="{html_text.escape(table.title)}">')
-        sections.append("<table>")
-        sections.append("<thead><tr>" + "".join(tags("th", table.header, table.numeric)) + "</tr></thead>")
-        sections.append("<tbody>")
-        sections += ["<tr>" + "".join(tags("td", row, table.numeric, table.header)) + "</tr>" for row in body]
-        sections.append("</tbody>")
-        if foot:
-            sections.append("<tfoot><tr>" + "".join(tags("td", foot[0], table.numeric, table.header)) + "</tr></tfoot>")
-        sections.append("</table>")
-        sections.append("</div>")
-    links.append(("Definitions", "definitions"))
-    nav = "<nav>" + "".join(f'<a href="#{anchor}">{label}</a>' for label, anchor in links) + "</nav>"
-    rendered = time.strftime("%Y-%m-%d %H:%M:%S %Z")
-    footer = f"Rendered {rendered}" + (f"; the page refreshes every {REFRESH_SECONDS} s." if live else ".")
+    usage, links = usage_band(sessions, selection, slots, served.loaded if served else None, served is not None)
+    if served:
+        verdict_html = verdict(sessions, slots, served.loaded, served.down)
+        bands = "\n".join((now_band(verdict_html, served.device == "nvidia"), history_band(served.range), usage))
+        footer = ""
+    else:
+        bands = usage
+        footer = f"<footer>Rendered {time.strftime('%Y-%m-%d %H:%M:%S %Z')}.</footer>"
     return Template(asset("stats.html")).substitute(
-        refresh=f'<meta http-equiv="refresh" content="{REFRESH_SECONDS}">\n' if live else "",
         vendorstyle=asset("vendor/uPlot.min.css"),
         vendorscript=asset("vendor/uPlot.iife.js"),
         style=asset("stats.css"),
-        nav=nav,
-        meta=html_text.escape(meta_text(sessions, selection)),
+        header=header(links, served),
+        bands=bands,
         footer=footer,
-        hero=verdict(sessions, slots, loaded, down) if live else "",
-        tiles='<div class="tiles">\n'
-        + "\n".join(
-            f'<div class="tile"><div class="label">{label}</div><div class="value">{value}</div></div>'
-            for label, value in tiles
-        )
-        + "\n</div>",
-        chart=ecdf_chart(sessions, slot_mark(sessions, slots, loaded if live else None)),
-        tables="\n".join(sections),
-        definitions='<h2 id="definitions">Definitions</h2>\n<ul class="definitions">\n'
-        + "\n".join(f"<li><b>{html_text.escape(term)}</b>: {prose(text)}</li>" for term, text in DEFINITIONS)
-        + "\n</ul>",
         script=asset("stats.js"),
-        live=live_panel(live, gpu) if live else "",
+        served=served_script(served) if served else "",
     )

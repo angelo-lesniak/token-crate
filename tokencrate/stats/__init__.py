@@ -3,11 +3,10 @@
 `transcripts` reads the retained sessions into usage records, `tables`
 aggregates them for both renderers, and `report` renders the
 Markdown the CLI prints and saves; this namespace re-exports that reading
-and reporting API. The HTML page (`page`), the live sampler of the model
-server (`live`), the reader of the metrics collector's day files
-(`history`), and the loopback server of `stats --serve` (`server`) are
-imported by name, so a reader of the records pulls in none of the
-container stack.
+and reporting API. The HTML page (`page`), the reader of the metrics
+collector's day files (`history`), and the loopback server of `stats
+--serve` (`server`) are imported by name, so a reader of the records pulls
+in none of the container stack.
 """
 
 from __future__ import annotations

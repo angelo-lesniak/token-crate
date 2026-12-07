@@ -63,19 +63,17 @@ class Cursor:
 
 @dataclass(frozen=True)
 class Selection:
-    """Which transcripts: the agent's, the homes of one project or of all,
-    and the ones written to at or after `since` (epoch seconds)."""
+    """Which transcripts: the homes of one project or of all, and the ones
+    written to at or after `since` (epoch seconds)."""
 
     agents_dir: Path
-    agent: str = ""
     project: Path | None = None
     since: float | None = None
 
     def homes(self) -> list[tuple[str, Path]]:
-        agents = [self.agent] if self.agent else list(AGENTS)
         if self.project is None:
-            return [(agent, self.agents_dir / agent) for agent in agents]
-        return [(agent, self.agents_dir / agent / agent_home_name(self.project)) for agent in agents]
+            return [(agent, self.agents_dir / agent) for agent in AGENTS]
+        return [(agent, self.agents_dir / agent / agent_home_name(self.project)) for agent in AGENTS]
 
     def files(self) -> list[Path]:
         found = []
@@ -91,7 +89,7 @@ class Selection:
         when = (
             f" written since {datetime.fromtimestamp(self.since).isoformat(timespec='seconds')}" if self.since else ""
         )
-        return f"{self.agent + ' ' if self.agent else ''}transcripts {where}{when}"
+        return f"transcripts {where}{when}"
 
 
 def order(path: Path) -> tuple[str, ...]:
