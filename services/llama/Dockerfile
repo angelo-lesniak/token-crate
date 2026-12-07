@@ -23,10 +23,15 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # (ggml-org/llama.cpp issue 23111). The runtime root filesystem is read-only,
 # so the directory is removed here, once; the other images have none. The
 # build also asserts that the pulled tag still carries the llama.cpp build
-# number (-b<N>) named by the pin.
+# number (-b<N>) named by the pin, and that the build still refuses media
+# URLs (image_url) of private addresses by default: llama sits on the ui and
+# dashboard networks, and a terminal session that could make it fetch from
+# there would reach them (tests/test_project_contracts.py pins the rest).
 RUN rm -rf /usr/local/cuda*/compat \
     && ldconfig \
-    && /app/llama-server --version 2>&1 | grep -E "build ${LLAMA_CPP_TAG##*-b}([^0-9]|$)"
+    && /app/llama-server --version 2>&1 | grep -E "build ${LLAMA_CPP_TAG##*-b}([^0-9]|$)" \
+    && /app/llama-server --help 2>&1 | grep -A1 -E "^--media-allow-private-urls " \
+        | grep -F "(default: disabled, only public addresses)"
 
 # Router mode: llama-server starts without a model, reads the profile file the
 # wrapper renders and mounts at the path below, and spawns one child server

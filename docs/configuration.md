@@ -244,7 +244,8 @@ else does.
 
 [`pins.env`](../pins.env) holds the tag and digest of every image, the
 version of each agent, the Playwright version of the `browser` feature,
-and `CUDA_MIN_DRIVER_MAJOR`, the minimum NVIDIA driver major `doctor`
+the Debian Squid package of the session proxy, and
+`CUDA_MIN_DRIVER_MAJOR`, the minimum NVIDIA driver major `doctor`
 enforces; [Add a
 pin](../CONTRIBUTING.md#add-a-pin) gives the key and value rules. The
 llama.cpp server has one image per backend of the [devices](#devices)
@@ -259,10 +260,11 @@ tag and digest, and the builds check that llama.cpp, Node, and Bun
 report the versions their tags name. Images are still not bit-for-bit
 reproducible: pi's dependency tree is locked by its
 `npm-shrinkwrap.json`, but oh-my-pi's has no lockfile, and distribution
-packages change between rebuilds.
+packages other than Squid change between rebuilds.
 
-The `tokencrate/*` image tags carry the pins and, for pi, the `<digest>`
-of the feature selection, which pairs the image with its
+The `tokencrate/*` image tags carry the pins (the session proxy's only
+`NODE_TAG`, because a tag cannot hold the `+` of a Debian version) and,
+for pi, the `<digest>` of the feature selection, which pairs the image with its
 `build/agents/pi/<digest>/` directory. Checkouts on one engine share the
 images of equal pins and selections.
 
@@ -273,7 +275,8 @@ images of equal pins and selections.
    | Pin | How to find the value |
    | --- | --- |
    | `LLAMA_CPP_*_TAG`, `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG`, `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
-   | Every pin `pins check` prints as `no resolver`, and a new CUDA family or VictoriaMetrics/Grafana major | By hand: the image's repository is in its `image:` line in `compose.yaml` or its `FROM` line in the Dockerfile, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
+   | `SQUID_VERSION` | The `squid` version of the Debian release `NODE_TAG` names, from [Debian's package list](https://qa.debian.org/madison.php?package=squid); the session proxy's build fails once Debian's mirrors drop the pinned version |
+   | Every other pin `pins check` prints as `no resolver`, and a new CUDA family or VictoriaMetrics/Grafana major | By hand: the image's repository is in its `image:` line in `compose.yaml` or its `FROM` line in the Dockerfile, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
    | The versions a feature or UI pins | Its manifest and lockfile ([Upgrade a feature](features.md#upgrade-a-feature)); `PLAYWRIGHT_VERSION` moves with the `browser` feature's |
 
    Update an image's tag and digest together; changing only the tag leaves
@@ -291,6 +294,7 @@ images of equal pins and selections.
    | Every pin | `bash tests/static.sh` and `python3 tests/integration.py` |
    | `LLAMA_CPP_*_TAG` | The [NVIDIA host baseline](validation.md#nvidia-host-baseline); the [router observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on); for weights whose gate the new build opens, their profiles' fallback ladder with `smoke` and `bench`; one chat request on a vision profile with an `image_url` that names an address, which must answer with an error ([What leaves the machine](privacy.md#what-leaves-the-machine)) |
    | `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` (with each `--features` selection you use) and `bash bin/tokencrate smoke --agent omp`; for `NODE_TAG`, which also runs the UI forwarder, the dashboard's exporter, and the session proxy, also one `ui pi-web` launch, the [filtered egress check](validation.md#filtered-egress-check), and, if you use it, the dashboard |
+   | `SQUID_VERSION` | The [filtered egress check](validation.md#filtered-egress-check) |
    | `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `DCGM_EXPORTER_TAG` | `up` with `LLM_DASHBOARD=true`, then open Grafana |
    | `HINDSIGHT_TAG` | `up` with `LLM_MEMORY_SERVER=true`, then an `agent pi --features hindsight --memory project` session |
    | `PLAYWRIGHT_VERSION` | `bash bin/tokencrate smoke --agent pi --features browser` |

@@ -34,6 +34,7 @@ PINS = {
     "NODE_DIGEST": "b" * 64,
     "BUN_TAG": "1.4.2-slim",
     "BUN_DIGEST": "c" * 64,
+    "SQUID_VERSION": "6.13-2+deb13u4",
     "VICTORIAMETRICS_TAG": "v1.152.0",
     "VICTORIAMETRICS_DIGEST": "d" * 64,
     "GRAFANA_TAG": "13.2.2",
@@ -385,6 +386,7 @@ class ReportTests(unittest.TestCase):
                 "omp",
                 "node",
                 "bun",
+                "squid",
                 "victoriametrics",
                 "grafana",
                 "dcgm-exporter",
@@ -432,10 +434,11 @@ class ReportTests(unittest.TestCase):
             "omp: 18.1.18 (latest eligible)\n"
             "node: 24.21.0-trixie-slim (latest eligible)\n"
             "bun: 1.4.2-slim (latest eligible)\n"
-            "victoriametrics: v1.152.0 (latest eligible)\n"
-            "grafana: 13.2.2 (latest eligible)\n"
             # The pins without a resolver are rows too, so the coverage of
             # the check is its output.
+            "squid: 6.13-2+deb13u4 (no resolver; look it up by hand)\n"
+            "victoriametrics: v1.152.0 (latest eligible)\n"
+            "grafana: 13.2.2 (latest eligible)\n"
             "dcgm-exporter: 4.6.1-4.8.4 (no resolver; look it up by hand)\n"
             "playwright: 1.65.0 (latest eligible)\n"
             "cuda-min-driver-major: 580 (no resolver; look it up by hand)\n"
@@ -576,7 +579,7 @@ class ReportTests(unittest.TestCase):
             mock.patch.dict(checkpins.RESOLVERS, {"node": resolver}, clear=True),
             self.assertRaisesRegex(
                 TokenCrateError,
-                "unknown pin component 'rust'; choose from: llama-cpp, pi, omp, node, bun, "
+                "unknown pin component 'rust'; choose from: llama-cpp, pi, omp, node, bun, squid, "
                 "victoriametrics, grafana, dcgm-exporter, playwright, cuda-min-driver-major, all",
             ),
         ):

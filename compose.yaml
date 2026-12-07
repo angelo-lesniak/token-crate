@@ -491,6 +491,7 @@ services:
       args:
         NODE_TAG: "${NODE_TAG:?pin it in pins.env}"
         NODE_DIGEST: "${NODE_DIGEST:?pin it in pins.env}"
+        SQUID_VERSION: "${SQUID_VERSION:?pin it in pins.env}"
     profiles: ["session-proxy"]
     <<: *hardened
     pids_limit: 64

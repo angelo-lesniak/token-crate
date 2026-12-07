@@ -330,8 +330,43 @@ class ProjectContractTests(unittest.TestCase):
             f"services/llama/Dockerfile must boot /etc/tokencrate/{profiles.CONFIG_FILE_NAME}",
         )
 
+    def test_llama_server_refuses_media_urls_of_private_addresses(self) -> None:
+        """Pins llama-server's refusal of media URLs (image_url) that point
+        to private addresses: llama sits on `ui` and `dashboard` as well as
+        `agents` and downloads a chat request's image URLs itself, so that
+        refusal alone keeps a terminal session off those networks. It is the
+        default of `--media-allow-private-urls` (and of the MCP proxy's
+        `--ui-mcp-proxy-allow-private-urls`) in b12826, read from its --help.
+        Pinned: no Compose file, llama Dockerfile line, or rendered models.ini
+        sets either switch or its LLAMA_ARG_ variable, and [server.extra]
+        cannot pass one; the build pin stays at b12826 or later; and the
+        image build fails when --help stops saying the default is disabled
+        (services/llama/Dockerfile), which catches an upstream change on a
+        bump. No runtime test sends a private media URL: that needs a
+        projector loaded."""
+        private_urls = re.compile(r"allow[-_]private[-_]urls", re.IGNORECASE)
+        for relative in COMPOSE_FILES:
+            for text in walk_strings(load_yaml(relative)):
+                self.assertNotRegex(text, private_urls, f"{relative} lets llama-server fetch private addresses")
+        # Every instruction counts (ARG, ENV, CMD, RUN, ENTRYPOINT); comment
+        # lines do not, and the help check below is the one allowed mention.
+        lines = read_text("services/llama/Dockerfile").splitlines()
+        dockerfile = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+        for help_check in (
+            '--help 2>&1 | grep -A1 -E "^--media-allow-private-urls "',
+            'grep -F "(default: disabled, only public addresses)"',
+        ):
+            self.assertIn(help_check, dockerfile)
+            dockerfile = dockerfile.replace(help_check, "")
+        self.assertNotRegex(dockerfile, private_urls, "the llama Dockerfile lets llama-server fetch private addresses")
+        self.assertEqual([key for key in profiles.EXTRA_KEYS if private_urls.search(key)], [])
+        configuration = profiles.load(PROJECT_ROOT / "config", 0)
+        rendered = [profiles.RenderedProfile(profile, True, [], "") for profile in configuration.profiles]
+        self.assertNotRegex(profiles.build_config(rendered, configuration.weights_catalog, ""), private_urls)
+        self.assertGreaterEqual(env.pinned_llama_build(env.load_pins(PROJECT_ROOT / "pins.env")), 12826)
+
     def test_pins_env_is_the_only_place_a_pinned_value_lives(self) -> None:
-        for dockerfile in ("services/llama/Dockerfile", "services/agents/Dockerfile"):
+        for dockerfile in ("services/llama/Dockerfile", "services/agents/Dockerfile", "services/egress/Dockerfile"):
             text = read_text(dockerfile)
             for key in sorted(BUILD_PIN_KEYS):
                 default = re.search(rf"^ARG {re.escape(key)}=.*$", text, re.MULTILINE)
@@ -345,6 +380,16 @@ class ProjectContractTests(unittest.TestCase):
             for value in compose_strings:
                 for match in pattern.finditer(value):
                     self.assertFalse(match.group(1), f"pinned value {key} has a duplicate Compose default ({value})")
+
+    def test_the_session_proxy_installs_the_pinned_squid(self) -> None:
+        # squid requires squid-common at its own version or newer, so both
+        # are pinned; apt refuses a version the mirrors do not serve.
+        build = load_yaml("compose.yaml")["services"][SESSION_PROXY]["build"]
+        self.assertEqual(build["dockerfile"], "services/egress/Dockerfile")
+        self.assertEqual(build["args"]["SQUID_VERSION"], "${SQUID_VERSION:?pin it in pins.env}")
+        self.assertIn(
+            'squid="${SQUID_VERSION}" squid-common="${SQUID_VERSION}"', read_text("services/egress/Dockerfile")
+        )
 
     def test_each_backend_builds_the_one_llama_image_from_its_own_pins(self) -> None:
         # compose.yaml builds both model services from the CPU pins, and each
