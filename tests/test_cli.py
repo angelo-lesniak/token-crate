@@ -899,10 +899,6 @@ class CliTests(unittest.TestCase):
                 ("agent", "pi", "--cloud", "all", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project),
                 "--profile names a local profile, and LLM_MODEL_SERVER is false; omit it",
             ),
-            (
-                ("agent", "pi", "--cloud", "all", "--features", "hindsight", "--memory", "project", "--dir", project),
-                "the hindsight feature needs the memory server",
-            ),
         ):
             with self.subTest(arguments=arguments):
                 self.expect_failure(message, *arguments, **off)

@@ -137,8 +137,7 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     hash of the rendered models.ini travels as a container label, so
     Compose recreates the container when the file changed and keeps it
     otherwise. With LLM_DASHBOARD=true the dashboard services follow, and
-    with LLM_MEMORY_SERVER=true the memory server, and with
-    LLM_JUDGE_SERVER=true the judge service. The stack lock covers
+    with LLM_JUDGE_SERVER=true the judge service. The stack lock covers
     the Compose `up` calls and the stack record only: the image build is
     content-addressed and the readiness wait polls, so a `down` meanwhile
     removes the container and the wait reports that."""
@@ -149,10 +148,6 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         if settings.dashboard_port == settings.port:
             raise TokenCrateError("LLM_DASHBOARD_PORT must differ from LLM_PORT")
         engine.require_port("grafana", settings.dashboard_port)
-    if settings.memory_server and not settings.default_profile:
-        raise TokenCrateError(
-            "LLM_MEMORY_SERVER needs LLM_DEFAULT_PROFILE, the profile the memory server extracts with"
-        )
     if shares_memory(settings) and not settings.default_profile:
         raise TokenCrateError(
             "LLM_JUDGE_SERVER needs LLM_DEFAULT_PROFILE, the profile doctor and up keep room for the judge beside"
@@ -195,10 +190,6 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         with engine.lock("up"):
             engine.require_port("grafana", settings.dashboard_port)
             start_dashboard(settings, engine)
-    if settings.memory_server:
-        with engine.lock("up"):
-            engine.compose("up", "--no-build", "--detach", "hindsight", compose_profiles=("memory",))
-        print(f"Memory server started for agent pi --memory (its database is under {settings.agents_dir}/hindsight)")
     if settings.judge_server:
         with engine.lock("up"):
             remove_stopped(engine, "judge")
@@ -312,7 +303,7 @@ def require_isolated_networks(engine: Engine) -> None:
     itself, which creates the network again."""
     again = "up" if engine.settings.model_server else "start the session again"
     rebuild = f"Run: bash bin/tokencrate down, then {again}"
-    for network in ("agents", "ui", "dashboard", "memory", "filtered", "model"):
+    for network in ("agents", "ui", "dashboard", "filtered", "model"):
         document = engine.network_document(network, missing_ok=True)
         if document is None:
             continue

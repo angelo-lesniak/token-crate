@@ -224,7 +224,7 @@ elif first in ("image", "build", "run", "exec", "stop", "rm", "logs"):
         listening = "".join(
             f"Accepting {'reverse-proxy ' if port != 3128 else ''}HTTP Socket connections at conn{port} "
             f"local=[::]:{port} remote=[::] FD 12 flags=9\n"
-            for port in (8080, 8081, 8888, 3128)
+            for port in (8080, 8081, 3128)
         )
         print(os.environ.get("FAKE_ENGINE_PROXY_LOG", listening), file=sys.stderr)
 else:

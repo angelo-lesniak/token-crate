@@ -51,8 +51,6 @@ MODEL_FORWARDERS = ("llama-forward", "judge-forward")
 # The dashboard services: the exporter on the Node image, VictoriaMetrics, Grafana,
 # and with the GPU the DCGM exporter in its own profile.
 DASHBOARD_SERVICES = ("llama-exporter", "victoriametrics", "grafana", "gpu-exporter")
-# The memory server of the hindsight feature (Compose profile `memory`).
-MEMORY_SERVICE = "hindsight"
 # The decision model of the judge feature (Compose profile `judge`).
 JUDGE_SERVICE = "judge"
 # One per session that needs one (Compose profile `session-proxy`): the
@@ -89,7 +87,6 @@ SERVICE_KEYS = {
     "victoriametrics": HARDENED_KEYS | {"image", "profiles", "volumes", "command"},
     "grafana": HARDENED_KEYS | {"image", "profiles", "ports", "environment", "volumes"},
     "gpu-exporter": HARDENED_KEYS | {"image", "profiles", "environment"},
-    "hindsight": HARDENED_KEYS | {"image", "profiles", "shm_size", "stop_grace_period", "environment", "volumes"},
     "judge": HARDENED_KEYS
     | {
         "image",
@@ -128,7 +125,6 @@ MOUNT_TARGETS = {
     "victoriametrics": {"/etc/tokencrate/scrape.yaml", "/victoria-metrics-data"},
     "grafana": {"/etc/tokencrate/provisioning"},
     "gpu-exporter": set(),
-    "hindsight": {"/home/hindsight/.pg0"},
     "judge": {"/models"},
     SESSION_PROXY: {"/etc/tokencrate/egress"},
 }
@@ -162,23 +158,20 @@ COMPOSE_FILES = (
     "compose/docker.yaml",
     "compose/agent-egress.yaml",
     "compose/agent-llama.yaml",
-    "compose/agent-memory.yaml",
     "compose/agent-render-node.yaml",
     "compose/agent-render-group.yaml",
     "compose/agent-session.yaml",
     "compose/agent-filtered.yaml",
     "compose/agent-peers.yaml",
-    "compose/agent-relay-memory.yaml",
     "compose/session-proxy.yaml",
     "compose/session-proxy-offline.yaml",
 )
 # The internal networks: agents and the model; the browser UI, the model, and
-# the forwarder; the dashboard services and the model; the memory server and
-# the sessions with a route out that asked for it; the filtered sessions
+# the forwarder; the dashboard services and the model; the filtered sessions
 # that keep their peers; the model services and their forwarders.
 # ui-publish carries the forwarder's published port alone,
 # dashboard-publish Grafana's.
-INTERNAL_NETWORKS = ("agents", "ui", "dashboard", "memory", "filtered", "model")
+INTERNAL_NETWORKS = ("agents", "ui", "dashboard", "filtered", "model")
 # The variables one agent or UI start sets, and the labels `up` and a
 # session proxy's start set: the only ones a Compose file may give a fallback, because both parsers
 # interpolate every service on every call (compose.yaml, the interpolation
@@ -530,7 +523,7 @@ class ProjectContractTests(unittest.TestCase):
         networks = compose.get("networks") or {}
         internal = {name for name, network in networks.items() if (network or {}).get("internal")}
         self.assertEqual(
-            internal, set(INTERNAL_NETWORKS), "the internal networks are agents, ui, dashboard, memory, filtered, model"
+            internal, set(INTERNAL_NETWORKS), "the internal networks are agents, ui, dashboard, filtered, model"
         )
         publish = {name for name in networks if name.endswith("-publish")}
         self.assertEqual(
@@ -546,12 +539,11 @@ class ProjectContractTests(unittest.TestCase):
                 PUBLISH_SERVICE,
                 *MODEL_FORWARDERS,
                 *DASHBOARD_SERVICES,
-                MEMORY_SERVICE,
                 JUDGE_SERVICE,
                 SESSION_PROXY,
             },
             "compose.yaml must define exactly the llama, agent, UI, port forwarder, model forwarder, dashboard, "
-            "memory, judge, and session proxy services; helpers run in-process",
+            "judge, and session proxy services; helpers run in-process",
         )
         placement = {name: set(service.get("networks") or ["default"]) for name, service in services.items()}
         for name, joined in placement.items():
@@ -594,18 +586,12 @@ class ProjectContractTests(unittest.TestCase):
         for name in AGENT_SERVICES:
             self.assertEqual(
                 neighbours(name),
-                {"llama", MEMORY_SERVICE, JUDGE_SERVICE, *AGENT_SERVICES} - {name},
-                f"a terminal agent ({name}) reaches the model, the memory and judge servers, and the other "
-                "offline sessions",
+                {"llama", JUDGE_SERVICE, *AGENT_SERVICES} - {name},
+                f"a terminal agent ({name}) reaches the model, the judge server, and the other offline sessions",
             )
         self.assertEqual(
-            neighbours(MEMORY_SERVICE),
-            {"llama", JUDGE_SERVICE, *AGENT_SERVICES},
-            "the memory server reaches the model and the offline sessions, nothing else",
-        )
-        self.assertEqual(
             neighbours(JUDGE_SERVICE),
-            {"llama", MEMORY_SERVICE, *AGENT_SERVICES, *UI_SERVICES, *MODEL_FORWARDERS},
+            {"llama", *AGENT_SERVICES, *UI_SERVICES, *MODEL_FORWARDERS},
             "the judge server shares the offline sessions' and the browser UIs' networks, and the model's",
         )
         # Its session network comes from compose/session-proxy.yaml; no
@@ -899,39 +885,6 @@ class ProjectContractTests(unittest.TestCase):
             read_only=True,
         )
 
-    def test_the_memory_server_is_hardened_pinned_offline_and_extracts_with_the_default_profile(self) -> None:
-        compose = load_yaml("compose.yaml")
-        service = self.service(compose, MEMORY_SERVICE)
-        self.assert_hardened(MEMORY_SERVICE, service)
-        self.assertEqual(service.get("profiles"), ["memory"])
-        self.assertRegex(
-            str(service.get("image")),
-            r"^ghcr\.io/vectorize-io/hindsight-api:\$\{HINDSIGHT_TAG:\?[^}]*\}@sha256:\$\{HINDSIGHT_DIGEST:\?",
-        )
-        self.assertEqual(
-            service.get("networks"),
-            ["agents", "memory"],
-            "the memory server sits on internal networks alone: its API registers webhooks to public addresses",
-        )
-        self.assertNotIn("ports", service)
-        # The image's start script gives PostgreSQL up to 60 seconds to stop.
-        self.assertEqual(service.get("stop_grace_period"), "75s")
-        environment = service.get("environment") or {}
-        for key in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
-            self.assertEqual(environment.get(key), "1", f"the memory server must set {key}=1 (its models are baked in)")
-        self.assertEqual(environment.get("HINDSIGHT_API_LLM_BASE_URL"), "http://llama:8080/v1")
-        self.assertEqual(
-            environment.get("HINDSIGHT_API_LLM_MODEL"), "${LLM_DEFAULT_PROFILE?exported by bin/tokencrate from .env}"
-        )
-        self.assertEqual(environment.get("HINDSIGHT_API_LLM_MAX_CONCURRENT"), "1")
-        self.assert_mount(
-            MEMORY_SERVICE,
-            service,
-            "/home/hindsight/.pg0",
-            "${LLM_AGENTS_DIR:?exported by bin/tokencrate from .env}/hindsight",
-            read_only=False,
-        )
-
     def test_the_judge_server_is_the_llama_server_on_the_judge_weights(self) -> None:
         compose = load_yaml("compose.yaml")
         llama, judge = self.service(compose, "llama"), self.service(compose, JUDGE_SERVICE)
@@ -1020,27 +973,6 @@ class ProjectContractTests(unittest.TestCase):
         self.assertEqual(set(overlay), {"services"})
         entry = {"extra_hosts": ["llama:${TOKENCRATE_LLAMA_ADDRESS:?set by bin/tokencrate}"]}
         self.assertEqual(overlay["services"], {name: entry for name in (*AGENT_SERVICES, "agent-ui")})
-
-    def test_the_memory_overlay_gives_one_online_session_the_server_by_address(self) -> None:
-        # The server joins no network with a route out; the session joins the
-        # server's internal network besides the one the egress or session
-        # overlay before it set (a list appends), and a hosts entry keeps the
-        # name away from the resolver of the default network.
-        overlay = load_yaml("compose/agent-memory.yaml")
-        self.assertEqual(set(overlay), {"services"})
-        self.assertEqual(
-            overlay["services"],
-            {
-                "agent-pi": {
-                    "networks": ["memory"],
-                    "extra_hosts": ["hindsight:${TOKENCRATE_MEMORY_ADDRESS:?set by bin/tokencrate}"],
-                }
-            },
-            "only a pi session joins the memory network",
-        )
-        placement = load_yaml("compose.yaml")["services"]
-        members = {name for name, service in placement.items() if "memory" in (service.get("networks") or [])}
-        self.assertEqual(members, {MEMORY_SERVICE}, "the memory network holds no service that has a route out")
 
     def test_a_device_reaches_an_agent_container_only_as_the_render_node_the_wrapper_found(self) -> None:
         # The wrapper adds the overlay only for a selection that asks for a

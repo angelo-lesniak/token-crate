@@ -260,28 +260,6 @@ class EvaluateTests(unittest.TestCase):
         )
         self.assertFalse(any("Podman" in line for line in lines))
 
-    def test_the_memory_server_needs_the_images_uid_on_docker_alone(self) -> None:
-        # Docker gives the container no passwd entry for another user, and
-        # the memory server's PostgreSQL refuses to initialise without one.
-        refused = (
-            "[fail] LLM_MEMORY_SERVER=true needs UID 1000 on Docker (yours is 1001): the memory server's embedded "
-            "PostgreSQL runs only as its image's user; use Podman or set LLM_MEMORY_SERVER=false"
-        )
-        self.assertEqual(
-            failures(evaluate(healthy_facts(engine=docker_facts(), memory_server=True, uid=1001))), [refused]
-        )
-        self.assertIn(
-            "[ok] the memory server runs as your user (UID 1000) on Docker",
-            evaluate(healthy_facts(engine=docker_facts(), memory_server=True, uid=1000)),
-        )
-        for facts in (
-            healthy_facts(engine=docker_facts(), memory_server=False, uid=1001),
-            healthy_facts(memory_server=True, uid=1001),
-        ):
-            lines = evaluate(facts)
-            self.assertEqual(failures(lines), [])
-            self.assertFalse(any("memory server" in line for line in lines))
-
     def test_docker_older_than_28_fails_the_gateway_mode_check(self) -> None:
         for version in ("27.5.1", ""):
             lines = evaluate(healthy_facts(engine=docker_facts(server_version=version)))
@@ -1072,8 +1050,8 @@ class GatherTests(unittest.TestCase):
 
     def test_gather_skips_the_gpu_probes_when_the_gpu_is_off(self) -> None:
         self.fake("nvidia-smi", FAKE_NVIDIA_SMI)
-        facts = doctor.gather(self.settings(LLM_DEVICE="cpu", LLM_MEMORY_SERVER="true", LLM_JUDGE_SERVER="true"))
-        self.assertEqual((facts.memory_server, facts.uid, facts.judge_server), (True, os.getuid(), True))
+        facts = doctor.gather(self.settings(LLM_DEVICE="cpu", LLM_JUDGE_SERVER="true"))
+        self.assertTrue(facts.judge_server)
         self.assertIsNone(facts.nvidia)
         self.assertFalse(facts.nvidia_ctk_present)
         self.assertEqual(facts.cdi_devices, [])

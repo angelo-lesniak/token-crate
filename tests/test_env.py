@@ -255,7 +255,6 @@ class SettingsTests(unittest.TestCase):
     def test_the_wrappers_switches_accept_eight_words_and_refuse_the_rest(self) -> None:
         for word, expected in (("1", True), ("YES", True), (" on ", True), ("0", False), ("No", False), ("off", False)):
             self.assertEqual(env.load(self.tmp, {"LLM_DASHBOARD": word}).dashboard, expected, word)
-            self.assertEqual(env.load(self.tmp, {"LLM_MEMORY_SERVER": word}).memory_server, expected, word)
             self.assertEqual(env.load(self.tmp, {"LLM_JUDGE_SERVER": word}).judge_server, expected, word)
         for key in env.BOOLEAN_KEYS:
             with self.assertRaisesRegex(
@@ -271,7 +270,7 @@ class SettingsTests(unittest.TestCase):
         self.assertFalse(settings.model_server)
         # No llama service runs on LLM_DEVICE, so doctor probes no GPU for it.
         self.assertFalse(settings.uses(settings.device))
-        for key in ("LLM_JUDGE_SERVER", "LLM_MEMORY_SERVER", "LLM_DASHBOARD"):
+        for key in ("LLM_JUDGE_SERVER", "LLM_DASHBOARD"):
             with self.subTest(key=key):
                 with self.assertRaisesRegex(
                     TokenCrateError,
@@ -332,13 +331,8 @@ class SettingsTests(unittest.TestCase):
                 Path("build/agents/pi"),
                 Path("reports"),
                 Path("data/dashboard/victoria"),
-                Path("data/agents/hindsight"),
             },
         )
-        # The memory server's database is created with the agent homes and
-        # bound into the memory server alone.
-        self.assertTrue(by_label["the memory server's database"].created_by_init)
-        self.assertEqual(by_label["the memory server's database"].path, settings.agents_dir / "hindsight")
 
     def test_symlinked_env_file_is_refused(self) -> None:
         (self.tmp / "real.env").write_text("LLM_PORT=1\n")
@@ -366,14 +360,19 @@ class SettingsTests(unittest.TestCase):
 
     def test_env_keys_missing_from_the_example_file_are_reported(self) -> None:
         # A key that nothing reads would otherwise be silent; a commented-out
-        # key of the example (HF_TOKEN) counts as listed.
-        self.write_env("LLM_PORT=4210\nHF_TOKEN=secret\nLLM_BIND_ADDRESS=0.0.0.0\nLLM_ALLOW_REMOTE=true\n")
+        # key of the example (HF_TOKEN) counts as listed. A removed setting
+        # (LLM_MEMORY_SERVER) is one of them.
+        self.write_env(
+            "LLM_PORT=4210\nHF_TOKEN=secret\nLLM_BIND_ADDRESS=0.0.0.0\nLLM_ALLOW_REMOTE=true\nLLM_MEMORY_SERVER=true\n"
+        )
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
-            env.load(self.tmp, {})
+            settings = env.load(self.tmp, {})
         self.assertEqual(
             stderr.getvalue(),
-            "TokenCrate: .env: keys not listed in .env.example are ignored: LLM_ALLOW_REMOTE, LLM_BIND_ADDRESS\n",
+            "TokenCrate: .env: keys not listed in .env.example are ignored: "
+            "LLM_ALLOW_REMOTE, LLM_BIND_ADDRESS, LLM_MEMORY_SERVER\n",
         )
+        self.assertNotIn("LLM_MEMORY_SERVER", settings.subprocess_env())
 
 
 if __name__ == "__main__":

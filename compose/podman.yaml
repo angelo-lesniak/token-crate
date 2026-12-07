@@ -15,7 +15,6 @@ services:
   victoriametrics: *keep-id
   grafana: *keep-id
   gpu-exporter: *keep-id
-  hindsight: *keep-id
   judge: *keep-id
   judge-forward: *keep-id
   session-proxy: *keep-id

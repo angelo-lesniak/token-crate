@@ -90,20 +90,19 @@ class EngineTests(unittest.TestCase):
         )
         self.assertNotIn("compose/llama-", trace)
         self.assertNotIn("compose/docker.yaml", trace)
-        self.assertNotIn("compose/agent-memory.yaml", trace)
+        self.assertNotIn("compose/agent-peers.yaml", trace)
         # The overlays come in the order the start chose: a later one
         # replaces or appends to the networks an earlier one set.
         trace = podman.compose(
             "ps",
             compose_profiles=("agent-pi",),
-            overlays=("agent-session", "agent-filtered", "agent-memory"),
-            TOKENCRATE_MEMORY_ADDRESS="10.89.3.2",
+            overlays=("agent-session", "agent-filtered", "agent-peers"),
             TOKENCRATE_SESSION_NETWORK="tokencrate_session-agent-x",
             capture=True,
         ).stdout
         self.assertIn(
             "--file compose/agent-session.yaml --file compose/agent-filtered.yaml "
-            "--file compose/agent-memory.yaml --profile agent-pi",
+            "--file compose/agent-peers.yaml --profile agent-pi",
             trace,
         )
 

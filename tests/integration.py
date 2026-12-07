@@ -57,7 +57,7 @@ SELECTIONS = (
     "coding,debug,dotnet,web,browser",
     "coding,debug,odin",
     "coding,guard,judge,todo,mcp,search",
-    "roles,memory,hindsight,metrics",
+    "roles,memory,metrics",
 )
 # The two CI jobs that own the selections: a job builds each of its
 # selections' images once, for the agent check and the pi prompt. The
@@ -65,7 +65,7 @@ SELECTIONS = (
 # and `coding,metrics` share a job, where the second prompt reuses the
 # first one's prompt cache.
 SELECTION_JOBS = {
-    "features-a": ("coding", "coding,metrics", "coding,debug,dotnet,web,browser", "roles,memory,hindsight,metrics"),
+    "features-a": ("coding", "coding,metrics", "coding,debug,dotnet,web,browser", "roles,memory,metrics"),
     "features-b": ("coding,debug,odin", "coding,guard,judge,todo,mcp,search"),
 }
 # A prompt the agent never answers has nothing to wake it: a lost model

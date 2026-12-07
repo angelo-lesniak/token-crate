@@ -596,48 +596,6 @@ services:
       NVIDIA_VISIBLE_DEVICES: void
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
 
-  # The memory server of the hindsight feature (Compose profile `memory`, which
-  # `up` starts when LLM_MEMORY_SERVER is true). It sits on internal
-  # networks alone, so it has no route out: `agents` with the model and the
-  # offline sessions, and `memory` with the sessions that asked for it and
-  # have a route out (compose/agent-memory.yaml). Its embedding and
-  # reranking models are baked into the image;
-  # its embedded PostgreSQL (pg0) keeps the memories under
-  # LLM_AGENTS_DIR/hindsight. pg0 needs a passwd entry for its user: the
-  # image's own (UID 1000) on Docker, keep-id's on Podman.
-  hindsight:
-    image: "ghcr.io/vectorize-io/hindsight-api:${HINDSIGHT_TAG:?pin it in pins.env}@sha256:${HINDSIGHT_DIGEST:?pin it in pins.env}"
-    profiles: ["memory"]
-    <<: *hardened
-    pids_limit: 512
-    networks: [agents, memory]
-    shm_size: 1g
-    # The image's start script gives the API and PostgreSQL up to 60
-    # seconds to stop cleanly.
-    stop_grace_period: 75s
-    tmpfs:
-      - "/tmp:rw,nosuid,nodev,mode=1777,size=512m"
-    environment:
-      HOME: /home/hindsight
-      USER: hindsight
-      HF_HOME: /home/hindsight/.cache/huggingface
-      XDG_CACHE_HOME: /tmp/cache
-      HF_HUB_OFFLINE: "1"
-      TRANSFORMERS_OFFLINE: "1"
-      HINDSIGHT_API_LLM_PROVIDER: openai
-      HINDSIGHT_API_LLM_BASE_URL: http://llama:8080/v1
-      HINDSIGHT_API_LLM_API_KEY: tokencrate
-      # `?`: an empty default profile is a setting `up` refuses with the
-      # memory server on, and every call interpolates this service.
-      HINDSIGHT_API_LLM_MODEL: "${LLM_DEFAULT_PROFILE?exported by bin/tokencrate from .env}"
-      HINDSIGHT_API_LLM_MAX_CONCURRENT: "1"
-      HINDSIGHT_API_LLM_TIMEOUT: "3600"
-      HINDSIGHT_API_LLM_REASONING_EFFORT: low
-    volumes:
-      - type: bind
-        source: "${LLM_AGENTS_DIR:?exported by bin/tokencrate from .env}/hindsight"
-        target: /home/hindsight/.pg0
-
 networks:
   default:
   # Internal: containers on this network reach each other and no external
@@ -645,9 +603,6 @@ networks:
   # bound to all interfaces would be visible to an agent; compose/docker.yaml
   # removes the gateway address from every internal network.
   agents:
-    internal: true
-  # The memory server, and the pi sessions with a route out that asked for it.
-  memory:
     internal: true
   # Filtered terminal sessions, which see each other here unless started
   # with --no-peers (compose/agent-peers.yaml); no proxy and no model

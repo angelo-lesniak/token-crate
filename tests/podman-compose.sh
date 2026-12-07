@@ -89,16 +89,14 @@ render --file compose.yaml --file compose/podman.yaml --profile ui
 render --file compose.yaml --file compose/podman.yaml --profile dashboard
 render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml --profile dashboard \
   --profile dashboard-gpu
-render --file compose.yaml --file compose/podman.yaml --profile memory
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-agent-x:3128 \
-  TOKENCRATE_PROXY_ADDRESS=10.90.0.2 TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 \
+  TOKENCRATE_PROXY_ADDRESS=10.90.0.2 TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
   render --file compose.yaml --file compose/podman.yaml --file compose/agent-session.yaml \
   --file compose/agent-filtered.yaml --file compose/agent-peers.yaml --file compose/agent-llama.yaml \
-  --file compose/agent-memory.yaml --profile agent-pi --profile ui
+  --profile agent-pi --profile ui
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
-  TOKENCRATE_MEMORY_ADDRESS=10.90.0.2 render --file compose.yaml --file compose/podman.yaml \
-  --file compose/agent-session.yaml --file compose/agent-llama.yaml --file compose/agent-relay-memory.yaml \
-  --profile agent-pi
+  render --file compose.yaml --file compose/podman.yaml \
+  --file compose/agent-session.yaml --file compose/agent-llama.yaml --profile agent-pi
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
   render --file compose.yaml --file compose/podman.yaml \
   --file compose/agent-egress.yaml --file compose/agent-session.yaml --file compose/agent-llama.yaml \
@@ -109,9 +107,6 @@ TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR=/tm
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR=/tmp render --file compose.yaml \
   --file compose/podman.yaml --file compose/session-proxy.yaml --file compose/session-proxy-offline.yaml \
   --profile session-proxy
-TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render --file compose.yaml \
-  --file compose/podman.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-  --file compose/agent-memory.yaml --profile agent-pi
 TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 render --file compose.yaml \
   --file compose/podman.yaml --file compose/agent-render-node.yaml --profile agent-pi --profile ui
 TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=keep-groups render --file compose.yaml \
@@ -228,37 +223,15 @@ if grep -Fq -- 'sk-fixture-not-a-key' "$network_log"; then
   exit 1
 fi
 
-# `agent pi --memory`: the `run` binds the store and passes the memory
-# server's bank, on top of the service's own volumes and environment.
-run_args=(-v "$TEST_ROOT/memory:/home/agent/.pi/agent/memory" -e HINDSIGHT_BANK_ID=tokencrate::x)
+# `agent pi --memory`: the `run` binds the store, on top of the service's
+# own volumes.
+run_args=(-v "$TEST_ROOT/memory:/home/agent/.pi/agent/memory")
 run_logged agent-pi "${podman_files[@]}" --profile agent-pi
 run_args=()
 grep -Fq -- "$TEST_ROOT/memory:/home/agent/.pi/agent/memory" "$network_log" \
   || { printf 'podman-compose compatibility: run -v did not bind the memory store\n' >&2; exit 1; }
-grep -Fq -- 'HINDSIGHT_BANK_ID=tokencrate::x' "$network_log" \
-  || { printf 'podman-compose compatibility: run -e did not pass the memory bank\n' >&2; exit 1; }
 grep -Fq -- '/home/agent/.pi/agent/sessions' "$network_log" \
   || { printf 'podman-compose compatibility: run -v replaced the service volumes instead of adding to them\n' >&2; exit 1; }
-
-# `agent pi --memory` with a route out and the hindsight feature: the default
-# network and the server's internal one, never the agents network, and the
-# server's name as a hosts entry.
-export TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2
-run_logged agent-pi "${podman_files[@]}" --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-  --file compose/agent-memory.yaml --profile agent-pi
-unset TOKENCRATE_LLAMA_ADDRESS TOKENCRATE_MEMORY_ADDRESS
-for network in default memory; do
-  grep -Eq -- "--network=tokencrate_$network(:|\$| )" "$network_log" \
-    || { printf 'podman-compose compatibility: an online memory session does not join %s\n' "$network" >&2; exit 1; }
-done
-if grep -Eq -- '--network=tokencrate_(agents|ui|ui-publish|dashboard|dashboard-publish)' "$network_log"; then
-  printf 'podman-compose compatibility: an online memory session joined a network other than default and memory\n' >&2
-  exit 1
-fi
-grep -Eq -- '--add-host[= ]hindsight:10\.89\.9\.2' "$network_log" \
-  || { printf 'podman-compose compatibility: an online memory session has no hosts entry for the server\n' >&2; exit 1; }
-grep -Eq -- '--add-host[= ]llama:10\.89\.0\.3' "$network_log" \
-  || { printf 'podman-compose compatibility: an online memory session lost the hosts entry for llama\n' >&2; exit 1; }
 
 # A session on its own network (tokencrate/session.py, Launch.session):
 # the network the wrapper created, shared with the session's proxy alone.
@@ -266,7 +239,7 @@ grep -Eq -- '--add-host[= ]llama:10\.89\.0\.3' "$network_log" \
 export TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR="$TEST_ROOT/session"
 export TOKENCRATE_PROXY_LOG="$TEST_ROOT/egress.jsonl" TOKENCRATE_PROXY_ADDRESS=10.90.0.2
 export TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-agent-x:3128
-export TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2
+export TOKENCRATE_LLAMA_ADDRESS=10.90.0.2
 mkdir -p "$TOKENCRATE_SESSION_DIR"
 touch "$TOKENCRATE_PROXY_LOG"
 # networks <service> <expected...>: the service joined exactly these
@@ -287,18 +260,16 @@ lacks() {
 }
 filtered=(--file compose/agent-session.yaml --file compose/agent-filtered.yaml)
 # A filtered or report terminal session: its session network, the peers'
-# network, the memory network for the memory server, nothing with a
-# route out; the proxy variables, the relay's address for llama, and no
-# TOKENCRATE_EGRESS.
+# network, nothing with a route out; the proxy variables, the relay's
+# address for llama, and no TOKENCRATE_EGRESS.
 run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --file compose/agent-peers.yaml \
-  --file compose/agent-llama.yaml --file compose/agent-memory.yaml --profile agent-pi
-networks agent-pi session-agent-x filtered memory
+  --file compose/agent-llama.yaml --profile agent-pi
+networks agent-pi session-agent-x filtered
 has 'a filtered session has no forward proxy' '(-e|--env)[ =]https_proxy=http://tokencrate-proxy-agent-x:3128'
 # The log quotes each argument (`printf %q`), a comma as `\,`.
 has 'a filtered session sends the relay to the forward proxy' \
-  '(-e|--env)[ =]NO_PROXY=localhost\\,127\.0\.0\.1\\,::1\\,llama\\,judge\\,hindsight\\,10\.90\.0\.2( |$)'
+  '(-e|--env)[ =]NO_PROXY=localhost\\,127\.0\.0\.1\\,::1\\,llama\\,judge\\,10\.90\.0\.2( |$)'
 has 'a filtered session has no hosts entry for the relay' '--add-host[= ]llama:10\.90\.0\.2'
-has 'a filtered memory session has no hosts entry for the server' '--add-host[= ]hindsight:10\.89\.9\.2'
 has 'a filtered session kept the judge name' '(-e|--env)[ =]TOKENCRATE_JUDGE_URL=( |$)'
 lacks 'a filtered session claims a route out of its own' 'TOKENCRATE_EGRESS='
 run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-pi
@@ -313,11 +284,10 @@ has 'a filtered UI has no forward proxy' '(-e|--env)[ =]HTTPS_PROXY=http://token
 has 'a filtered UI lost the judge name' '(-e|--env)[ =]TOKENCRATE_JUDGE_URL=http://judge:8080'
 has 'a filtered UI cannot tell its session interface' '(-e|--env)[ =]TOKENCRATE_SESSION_PROXY=10\.90\.0\.2( |$)'
 # An offline session with --no-peers: its session network alone, the
-# model and the memory server through the relay.
-TOKENCRATE_MEMORY_ADDRESS=10.90.0.2 run_logged agent-pi "${podman_files[@]}" --file compose/agent-session.yaml \
-  --file compose/agent-llama.yaml --file compose/agent-relay-memory.yaml --profile agent-pi
+# model through the relay.
+run_logged agent-pi "${podman_files[@]}" --file compose/agent-session.yaml \
+  --file compose/agent-llama.yaml --profile agent-pi
 networks agent-pi session-agent-x
-has 'a relayed session has no hosts entry for the memory server' '--add-host[= ]hindsight:10\.90\.0\.2'
 lacks 'an offline relayed session got a forward proxy' 'https?_proxy='
 # The session proxy: the default network first, so its session's bridge is
 # created after forwarding was switched on, then the session network;
@@ -337,22 +307,7 @@ TOKENCRATE_PROXY_LOG='' run_logged session-proxy "${podman_files[@]}" --file com
 networks session-proxy agents session-agent-x
 has 'a relay alone has no stand-in for its log' '/dev/null:/var/log/tokencrate/egress\.jsonl( |$)'
 unset TOKENCRATE_SESSION_NETWORK TOKENCRATE_SESSION_DIR TOKENCRATE_PROXY_LOG TOKENCRATE_PROXY_ADDRESS
-unset TOKENCRATE_EGRESS_PROXY TOKENCRATE_LLAMA_ADDRESS TOKENCRATE_MEMORY_ADDRESS
-
-# The memory server: the internal agents and memory networks, read-only, keep-id.
-run_logged hindsight "${podman_files[@]}" --profile memory
-grep -Fq -- '--network=tokencrate_agents' "$network_log" \
-  || { printf 'podman-compose compatibility: hindsight does not join the agents network\n' >&2; exit 1; }
-grep -Fq -- '--network=tokencrate_memory' "$network_log" \
-  || { printf 'podman-compose compatibility: hindsight does not join the memory network\n' >&2; exit 1; }
-if grep -Eq -- '--network=tokencrate_(default|ui|ui-publish|dashboard|dashboard-publish)' "$network_log"; then
-  printf 'podman-compose compatibility: hindsight joined a network other than agents and memory\n' >&2
-  exit 1
-fi
-grep -Fq -- '--read-only' "$network_log" \
-  || { printf 'podman-compose compatibility: hindsight is not read-only\n' >&2; exit 1; }
-grep -Fq -- 'keep-id' "$network_log" \
-  || { printf 'podman-compose compatibility: hindsight does not use keep-id\n' >&2; exit 1; }
+unset TOKENCRATE_EGRESS_PROXY TOKENCRATE_LLAMA_ADDRESS
 
 # The judge server: the model, agents, and ui networks, internal all
 # (sessions with a route out reach it through judge-forward), read-only,

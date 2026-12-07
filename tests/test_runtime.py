@@ -287,7 +287,6 @@ class InitAndListingTests(unittest.TestCase):
             settings.local_skills_dir,
             root / "reports",
             root / "data" / "dashboard" / "victoria",
-            settings.agents_dir / "hindsight",
         ):
             self.assertTrue(path.is_dir(), path)
         env_file.chmod(0o644)
@@ -441,36 +440,6 @@ class InitAndListingTests(unittest.TestCase):
                 self.assertEqual(
                     (args, {key: value for key, value in kwargs.items() if key != "TOKENCRATE_CONFIG_SHA256"}), built
                 )
-
-    def test_the_memory_server_follows_the_model_and_needs_the_default_profile(self) -> None:
-        settings = self.settings(LLM_DEFAULT_PROFILE="", LLM_MEMORY_SERVER="true")
-        engine = Engine("docker", settings)
-        engine.compose = mock.Mock()
-        with (
-            mock.patch.object(engine, "require_port"),
-            self.assertRaisesRegex(TokenCrateError, "^LLM_MEMORY_SERVER needs LLM_DEFAULT_PROFILE"),
-        ):
-            runtime.start_stack(settings, engine, None, 1)
-        engine.compose.assert_not_called()
-        settings = self.settings(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_MEMORY_SERVER="true")
-        engine = Engine("docker", settings)
-        engine.command = mock.Mock(return_value=mock.Mock(stdout=""))
-        engine.compose = mock.Mock()
-        loadable = mock.Mock(loadable=True)
-        loadable.profile.name = "qwen3.8-27b-q4-mtp-2x128k"
-        with (
-            mock.patch.object(engine, "require_port"),
-            mock.patch.object(runtime, "render", return_value=[loadable]),
-            mock.patch.object(runtime, "config_digest", return_value="digest"),
-            mock.patch.object(runtime, "wait_until_ready"),
-            contextlib.redirect_stdout(io.StringIO()) as out,
-        ):
-            runtime.start_stack(settings, engine, None, 1)
-        self.assertEqual(
-            engine.compose.call_args_list[-1],
-            mock.call("up", "--no-build", "--detach", "hindsight", compose_profiles=("memory",)),
-        )
-        self.assertIn(f"{settings.agents_dir}/hindsight", out.getvalue())
 
     def test_the_judge_service_needs_the_default_profile_and_its_model_files_and_follows_the_model(self) -> None:
         weights = models.catalog(SOURCE_ROOT / "config")[runtime.JUDGE_WEIGHTS]
@@ -695,7 +664,7 @@ class IsolatedNetworkTests(unittest.TestCase):
         engine.network_document.return_value = None
         runtime.require_isolated_networks(engine)
         asked = [call.args[0] for call in engine.network_document.call_args_list]
-        self.assertEqual(sorted(asked), ["agents", "dashboard", "filtered", "memory", "model", "ui"])
+        self.assertEqual(sorted(asked), ["agents", "dashboard", "filtered", "model", "ui"])
 
     def test_a_bridge_with_forwarding_off_passes_silently(self) -> None:
         with mock.patch.object(runtime, "warn") as warn:

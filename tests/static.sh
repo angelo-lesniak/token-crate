@@ -94,10 +94,9 @@ else
   skip 'ShellCheck lint (shellcheck not found; syntax checks only)'
 fi
 
-# No tracked file may name a machine-specific host path. /home/agent and
-# /home/hindsight, the fixed homes inside the agent and memory-server
-# containers, are the allowed /home literals; each match is printed on its
-# own line so that a line can hold both. Binary files are skipped.
+# No tracked file may name a machine-specific host path. /home/agent, the
+# fixed home inside the agent containers, is the allowed /home literal; each
+# match is printed on its own line so that a line can hold both. Binary files are skipped.
 # The first alternative is spelled with a class so it does not match this
 # script. Without a work tree (a `git archive` extract) the whole directory
 # is scanned.
@@ -109,7 +108,7 @@ scan_paths() {
   fi
 }
 if scan_paths | xargs -0 grep -rsnoIHE '/mnt/host[s]hare|/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+' \
-  | grep -Ev ':/home/(agent|hindsight)$'; then
+  | grep -Ev ':/home/agent$'; then
   printf 'static: machine-specific absolute host paths remain\n' >&2
   exit 1
 fi
@@ -172,10 +171,6 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   render_compose docker --file compose.yaml --file compose/docker.yaml --profile dashboard
   render_compose docker --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml \
     --profile dashboard --profile dashboard-gpu
-  render_compose docker --file compose.yaml --file compose/docker.yaml --profile memory
-  TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render_compose docker --file compose.yaml \
-    --file compose/docker.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-    --file compose/agent-memory.yaml --profile agent-pi --profile memory
   TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=989 render_compose docker --file compose.yaml \
     --file compose/docker.yaml --file compose/agent-render-node.yaml --file compose/agent-render-group.yaml \
     --profile agent-pi --profile ui
@@ -222,20 +217,18 @@ for name in ("agent-pi", "agent-ui"):
     export TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR=/tmp
     export TOKENCRATE_PROXY_LOG=/dev/null TOKENCRATE_PROXY_ADDRESS=10.90.0.2
     export TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-agent-x:3128
-    export TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2
+    export TOKENCRATE_LLAMA_ADDRESS=10.90.0.2
     base=(--file compose.yaml --file compose/docker.yaml)
     filtered=("${base[@]}" --file compose/agent-session.yaml --file compose/agent-filtered.yaml)
-    placed agent-pi 'filtered memory session' "${filtered[@]}" --file compose/agent-peers.yaml \
-      --file compose/agent-llama.yaml --file compose/agent-memory.yaml --profile agent-pi
     placed agent-pi 'filtered session' "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-pi
     placed agent-pi 'session' "${filtered[@]}" --profile agent-pi
     placed agent-ui 'session ui' "${filtered[@]}" --profile ui
     placed agent-pi 'session' "${base[@]}" --file compose/agent-session.yaml --file compose/agent-llama.yaml \
-      --file compose/agent-relay-memory.yaml --profile agent-pi
+      --profile agent-pi
     placed agent-pi 'session' "${base[@]}" --file compose/agent-egress.yaml --file compose/agent-session.yaml \
       --file compose/agent-llama.yaml --profile agent-pi
-    placed agent-pi 'default memory' "${base[@]}" --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-      --file compose/agent-memory.yaml --profile agent-pi
+    placed agent-pi 'default' "${base[@]}" --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
+      --profile agent-pi
     placed session-proxy 'default session' "${base[@]}" --file compose/session-proxy.yaml --profile session-proxy
     placed session-proxy 'agents session' "${base[@]}" --file compose/session-proxy.yaml \
       --file compose/session-proxy-offline.yaml --profile session-proxy

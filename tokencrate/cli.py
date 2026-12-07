@@ -815,7 +815,7 @@ COMMANDS = (
         "[--publish ports] [-- args]",
         "Open a coding agent in the current (or named) project directory; --egress names the hosts it reaches; "
         "--cloud mounts LLM_CLOUD_KEYS_FILE; --no-peers leaves the network of the other sessions; "
-        "--memory keeps the memory features' store for the project or for all projects; "
+        "--memory keeps the memory feature's store for the project or for all projects; "
         "--publish publishes ports of the session on 127.0.0.1.",
         {
             "--profile": PROFILE,

@@ -4,7 +4,7 @@
 # port forwarder. The proxy relays the model services to a terminal session and, for a filtered or
 # report start, forwards to the allowlisted hosts (compose/agent-filtered.yaml).
 # A terminal session leaves every shared network; compose/agent-peers.yaml
-# and compose/agent-memory.yaml add the two it may keep. A browser
+# adds the one it may keep. A browser
 # UI keeps `ui`, where its forwarder, the model, and the judge reach it. A
 # terminal session reaches the judge through the relay at the address the
 # wrapper's `run` passes when the judge is running, so the name is emptied

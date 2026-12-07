@@ -63,8 +63,8 @@ class Cursor:
 
 @dataclass(frozen=True)
 class Selection:
-    """Which transcripts: one agent or both, the homes of one project or of
-    all, and the ones written to at or after `since` (epoch seconds)."""
+    """Which transcripts: the agent's, the homes of one project or of all,
+    and the ones written to at or after `since` (epoch seconds)."""
 
     agents_dir: Path
     agent: str = ""

@@ -36,7 +36,6 @@ updates:
       - /config/features/todo
       - /config/features/search
       - /config/features/memory
-      - /config/features/hindsight
       - /config/features/roles
     schedule:
       interval: weekly

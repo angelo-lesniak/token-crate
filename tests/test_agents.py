@@ -758,9 +758,8 @@ class JudgeAddressTests(unittest.TestCase):
 
 
 class MemorySessionTests(unittest.TestCase):
-    """`agent pi --memory`: the store's bind, the memory server's bank and
-    approval for an offline session, and the refusals, against a mocked
-    engine (the pre-flight proper is mocked as in LaunchTests)."""
+    """`agent pi --memory`: the store's bind and the refusals, against a
+    mocked engine (the pre-flight proper is mocked as in LaunchTests)."""
 
     PROFILE = "qwen3.8-27b-q4-mtp-2x128k"
 
@@ -774,12 +773,10 @@ class MemorySessionTests(unittest.TestCase):
         prepared.start()
         self.addCleanup(prepared.stop)
 
-    def plan(self, scope: str, features: str = "memory,hindsight", *, server: str = "true", **options):
+    def plan(self, scope: str, features: str = "memory", **options):
         settings = env.load(
             self.scratch.root,
-            self.scratch.environment(
-                LLM_DEFAULT_PROFILE=self.PROFILE, LLM_MEMORY_SERVER=server, **options.pop("env", {})
-            ),
+            self.scratch.environment(LLM_DEFAULT_PROFILE=self.PROFILE, **options.pop("env", {})),
         )
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
             launch = session.plan(
@@ -796,102 +793,36 @@ class MemorySessionTests(unittest.TestCase):
         launch.run(self.engine, "tokencrate-agent-000000000000")
         return settings, launch, self.engine.compose.call_args.args, stderr.getvalue()
 
-    def test_project_memory_binds_the_homes_store_and_approves_the_project_for_the_server(self) -> None:
-        settings, launch, run, stderr = self.plan("project")
+    def test_project_memory_binds_the_homes_store_and_nothing_else(self) -> None:
+        _settings, launch, run, stderr = self.plan("project")
         store = launch.home / agenthome.MEMORY_DIRECTORY
         self.assertTrue(store.is_dir())
         self.assertEqual(stat.S_IMODE(store.stat().st_mode), 0o700)
-        bank = f"tokencrate::{launch.home.name}"
         self.assertEqual(
-            run[run.index("--name") + 2 : run.index("agent-pi")],
-            (
-                "-v",
-                f"{store}:/home/agent/.pi/agent/memory",
-                "-e",
-                f"HINDSIGHT_BANK_ID={bank}",
-                "-e",
-                f"HINDSIGHT_OPT_IN_PATHS={self.scratch.project}",
-            ),
+            run[run.index("--name") + 2 : run.index("agent-pi")], ("-v", f"{store}:/home/agent/.pi/agent/memory")
         )
         self.assertEqual(stderr, "")
 
-    def test_global_memory_is_one_store_and_one_bank_for_every_project(self) -> None:
+    def test_global_memory_is_one_store_for_every_project(self) -> None:
         settings, _launch, run, _stderr = self.plan("global")
         store = settings.agents_dir / "pi" / agenthome.GLOBAL_MEMORY
         self.assertIn(f"{store}:/home/agent/.pi/agent/memory", run)
-        self.assertIn("HINDSIGHT_BANK_ID=tokencrate::global", run)
         self.assertEqual(stat.S_IMODE(store.stat().st_mode), 0o700)
 
-    def test_without_a_reachable_server_only_the_store_is_bound(self) -> None:
-        for server, options, ids, address, why in (
-            ("false", {}, [], "", "LLM_MEMORY_SERVER is false"),
-            ("false", {"egress": "all"}, ["server-id"], "10.89.3.2", "LLM_MEMORY_SERVER is false"),
-            ("true", {"egress": "all"}, [], "10.89.3.2", session.NO_MEMORY_SERVER),
-            ("true", {"egress": "all"}, ["one", "two"], "10.89.3.2", session.NO_MEMORY_SERVER),
-            ("true", {"egress": "all"}, ["server-id"], "", session.NO_MEMORY_SERVER),
-            ("true", {"egress": "all"}, ["server-id"], "hindsight", session.NO_MEMORY_SERVER),
-        ):
-            with self.subTest(why=why, ids=ids, address=address):
-                self.engine.container_ids.return_value = ids
-                self.engine.network_address.return_value = address
-                _settings, launch, run, stderr = self.plan("project", server=server, **options)
-                self.assertIn(f"{launch.home / agenthome.MEMORY_DIRECTORY}:/home/agent/.pi/agent/memory", run)
-                self.assertFalse(any(argument.startswith("HINDSIGHT_") for argument in run))
-                self.assertFalse("agent-memory" in self.engine.compose.call_args.kwargs["overlays"])
-                self.assertIn(f"the hindsight feature stays inert in this session: {why}.", stderr)
-        # pi-memory alone needs no server and gets no hindsight variable.
-        _settings, _launch, run, stderr = self.plan("project", "memory")
-        self.assertFalse(any(argument.startswith("HINDSIGHT_") for argument in run))
-        self.assertEqual(stderr, "")
-
-    def test_a_session_with_a_route_out_gets_the_server_by_address_and_a_warning(self) -> None:
-        keys = self.scratch.tmp / "keys.env"
-        keys.write_text("A_API_KEY=x\n")
-        keys.chmod(0o600)
-        self.engine.container_ids.return_value = ["server-id"]
-        self.engine.network_address.return_value = "10.89.3.2"
-        for options in (
-            {"egress": "all"},
-            {"egress": "all", "cloud": True, "env": {"LLM_CLOUD_KEYS_FILE": str(keys)}},
-        ):
-            with self.subTest(options=options):
-                self.engine.network_address.reset_mock()
-                cloud = "cloud" in options
-                _settings, launch, run, stderr = self.plan("project", **options)
-                self.assertEqual(other_addresses(self.engine), [mock.call("server-id", "memory")])
-                compose = self.engine.compose.call_args.kwargs
-                self.assertEqual(compose["overlays"], ("agent-egress", "agent-llama", "agent-memory"))
-                self.assertEqual(compose["TOKENCRATE_MEMORY_ADDRESS"], "10.89.3.2")
-                self.assertIn(f"HINDSIGHT_BANK_ID=tokencrate::{launch.home.name}", run)
-                self.assertIn(f"HINDSIGHT_OPT_IN_PATHS={self.scratch.project}", run)
-                self.assertIn("every project's Hindsight bank", stderr)
-                self.assertNotIn("stays inert", stderr)
-                self.assertEqual("go to the cloud model" in stderr, cloud, stderr)
-
-    def test_an_offline_session_reaches_the_server_by_name_and_joins_no_other_network(self) -> None:
-        _settings, _launch, run, stderr = self.plan("project")
-        self.engine.network_address.assert_not_called()
-        self.assertFalse("agent-memory" in self.engine.compose.call_args.kwargs["overlays"])
-        self.assertIn(f"HINDSIGHT_OPT_IN_PATHS={self.scratch.project}", run)
-        self.assertEqual(stderr, "")
-
-    def test_only_a_session_that_asked_for_memory_joins_the_memory_network(self) -> None:
-        self.engine.container_ids.return_value = ["server-id"]
-        self.engine.network_address.return_value = "10.89.3.2"
-        for scope, features in (("", "hindsight"), ("project", "memory")):
-            with self.subTest(scope=scope, features=features):
-                self.plan(scope, features, egress="all")
-                self.assertFalse("agent-memory" in self.engine.compose.call_args.kwargs["overlays"])
+    def test_a_session_with_a_route_out_joins_no_other_network_for_its_memory(self) -> None:
+        _settings, _launch, _run, _stderr = self.plan("project", egress="all")
+        compose = self.engine.compose.call_args.kwargs
+        self.assertEqual(compose["overlays"], ("agent-egress", "agent-llama"))
+        self.assertNotIn("TOKENCRATE_MEMORY_ADDRESS", compose)
 
     def test_a_cloud_session_is_told_where_the_store_goes(self) -> None:
         keys = self.scratch.tmp / "keys.env"
         keys.write_text("A_API_KEY=x\n")
         keys.chmod(0o600)
-        _settings, _launch, run, stderr = self.plan(
+        _settings, _launch, _run, stderr = self.plan(
             "global", "memory", egress="all", cloud=True, env={"LLM_CLOUD_KEYS_FILE": str(keys)}
         )
         self.assertIn("what the global memory puts in a prompt, notes and recalled memories, go to the cloud", stderr)
-        self.assertFalse(any(argument.startswith("HINDSIGHT_") for argument in run))
 
     def test_a_session_with_a_route_out_is_warned_about_the_global_store(self) -> None:
         warning = "the global memory store holds every project's notes, and this session has a route out"
@@ -901,34 +832,14 @@ class MemorySessionTests(unittest.TestCase):
                 self.assertEqual(warning in stderr, expected, stderr)
 
     def test_refusals_come_before_the_pre_flight(self) -> None:
-        settings = env.load(
-            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE=self.PROFILE, LLM_MEMORY_SERVER="true")
-        )
+        settings = env.load(self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE=self.PROFILE))
         project = self.scratch.project
-        with self.assertRaisesRegex(TokenCrateError, "^--memory needs the memory or hindsight feature"):
+        with self.assertRaisesRegex(TokenCrateError, "^--memory needs the memory feature"):
             session.plan(settings, self.engine, None, "pi", "", project, feature_names="coding", memory="project")
-        # The server extracts with the default profile; another one would
-        # swap the model at every extraction. Without the server the
-        # profile is free.
-        for egress in ("", "all"):
-            with (
-                self.subTest(egress=egress),
-                self.assertRaisesRegex(
-                    TokenCrateError, "^the memory server extracts memories with LLM_DEFAULT_PROFILE"
-                ),
-            ):
-                session.plan(
-                    settings,
-                    self.engine,
-                    None,
-                    "pi",
-                    "ci-small",
-                    project,
-                    feature_names="hindsight",
-                    memory="project",
-                    egress=egress,
-                )
+        with self.assertRaisesRegex(TokenCrateError, "^unknown feature: hindsight"):
+            session.plan(settings, self.engine, None, "pi", "", project, feature_names="hindsight", memory="project")
         session.prepare.assert_not_called()
+        # The store follows no profile.
         with contextlib.redirect_stderr(io.StringIO()):
             session.plan(
                 settings, self.engine, None, "pi", "ci-small", project, feature_names="memory", memory="project"
@@ -1142,7 +1053,7 @@ class SessionReadinessTests(unittest.TestCase):
 
 LISTENING = "".join(
     f"Accepting HTTP Socket connections at conn1 local=[::]:{port} remote=[::] FD 12 flags=9\n"
-    for port in (8080, 8081, 8888, 3128)
+    for port in (8080, 8081, 3128)
 )
 
 
@@ -1173,7 +1084,6 @@ class SessionProxyTests(unittest.TestCase):
         )
         addresses = {("llama-forward-id", "default"): "10.89.0.3", ("llama-id", "agents"): "10.89.1.3"}
         addresses |= {("judge-forward-id", "default"): "10.89.0.4", ("judge-id", "agents"): "10.89.1.4"}
-        addresses |= {("hindsight-id", "agents"): "10.89.1.5", ("hindsight-id", "memory"): "10.89.3.2"}
         self.engine.running_llama_id.return_value = "llama-id"
         self.engine.network_address.side_effect = lambda cid, network: addresses.get((cid, network), "10.90.0.2")
         prepared = mock.patch("tokencrate.session.prepare", return_value={"TOKENCRATE_PROFILE": "p"})
@@ -1240,7 +1150,7 @@ class SessionProxyTests(unittest.TestCase):
         self.assertIn("  pypi: pypi.org, files.pythonhosted.org - downloads only", out)
         # It keeps the filtered network, shared with the other filtered and
         # report sessions, and says so with its allowlist.
-        self.assertIn(f"  peers: {session.FILTERED_PEERS.format(memory='')}\n", out)
+        self.assertIn(f"  peers: {session.FILTERED_PEERS}\n", out)
         self.assertEqual(err, "")
         # The session's containers, network, and configuration go with it.
         self.assertEqual(
@@ -1264,19 +1174,17 @@ class SessionProxyTests(unittest.TestCase):
     def test_an_offline_session_without_peers_reaches_every_service_through_a_relay_on_agents(self) -> None:
         self.settings = env.load(
             self.scratch.root,
-            self.scratch.environment(
-                LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_MEMORY_SERVER="true", LLM_JUDGE_SERVER="true"
-            ),
+            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_JUDGE_SERVER="true"),
         )
         self.engine.container_ids.side_effect = lambda service: [f"{service}-id"]
-        launch, _, _ = self.plan(no_peers=True, memory="project", feature_names="hindsight,judge")
+        launch, _, _ = self.plan(no_peers=True, memory="project", feature_names="memory,judge")
         self.assertEqual(launch.access, "offline")
         # On `agents` the relay names each service, so a service `up`
         # recreates keeps its relay, and the proxy holds no address to go
         # stale.
         self.assertEqual(
             [(relay.name, relay.port, relay.host) for relay in launch.relays],
-            [("llama", 8080, "llama"), ("judge", 8081, "judge"), ("hindsight", 8888, "hindsight")],
+            [("llama", 8080, "llama"), ("judge", 8081, "judge")],
         )
         directory = self.settings.build_dir / "sessions" / "agent-x"
         written: list[str] = []
@@ -1289,21 +1197,13 @@ class SessionProxyTests(unittest.TestCase):
         self.assertEqual(proxy.kwargs["overlays"], ("session-proxy", "session-proxy-offline"))
         self.assertEqual((proxy.kwargs["TOKENCRATE_PROXY_LOG"], proxy.kwargs["TOKENCRATE_LLAMA_ADDRESS"]), ("", ""))
         agent = self.engine.compose.call_args
-        self.assertEqual(agent.kwargs["overlays"], ("agent-session", "agent-llama", "agent-relay-memory"))
-        self.assertEqual(agent.kwargs["TOKENCRATE_MEMORY_ADDRESS"], "10.90.0.2")
+        self.assertEqual(agent.kwargs["overlays"], ("agent-session", "agent-llama"))
         self.assertIn("TOKENCRATE_JUDGE_URL=http://10.90.0.2:8081", agent.args)
         self.assertNotIn("TOKENCRATE_EGRESS_PROXY", agent.kwargs)
         self.assertFalse((self.settings.agents_dir / "egress").exists())
-        # With a route out the session would reach the server on the shared
-        # memory network, which --no-peers leaves.
-        for egress in ("pypi", "report"):
-            with self.subTest(egress=egress), self.assertRaisesRegex(TokenCrateError, "^--no-peers with the hindsight"):
-                self.plan(no_peers=True, egress=egress, memory="project", feature_names="hindsight")
-        # With its peers a filtered session joins the memory network, which
-        # sessions with every host reachable share, and is told so.
-        launch, _, _ = self.plan(egress="pypi", memory="project", feature_names="hindsight")
-        self.assertEqual(launch.peers, session.FILTERED_PEERS.format(memory=session.MEMORY_PEERS))
-        self.assertIn("(--no-peers leaves it), and the memory network, where", launch.peers)
+        # --memory keeps a filtered session's peers to the filtered network.
+        launch, _, _ = self.plan(egress="pypi", memory="project", feature_names="memory")
+        self.assertEqual(launch.peers, session.FILTERED_PEERS)
 
     def test_a_route_out_of_its_own_refuses_no_peers(self) -> None:
         # Rootless Podman lets UDP from a network with a route out into every
@@ -1580,7 +1480,7 @@ class SessionProxyTests(unittest.TestCase):
         self.assertEqual(
             agents.peer_targets(self.engine, "tokencrate-proxy-agent-check-own"),
             "tokencrate-agent-b:1 10.90.1.3:1 proxy:tokencrate-proxy-agent-b:3128 proxy:10.90.1.2:3128 "
-            "proxy:10.90.1.2:8080 proxy:10.90.1.2:8081 proxy:10.90.1.2:8888",
+            "proxy:10.90.1.2:8080 proxy:10.90.1.2:8081",
         )
         with (
             mock.patch.object(agents.secrets, "token_hex", return_value="own"),
@@ -1599,7 +1499,7 @@ class SessionProxyTests(unittest.TestCase):
                 "TOKENCRATE_AGENTS_GATEWAY=10.90.0.1",
                 "TOKENCRATE_UI_TARGETS=",
                 "TOKENCRATE_PEER_TARGETS=tokencrate-agent-b:1 10.90.1.3:1 proxy:tokencrate-proxy-agent-b:3128 "
-                "proxy:10.90.1.2:3128 proxy:10.90.1.2:8080 proxy:10.90.1.2:8081 proxy:10.90.1.2:8888",
+                "proxy:10.90.1.2:3128 proxy:10.90.1.2:8080 proxy:10.90.1.2:8081",
                 "TOKENCRATE_PUBLISH_PEERS=",
                 "TOKENCRATE_HOST_FINDINGS=ok|llama sits on internal networks alone "
                 "(tokencrate_agents, tokencrate_model);"

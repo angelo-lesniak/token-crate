@@ -238,7 +238,6 @@ class AllowlistTests(unittest.TestCase):
         offline = [
             allowlists.Relay("llama", 8080, "llama", 8080),
             allowlists.Relay("judge", 8081, "judge", 8080),
-            allowlists.Relay("hindsight", 8888, "hindsight", 8888),
         ]
         filtered = allowlists.Policy("filtered", (allowlists.Grant("pypi", "downloads", ("pypi.org", "*.example")),))
         shapes = {

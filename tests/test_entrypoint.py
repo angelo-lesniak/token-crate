@@ -141,7 +141,7 @@ class EntrypointTests(unittest.TestCase):
         seeded.parent.mkdir(parents=True)
         shutil.copy(SOURCE_ROOT / "config" / "features" / "guard" / "pi-warden.json", seeded)
         shipped = json.loads(seeded.read_text())
-        self.assertEqual(shipped["taint"]["allowHosts"], ["llama", "judge", "hindsight"])
+        self.assertEqual(shipped["taint"]["allowHosts"], ["llama", "judge"])
         written = self.home / ".pi" / "agent" / "pi-warden" / "config.json"
         for egress, hosts in (("", shipped["taint"]["allowHosts"]), ("1", [])):
             with self.subTest(egress=egress):
@@ -209,10 +209,8 @@ class EntrypointTests(unittest.TestCase):
             ("NUGET_PACKAGES=/tmp/x\n", "sets NUGET_PACKAGES"),
             ("NPM_CONFIG_UPDATE_NOTIFIER=true\n", "sets NPM_CONFIG_UPDATE_NOTIFIER"),
             ("NODE_OPTIONS=--require=/tmp/x.js\n", "sets NODE_OPTIONS"),
-            # The memory features' store and server, which `agent pi --memory` sets.
+            # The memory feature's store, which `agent pi --memory` sets.
             ("PI_MEMORY_DIR=/tmp/x\n", "sets PI_MEMORY_DIR"),
-            ("HINDSIGHT_API_URL=https://example.invalid\n", "sets HINDSIGHT_API_URL"),
-            ("HINDSIGHT_OPT_IN_PATHS=/\n", "sets HINDSIGHT_OPT_IN_PATHS"),
             ("PI_WEB_SKIP_VERSION_CHECK=0\n", "sets PI_WEB_SKIP_VERSION_CHECK"),
             ("NEXT_TELEMETRY_DISABLED=0\n", "sets NEXT_TELEMETRY_DISABLED"),
             ("NEXT_PRIVATE_DEBUG=1\n", "sets NEXT_PRIVATE_DEBUG"),

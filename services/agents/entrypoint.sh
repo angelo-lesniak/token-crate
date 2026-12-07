@@ -180,8 +180,8 @@ node -e '
 # trust loopback. On the internal networks a Compose service name is a
 # peer or reaches nothing. With a route out (TOKENCRATE_EGRESS, set by
 # the egress overlay) a name that is no peer on the default network
-# (hindsight never is; the judge or llama when not running) goes to the
-# host's resolver, so such a session trusts no name.
+# (the judge or llama when not running) goes to the host's resolver, so
+# such a session trusts no name.
 warden_config="$config_dir/pi-warden/config.json"
 if [[ -n "${TOKENCRATE_EGRESS:-}" && -f "$warden_config" ]]; then
   node -e '
@@ -230,7 +230,7 @@ export USER=agent LOGNAME=agent
 # --- switches and those of the pi-web UI and its Next.js server, the
 # --- Node options, the directories pi and the features read their seeded
 # --- configuration from, the addresses pi-web's skill search and pi's
-# --- login callback use, the memory features' store and server, which `agent
+# --- login callback use, the memory feature's store, which `agent
 # --- pi --memory` sets, and the proxy settings, which would move a filtered
 # --- session's requests off its allowlist proxy or past it) are refused;
 # --- every other name is the user's choice. Lower-case names fail the
@@ -247,7 +247,7 @@ if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
     case "$name" in
       PATH | HOME | USER | LOGNAME | IFS | BASH_ENV | ENV | TOKENCRATE_* | LD_* | GIT_CONFIG_GLOBAL \
         | PI_CODING_AGENT_DIR | XDG_* | PI_SKIP_VERSION_CHECK | PI_OFFLINE | PI_LENS_* | PILENS_* | DOTNET_* | NUGET_* | NPM_CONFIG_* | NODE_OPTIONS \
-        | PI_MEMORY_* | HINDSIGHT_* | PI_WEB_* | NEXT_* | SKILLS_API_URL | PI_OAUTH_CALLBACK_HOST \
+        | PI_MEMORY_* | PI_WEB_* | NEXT_* | SKILLS_API_URL | PI_OAUTH_CALLBACK_HOST \
         | HTTP_PROXY | HTTPS_PROXY | NO_PROXY | ALL_PROXY | NODE_USE_ENV_PROXY | PLAYWRIGHT_MCP_PROXY_*)
         die "cloud keys file line $number sets $name, which the agent image owns" ;;
     esac

@@ -66,12 +66,11 @@ elif form:
 sys.exit(0 if status != "000" else 7)
 """
 # What the session's resolver answers: example.com and a UI name with
-# FAKE_DNS, and the hosts entries of llama and hindsight when set.
+# FAKE_DNS, and the hosts entry of llama when set.
 STUB_GETENT = """#!/bin/sh
 case "$*" in
   *example.com*|*tokencrate-ui-x*) [ -n "$FAKE_DNS" ] && exit 0 ;;
   "hosts llama") [ -n "$FAKE_LLAMA" ] && echo "$FAKE_LLAMA      llama" && exit 0 ;;
-  "hosts hindsight") [ -n "$FAKE_HINDSIGHT" ] && echo "$FAKE_HINDSIGHT  hindsight" && exit 0 ;;
 esac
 exit 2
 """
@@ -91,7 +90,7 @@ FILTERED = {
     "TOKENCRATE_CHECK_ACCESS": "filtered",
     "TOKENCRATE_SESSION_PROXY": RELAY,
     "TOKENCRATE_EGRESS_PROXY": FORWARD,
-    "NO_PROXY": "localhost,127.0.0.1,::1,llama,judge,hindsight",
+    "NO_PROXY": "localhost,127.0.0.1,::1,llama,judge",
     "FAKE_LLAMA": RELAY,
 }
 
@@ -402,14 +401,12 @@ class AgentCheckTests(unittest.TestCase):
         lines = self.run_check(
             TOKENCRATE_CHECK_ACCESS="offline",
             TOKENCRATE_JUDGE_URL=f"http://{RELAY}:8081",
-            FAKE_HINDSIGHT=RELAY,
-            FAKE_SERVE=":8081/health hindsight:8888",
+            FAKE_SERVE=":8081/health",
             **relay,
         )
         self.assertIn("== TokenCrate agent container check (pi, --no-peers) ==", lines)
         self.assertIn(f"[ok] the llama name points at the session proxy {RELAY}", lines)
         self.assertIn(f"[ok] the judge answers through the session proxy: http://{RELAY}:8081", lines)
-        self.assertIn(f"[ok] the memory server answers: http://hindsight:8888 ({RELAY})", lines)
         # The peer may answer a foreign request itself; it never comes from elsewhere.
         lines_peer = self.run_check(TOKENCRATE_CHECK_ACCESS="offline", FAKE_PEER="Host: -x", **relay)
         self.assertIn("[ok] the session proxy does not reach example.com for a request for another host", lines_peer)
@@ -418,13 +415,10 @@ class AgentCheckTests(unittest.TestCase):
         )
         self.assertNotIn("the proxy refuses", lines)
         self.assertIn("[ok] no name resolution (example.com does not resolve)", lines)
-        # A relay that forwards, a memory server off the relay, a judge by name, a judge that is down.
-        lines = self.run_check(
-            TOKENCRATE_JUDGE_URL="http://judge:8080", FAKE_HINDSIGHT="10.89.3.3", FAKE_SERVE=":3128 Host:", **relay
-        )
+        # A relay that forwards, a judge by name, a judge that is down.
+        lines = self.run_check(TOKENCRATE_JUDGE_URL="http://judge:8080", FAKE_SERVE=":3128 Host:", **relay)
         self.assertIn("[fail] the session proxy fetched example.com for a forward-proxy request on port 3128", lines)
         self.assertIn("[fail] the session proxy fetched example.com for a request for another host", lines)
-        self.assertIn(f"[fail] the hindsight name resolves to 10.89.3.3, not to the session proxy {RELAY}", lines)
         self.assertIn(
             f"[fail] the judge URL is not the session proxy's judge relay (http://{RELAY}:8081): http://judge:8080",
             lines,

@@ -52,10 +52,6 @@ DOCKER_MIN_MAJOR = 28
 # proves that on a given host.
 PODMAN_MIN_MAJOR = 6
 PODMAN_CDI_BROKEN = "6.2.0"
-# The memory server's embedded PostgreSQL refuses to initialise as a user
-# its image's passwd lacks, and the image names one (UID 1000). Podman adds
-# the caller to the container's passwd; Docker does not.
-MEMORY_SERVER_UID = 1000
 # Where nvidia-ctk writes CDI specifications; a spec names the driver's libcuda.
 CDI_DIRECTORIES = ("/etc/cdi", "/var/run/cdi")
 LIBCUDA_RE = re.compile(r"libcuda\.so\.([0-9]+\.[0-9.]+)")
@@ -164,9 +160,6 @@ class HostFacts:
     # This project's llama or judge container runs, so part of the free
     # memory is the stack's own and the free-memory checks do not apply.
     own_model_service_running: bool = False
-    # LLM_MEMORY_SERVER, and the calling user the containers run as.
-    memory_server: bool = False
-    uid: int = MEMORY_SERVER_UID
     # LLM_JUDGE_SERVER: the judge service's memory counts on its device.
     judge_server: bool = False
     # LLM_MODEL_SERVER: false runs no llama service, so its device and
@@ -375,8 +368,6 @@ def gather(settings: Settings) -> HostFacts:
             _service(item) == FORWARDERS["llama"] and publishes(item, settings.port) for item in running
         ),
         own_model_service_running=any(_service(item) in ("llama", "judge") for item in running),
-        memory_server=settings.memory_server,
-        uid=os.getuid(),
         judge_server=settings.judge_server,
         model_server=settings.model_server,
     )
@@ -750,19 +741,6 @@ def _setting_findings(facts: HostFacts) -> list[Finding]:
     return findings
 
 
-def _memory_server_findings(facts: HostFacts) -> list[Finding]:
-    if not facts.memory_server or facts.engine is None or facts.engine.name != "docker":
-        return []
-    return [
-        _check(
-            facts.uid == MEMORY_SERVER_UID,
-            f"the memory server runs as your user (UID {MEMORY_SERVER_UID}) on Docker",
-            f"LLM_MEMORY_SERVER=true needs UID {MEMORY_SERVER_UID} on Docker (yours is {facts.uid}): the memory "
-            "server's embedded PostgreSQL runs only as its image's user; use Podman or set LLM_MEMORY_SERVER=false",
-        )
-    ]
-
-
 def _network_findings(facts: HostFacts) -> list[Finding]:
     if facts.model_server and facts.port_in_use and not facts.own_container_holds_port:
         return [Finding("fail", f"host port {facts.port} is already in use")]
@@ -824,7 +802,6 @@ def evaluate(
         findings += _cdi_findings(facts, device)
     findings += _storage_findings(facts)
     findings += _setting_findings(facts)
-    findings += _memory_server_findings(facts)
     findings += _network_findings(facts)
     return findings
 

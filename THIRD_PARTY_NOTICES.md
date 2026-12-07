@@ -43,7 +43,6 @@ upstream software under its own licenses:
 | `todo` | `@juicesharp/rpiv-todo` and the dependencies the lockfile names | MIT |
 | `search` | `pi-web-access` and the dependencies the lockfile names | MIT (dependencies MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0) |
 | `memory` | `pi-memory` | MIT |
-| `hindsight` | `@vectorize-io/hindsight-coding-agents`, a bundle with its dependencies inlined | MIT (the Hindsight repository's; the package names none), bundled dependencies under their own licenses |
 | `roles` | `pi-subagents` and the dependencies the lockfile names | MIT (dependencies MIT, ISC, Apache-2.0) |
 
 Anyone redistributing an image is responsible for preserving required notices
@@ -78,14 +77,6 @@ and with the GPU a third, NVIDIA's DCGM exporter
 <https://github.com/NVIDIA/dcgm-exporter>, whose image also carries
 DCGM under NVIDIA's own license). The provisioned dashboard and
 datasource files under `config/dashboard/` are TokenCrate's own.
-
-The memory server (`LLM_MEMORY_SERVER=true`) runs Hindsight's API image
-as pinned in `pins.env`, without modifying or redistributing it
-(`ghcr.io/vectorize-io/hindsight-api`, MIT;
-<https://github.com/vectorize-io/hindsight>). The image carries the
-embedding model BAAI/bge-small-en-v1.5 (MIT), the reranker
-hindsight-ai/hs-rerank-1 (MIT), and an embedded PostgreSQL (pg0, MIT)
-with PostgreSQL and pgvector (PostgreSQL License).
 
 The shipped chat template under `config/chat-templates/` is a modified copy of
 the template embedded in the Qwen3.8 GGUF files (Apache License 2.0).

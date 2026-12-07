@@ -10,9 +10,8 @@ mounts, renders the image, and warns once, and returns a `Launch` whose
 names its container, stops it on any unwind, and carries the Compose profiles,
 the access, the keys mount (`run_arguments`), the GPU render node a
 feature asks for (`render_node`), and with a route out the addresses of
-the model server (`llama_address`), the judge (`judge_url`), and the
-memory server (`memory_address`) of the plan; a caller
-chooses only the command, whether to detach, and the terminal. A start
+the model server (`llama_address`) and the judge (`judge_url`) of the
+plan; a caller chooses only the command, whether to detach, and the terminal. A start
 with an allowlist (`--egress <lists>`, `--egress report`) or `--no-peers`
 runs inside `Launch.session`: its own network, shared only with its
 session proxy and port forwarder; the proxy relays the model services
@@ -53,25 +52,16 @@ CLOUD_NEEDS_EGRESS = (
 # cloud model of the keys file.
 NO_MODEL_SERVER = "LLM_MODEL_SERVER is false"
 PROFILE_NEEDS_MODEL_SERVER = f"--profile names a local profile, and {NO_MODEL_SERVER}; omit it"
-HINDSIGHT_NEEDS_MODEL_SERVER = (
-    f"the hindsight feature needs the memory server, which extracts with the local model, and {NO_MODEL_SERVER}; "
-    "keep --memory with the memory feature instead"
-)
-# The features whose store `--memory` retains; the memory server is the
-# hindsight feature's.
-MEMORY_FEATURES = ("memory", "hindsight")
-NO_MEMORY_SERVER = "no memory server is on the memory network (run: bash bin/tokencrate up)"
 UNSAFE_PATH_CHARACTERS = set(" \t\n,:$\"'")
 # Where `--cloud` mounts the keys file, read-only; the entrypoint exports
 # its lines and refuses to start without it when the start asked for it
 # (TOKENCRATE_CLOUD).
 KEYS_MOUNT_TARGET = "/etc/tokencrate/cloud-keys"
 MEMORY_MOUNT_TARGET = f"/home/agent/{MEMORY_DIRECTORY}"
-HINDSIGHT_PORT = 8888
 # The ports the session proxy relays the model services on, each to one
 # service (`allowlists.Relay`); the agent reaches them at the proxy's
-# address, so llama and the memory server keep their usual port.
-RELAY_PORTS = {"llama": 8080, "judge": 8081, "hindsight": HINDSIGHT_PORT}
+# address, so llama keeps its usual port.
+RELAY_PORTS = {"llama": 8080, "judge": 8081}
 # The accesses whose session proxy is the session's forward proxy.
 FORWARDING = ("filtered", "report")
 # How long a start waits for the session proxy to listen.
@@ -84,18 +74,9 @@ FILTERED_UI = (
     "the other browser UIs share the ui network, and a process in this UI can reach their daemons: it is only "
     "as filtered as the least filtered UI beside it"
 )
-# {memory}: empty, or MEMORY_PEERS when the session joins the memory network.
 FILTERED_PEERS = (
-    "other filtered and report sessions share the filtered network (--no-peers leaves it){memory}, and a process "
+    "other filtered and report sessions share the filtered network (--no-peers leaves it), and a process "
     "in this session can reach theirs: it is only as filtered as the least filtered session beside it"
-)
-MEMORY_PEERS = ", and the memory network, where sessions started with --egress all sit too"
-# The memory network is every project's: a session with a route out
-# reaches the memory server there, beside the other sessions.
-NO_PEERS_MEMORY = (
-    "--no-peers with the hindsight feature's memory server needs an offline session: with a route out the "
-    "session reaches the memory server on the memory network, which other sessions share (drop --egress or "
-    "--cloud, --no-peers, or the hindsight feature)"
 )
 # An offline --no-peers session reaches only its relay; with nothing to
 # relay it would reach nothing.
@@ -144,7 +125,7 @@ def run_arguments(keys: Path | None) -> tuple[str, ...]:
     return ("-v", f"{keys}:{KEYS_MOUNT_TARGET}:ro", "-e", "TOKENCRATE_CLOUD=1") if keys else ()
 
 
-def warn_about(access: str, keys: Path | None, memory: str = "", address: str = "") -> None:
+def warn_about(access: str, keys: Path | None, memory: str = "") -> None:
     """What a start with a route out, or with the keys file, gives away.
     The allowlist of a filtered start is printed when its proxy starts
     (`allowlists.start_lines`)."""
@@ -168,11 +149,6 @@ def warn_about(access: str, keys: Path | None, memory: str = "", address: str = 
         warn(
             "the global memory store holds every project's notes, and this session has a route out: "
             "a process in it can send them off this machine."
-        )
-    if address:
-        warn(
-            "this session reaches every project's Hindsight bank and has a route out: a process in it can send "
-            "them off this machine, and what web content makes it store reaches later sessions, offline ones included."
         )
 
 
@@ -212,13 +188,6 @@ def llama_address(engine: Engine, network: str = "default") -> str:
             f"the llama service has no IPv4 address on the {network} network (run: bash bin/tokencrate up)"
         )
     return address
-
-
-def memory_address(engine: Engine) -> str:
-    """The memory server's address on the memory network, for a session
-    with a route out: compose/agent-memory.yaml makes it the hosts entry
-    of the server's name, so no resolver sees the name."""
-    return service_address(engine, "hindsight", "memory")
 
 
 def judge_url(settings: Settings, engine: Engine) -> str:
@@ -428,22 +397,14 @@ def prepare_mountpoints(home: Path, agent: str, state: str | None = None) -> Non
     home.chmod(0o700)
 
 
-def memory_arguments(settings: Settings, home: Path, project: Path, scope: str, server: bool) -> tuple[str, ...]:
+def memory_arguments(settings: Settings, home: Path, scope: str) -> tuple[str, ...]:
     """The `run` arguments of `agent pi --memory <scope>`: the pi-memory
     store bound from the project's home, or for `global` the one store of
-    every project (mode 0700, hygiene). With `server` the
-    hindsight feature gets its bank (one per project home, or one for all) and
-    the project's approval, without which it stays inert."""
-    if scope == "project":
-        store, bank = home / MEMORY_DIRECTORY, home.name
-    else:
-        store, bank = settings.agents_dir / "pi" / GLOBAL_MEMORY, "global"
+    every project (mode 0700, hygiene)."""
+    store = home / MEMORY_DIRECTORY if scope == "project" else settings.agents_dir / "pi" / GLOBAL_MEMORY
     make_bind_source(store)
     store.chmod(0o700)
-    arguments = ("-v", f"{store}:{MEMORY_MOUNT_TARGET}")
-    if server:
-        arguments += ("-e", f"HINDSIGHT_BANK_ID=tokencrate::{bank}", "-e", f"HINDSIGHT_OPT_IN_PATHS={project}")
-    return arguments
+    return ("-v", f"{store}:{MEMORY_MOUNT_TARGET}")
 
 
 def render_node(selected: list[features.Feature], drm: Path = DRM_CLASS, dri: Path = DRI_DIRECTORY) -> str:
@@ -609,9 +570,6 @@ class Launch:
     # With a route out of its own, the judge's address (`judge_url`); the
     # egress overlay leaves the variable empty otherwise.
     judge: str = ""
-    # With a route out and --memory, the memory server's address
-    # (`memory_address`); it adds a memory overlay.
-    memory_server: str = ""
     # The GPU render node the selection asks for (`render_node`); it adds
     # the render-node overlay, and the render-group one for a node not
     # everyone may open.
@@ -647,7 +605,7 @@ class Launch:
         of this start (`publish.start`): its session network when it has
         one, otherwise `ui` for a browser UI, the default network with a
         route out of its own, and `agents` offline. The forwarder has a
-        route out, so it joins no other: never `filtered` or `memory`."""
+        route out, so it joins no other: never `filtered`."""
         if self.proxied:
             return session_names(self.build_dir, name).network
         if self.service == "agent-ui":
@@ -818,8 +776,7 @@ class Launch:
         overlays = ["agent-egress"] if self.access == "all" else []
         variables = dict(self.variables)
         arguments: tuple[str, ...] = ()
-        llama, judge, hindsight = self.llama, self.judge, self.memory_server
-        memory_overlay = "agent-memory"
+        llama, judge = self.llama, self.judge
         if proxy is not None:
             overlays.append("agent-session")
             variables["TOKENCRATE_SESSION_NETWORK"] = proxy.network_name
@@ -834,14 +791,9 @@ class Launch:
             relayed = {relay.name for relay in self.relays}
             llama = proxy.address if "llama" in relayed else ""
             judge = f"http://{proxy.address}:{RELAY_PORTS['judge']}" if "judge" in relayed else ""
-            if "hindsight" in relayed:
-                hindsight, memory_overlay = proxy.address, "agent-relay-memory"
         if llama:
             overlays.append("agent-llama")
             variables["TOKENCRATE_LLAMA_ADDRESS"] = llama
-        if hindsight:
-            overlays.append(memory_overlay)
-            variables["TOKENCRATE_MEMORY_ADDRESS"] = hindsight
         if judge:
             arguments += ("-e", f"TOKENCRATE_JUDGE_URL={judge}")
         return tuple(overlays), variables, arguments
@@ -911,19 +863,14 @@ def plan(
     `feature_names` is the pi selection (`--features`, else LLM_FEATURES),
     to which the browser UI `ui` is added. The home is the per-project one unless the caller has one
     of its own (the containment check uses a scratch home). `memory` is
-    the scope of `--memory` (`project` or `global`), which needs a memory
-    feature; the memory server serves a session on the default profile alone,
-    the model it extracts with. An offline session reaches it on the
-    agents network, or with `no_peers` through the relay; one with a route
-    out gets its address on the memory network (`memory_address`), which
-    `no_peers` refuses, since that network is shared. With
-    a route out of its own (`--egress all`), a start gets the model
+    the scope of `--memory` (`project` or `global`), which needs the memory
+    feature. With a route out of its own (`--egress all`), a start gets the model
     server's address (`llama_address`) and a pi start with the judge
     feature the judge's (`judge_url`); a terminal start with a session
     proxy gets them through the relay. A selection that
     asks for a GPU render node gets it (`render_node`), with a warning when
     a model service runs on that GPU. With LLM_MODEL_SERVER false the
-    start has no profile, so `--profile`, the memory server, and an
+    start has no profile, so `--profile` and an
     offline `no_peers` start, whose relay would have nothing to reach,
     are refused. The keys file is checked first, before the profile and the pre-flight, which all cost
     something, and the render node before the pre-flight."""
@@ -946,28 +893,14 @@ def plan(
         if added is not None and all(entry.name != added.name for entry in selected):
             selected.append(added)
     names = {entry.name for entry in selected}
-    if memory and not names & set(MEMORY_FEATURES):
-        raise TokenCrateError("--memory needs the memory or hindsight feature (--features, --stack, or LLM_FEATURES)")
+    if memory and "memory" not in names:
+        raise TokenCrateError("--memory needs the memory feature (--features, --stack, or LLM_FEATURES)")
     node = render_node(selected)
     if node and settings.uses("amd"):
         asking = ", ".join(entry.name for entry in selected if entry.render_node)
         warn(
             f"{asking} shares the AMD GPU with a model service on amd: rendering and the model slow each other, "
             "and the model's memory (GTT on an integrated GPU) leaves less for rendering."
-        )
-    hindsight = bool(memory) and "hindsight" in names
-    if hindsight and not settings.model_server:
-        raise TokenCrateError(HINDSIGHT_NEEDS_MODEL_SERVER)
-    server = hindsight and settings.memory_server
-    if server and no_peers and access != "offline":
-        raise TokenCrateError(NO_PEERS_MEMORY)
-    if hindsight and not server:
-        warn("the hindsight feature stays inert in this session: LLM_MEMORY_SERVER is false.")
-    if server and profile != settings.default_profile:
-        raise TokenCrateError(
-            f"the memory server extracts memories with LLM_DEFAULT_PROFILE ({settings.default_profile or 'unset'}); "
-            f"a --memory session with the hindsight feature on {profile} would swap the model at every extraction "
-            "(start it without --profile, or without the hindsight feature)"
         )
     variables = prepare(
         settings, engine, configuration, agent, profile, project, home, selected=selected, ui=ui, request=skill_request
@@ -992,21 +925,14 @@ def plan(
             relays.append(
                 allowlists.Relay("judge", RELAY_PORTS["judge"], "judge" if offline else found, runtime.JUDGE_PORT)
             )
-        if server and offline and service_address(engine, "hindsight", "agents"):
-            relays.append(allowlists.Relay("hindsight", RELAY_PORTS["hindsight"], "hindsight", HINDSIGHT_PORT))
-    address = memory_address(engine) if server and access != "offline" else ""
-    relayed = any(relay.name == "hindsight" for relay in relays)
-    if server and (access != "offline" or no_peers) and not (address or relayed):
-        server = False
-        warn(f"the hindsight feature stays inert in this session: {NO_MEMORY_SERVER}.")
-    arguments = memory_arguments(settings, home, project, memory, server) if memory else ()
+    arguments = memory_arguments(settings, home, memory) if memory else ()
     judge = judge_url(settings, engine) if direct and "judge" in names else ""
-    warn_about(access, keys, memory, address)
+    warn_about(access, keys, memory)
     peers = ""
     if ui is not None and proxied:
         peers = FILTERED_UI
     elif access in FORWARDING and not no_peers:
-        peers = FILTERED_PEERS.format(memory=MEMORY_PEERS if address else "")
+        peers = FILTERED_PEERS
     if keys and not settings.model_server:
         print(
             f"No local model ({NO_MODEL_SERVER}): pi starts on its default model of the first provider "
@@ -1030,7 +956,6 @@ def plan(
         arguments,
         llama,
         judge,
-        address,
         node,
         policy,
         no_peers,

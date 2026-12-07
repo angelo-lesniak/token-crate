@@ -17,7 +17,7 @@ x-proxy-environment: &proxy-environment
   HTTP_PROXY: *proxy
   https_proxy: *proxy
   HTTPS_PROXY: *proxy
-  no_proxy: &no-proxy "localhost,127.0.0.1,::1,llama,judge,hindsight,${TOKENCRATE_PROXY_ADDRESS:?set by bin/tokencrate}"
+  no_proxy: &no-proxy "localhost,127.0.0.1,::1,llama,judge,${TOKENCRATE_PROXY_ADDRESS:?set by bin/tokencrate}"
   NO_PROXY: *no-proxy
   NODE_USE_ENV_PROXY: "1"
   PLAYWRIGHT_MCP_PROXY_SERVER: *proxy

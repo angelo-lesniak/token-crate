@@ -39,9 +39,9 @@ TOKEN_KEY = "HF_TOKEN"
 PATH_KEYS = ("LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE")
 # The switches the wrapper itself reads (Compose reads the rest as text):
 # a misspelling must not silently mean false.
-BOOLEAN_KEYS = ("LLM_MODEL_SERVER", "LLM_DASHBOARD", "LLM_MEMORY_SERVER", "LLM_JUDGE_SERVER")
+BOOLEAN_KEYS = ("LLM_MODEL_SERVER", "LLM_DASHBOARD", "LLM_JUDGE_SERVER")
 # The services that read the local model, so LLM_MODEL_SERVER=false refuses them.
-MODEL_CLIENT_KEYS = ("LLM_JUDGE_SERVER", "LLM_MEMORY_SERVER", "LLM_DASHBOARD")
+MODEL_CLIENT_KEYS = ("LLM_JUDGE_SERVER", "LLM_DASHBOARD")
 # Appended where a host without a usable model server first fails.
 CLOUD_ONLY_HINT = (
     "to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud and the "
@@ -295,10 +295,6 @@ class Settings:
         return is_true(self.values["LLM_DASHBOARD"], "LLM_DASHBOARD")
 
     @property
-    def memory_server(self) -> bool:
-        return is_true(self.values["LLM_MEMORY_SERVER"], "LLM_MEMORY_SERVER")
-
-    @property
     def judge_server(self) -> bool:
         return is_true(self.values["LLM_JUDGE_SERVER"], "LLM_JUDGE_SERVER")
 
@@ -351,7 +347,6 @@ class Settings:
             HostPath("the cloud keys file", self.cloud_keys_file, "LLM_CLOUD_KEYS_FILE", refuses_projects=True),
             HostPath("the reports directory", root / "reports", created_by_init=True),
             HostPath("the dashboard's samples", root / "data" / "dashboard" / "victoria", created_by_init=True),
-            HostPath("the memory server's database", self.agents_dir / "hindsight", created_by_init=True),
         )
 
     def subprocess_env(self, **extra: str) -> dict[str, str]:

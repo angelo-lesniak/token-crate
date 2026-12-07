@@ -176,7 +176,7 @@ for device in /sys/class/net/*; do
   [[ "$(cat "$device/type" 2>/dev/null)" == 1 ]] && interfaces=$((interfaces + 1))
 done
 if [[ "$filtered" == true ]]; then
-  report info "the container has $interfaces network interfaces (the session network, and the peers and memory networks when the start joins them)"
+  report info "the container has $interfaces network interfaces (the session network, and the peers network when the start joins it)"
 elif ((interfaces == 1)); then
   report ok 'the container has one network interface'
 else
@@ -444,18 +444,6 @@ if [[ -n "$relay" ]]; then
     report ok "the judge answers through the session proxy: $judge_url"
   else
     report fail "the judge does not answer through the session proxy: $judge_url"
-  fi
-  # The memory server is a hosts entry too: the relay's address offline,
-  # its own on the memory network otherwise; without the entry the start
-  # has no memory server.
-  hindsight=$(getent hosts hindsight 2>/dev/null)
-  hindsight=${hindsight%%[[:space:]]*}
-  if [[ -n "$hindsight" && -z "$egress" && "$filtered" == false && "$hindsight" != "$relay" ]]; then
-    report fail "the hindsight name resolves to $hindsight, not to the session proxy $relay"
-  elif [[ -n "$hindsight" ]] && curl -fsS --max-time 10 http://hindsight:8888/health >/dev/null 2>&1; then
-    report ok "the memory server answers: http://hindsight:8888 ($hindsight)"
-  elif [[ -n "$hindsight" ]]; then
-    report fail "the memory server does not answer: http://hindsight:8888 ($hindsight)"
   fi
 elif [[ -n "$egress" ]]; then
   if [[ -z "$judge_url" ]]; then
