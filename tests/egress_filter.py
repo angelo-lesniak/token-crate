@@ -715,9 +715,10 @@ def allowed_and_denied(run: Run) -> tuple[str, str]:
             bool(DENIAL_HEADER_RE.search(answer)),
             f"{found.name}: the refusal names ERR_TOKENCRATE_DENIED (X-Squid-Error)",
         )
+        refusal = f"{DENIAL_PAGE} iana.org (403)"
         verdict.expect(
-            DENIAL_PAGE in answer and "iana.org" in answer,
-            f"{found.name}: the refusal page reads '{DENIAL_PAGE} iana.org': {answer.strip()[-200:]!r}",
+            refusal in answer,
+            f"{found.name}: the refusal page reads '{refusal}': {answer.strip()[-200:]!r}",
         )
     return verdict.result("allowed 200, denied 403 with the denial page, report mode allows and logs, logs private")
 
