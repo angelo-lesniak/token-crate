@@ -8,7 +8,7 @@ read-only and Linux capabilities are dropped. On both engines the
 container loads Docker's default seccomp profile
 ([`services/agents/seccomp.json`](../services/agents/seccomp.json)),
 which refuses user namespaces (`unshare -Ur`) to a process without
-capabilities, and has a memory limit, `LLM_AGENT_MEMORY_LIMIT` (8 GB by
+capabilities, and has a memory limit, `LLM_AGENT_MEMORY_LIMIT` (8 GiB by
 default), that counts its tmpfs mounts; the engine allows as much swap
 again.
 
@@ -79,11 +79,13 @@ with the slot of every loadable profile.
   definitions, extensions, prompts, skills, MCP servers) are expected
   not to load until you accept a prompt; nothing gates oh-my-pi's Bun
   configuration (a `bunfig.toml` `preload`).
-- Files it writes can run on the host later: `.git/hooks`, `core.hooksPath`
-  or `credential.helper` in `.git/config`, Makefiles, package scripts, and
-  `.envrc`. Git does not show changes below `.git/` in a diff, so inspect
-  `.git/config` and `.git/hooks` after a session before running Git on the
-  host.
+- Files it writes can run on the host later: source and tests, Makefiles,
+  package scripts, `.envrc`, `.git/hooks`, and `core.hooksPath`,
+  `core.fsmonitor`, or `credential.helper` in `.git/config`. Some of them
+  run without any action of yours: an editor that opens the project runs
+  `git status`, and `git status` runs the command that `core.fsmonitor`
+  names. [Keep the agent in its own clone](#keep-the-agent-in-its-own-clone)
+  keeps Git and editors out of the agent's repository.
 - Its home is writable tmpfs, reset when the container stops, except
   the transcript, UI, and memory directories that [Storage
   layout](configuration.md#storage-layout) lists.
@@ -95,6 +97,47 @@ When a task needs the network, for example to install packages, start
 the session with `--egress` and the allowlists or features it needs,
 such as `--egress pypi` ([`agent`](cli.md#agent) gives the values);
 [Egress](privacy.md#egress) says what an allowlist limits.
+
+## Keep the agent in its own clone
+
+TokenCrate does not protect `.git` from the agent, and Git runs the
+programs that a repository's own `.git/config` and hooks name. Keep the
+agent's repository apart from your own working copy:
+
+1. Clone the repository for the agent and start its sessions in the
+   clone:
+
+   ```bash
+   git clone ~/src/my-project ~/src/my-project-agent
+   bash bin/tokencrate agent pi --dir ~/src/my-project-agent
+   ```
+
+   Use a clone, not a `git worktree`: a worktree shares `.git/config` and
+   the hooks with your copy. The agent can commit in its clone as it
+   likes.
+2. Run no Git command and no editor in the agent's clone. Git's manual
+   calls it unsafe to run Git in a repository whose `.git` comes from an
+   untrusted source (`git help git`, section SECURITY).
+3. Fetch the agent's branch into your own copy and review it there:
+
+   ```bash
+   cd ~/src/my-project
+   git fetch ~/src/my-project-agent <branch>
+   git diff ...FETCH_HEAD
+   ```
+
+   The fetch runs Git's upload-pack on the agent's repository.
+   Upload-pack runs fewer of the repository's options and hooks, but
+   Git's manual says that it still carries some risk. A remote that you
+   set up avoids that risk: the agent pushes there, and you fetch from
+   it, so nothing from the agent's `.git` runs on your host. TokenCrate
+   sets up no Git credential in a session.
+
+As an option, set `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=core.fsmonitor`,
+and `GIT_CONFIG_VALUE_0=false` in a file under `~/.config/environment.d/`:
+from the next login, every Git call of your desktop session, editors
+included, ignores `core.fsmonitor`, a value that you set yourself too.
+It does not block hooks or the other keys.
 
 ## Cloud providers
 

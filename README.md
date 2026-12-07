@@ -54,7 +54,10 @@ and it has no route to the internet unless the session asks for one with
 `--egress` or `--cloud`: to the hosts of the allowlists it names, through
 a proxy of its own, or to everything. On cloud models alone, every
 session has a route out, at least to your provider ([Privacy and
-containment](docs/privacy.md)).
+containment](docs/privacy.md)). The container protects the host while
+the session runs; what the agent leaves in the project, `.git`
+included, is untrusted code that can run on your host later ([Keep the
+agent in its own clone](docs/agents.md#keep-the-agent-in-its-own-clone)).
 
 ## Start here
 

@@ -54,17 +54,10 @@ build files, package scripts, and `.git/config` and `.git/hooks`. It
 runs on the host when you or a tool run it, and some of it runs without
 any action of yours: an editor that opens the project runs `git status`,
 and `git status` runs the command that a `core.fsmonitor` line in
-`.git/config` names. TokenCrate has no mechanism against this. Give the
-agent its own clone of the repository, not a `git worktree`, which
-shares `.git/config` with your copy. Run no Git command and no editor in
-that clone. To bring the agent's work into your own copy and review it
-there, run `git fetch <agent-checkout> <branch>` in your copy. That
-fetch runs Git's upload-pack on the agent's repository, which runs
-fewer of its options and hooks but still carries some risk. A remote
-that the agent pushes to avoids that risk; TokenCrate sets up no Git
-credential in a session. [What the container can and cannot
-do](docs/agents.md#what-the-container-can-and-cannot-do) lists the files
-that run on the host.
+`.git/config` names. TokenCrate has no mechanism against this; give the
+agent its own clone, where you run no Git command and no editor. [Keep
+the agent in its own clone](docs/agents.md#keep-the-agent-in-its-own-clone)
+gives the practice and how to bring the agent's work over.
 
 ### Routes out
 
