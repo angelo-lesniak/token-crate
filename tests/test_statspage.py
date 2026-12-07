@@ -8,6 +8,7 @@ import http.client
 import json
 import re
 import threading
+import time
 import unittest
 import unittest.mock
 import urllib.parse
@@ -18,7 +19,7 @@ from tempfile import TemporaryDirectory
 
 from tests.test_stats import write_transcripts
 from tokencrate import TokenCrateError, env, stats
-from tokencrate.stats import live
+from tokencrate.stats import history, live
 from tokencrate.stats import page as statspage
 from tokencrate.stats import server as statsserver
 
@@ -524,6 +525,33 @@ class StatsServeTests(unittest.TestCase):
             self.assertEqual(status, 403, foreign)
         status, _ = self.fetch("/live/x")
         self.assertEqual(status, 404)
+
+    def test_history_answers_json_of_numbers_and_profile_names_on_the_same_names_only(self) -> None:
+        now = int(time.time()) // 5 * 5
+        directory = self.settings.metrics_dir
+        directory.mkdir(parents=True)
+        for t in (now - 10, now - 5):
+            path = directory / time.strftime("%Y-%m-%d.csv", time.gmtime(t))
+            header = "" if path.exists() else ",".join(history.COLUMNS) + "\n"
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(f"{header}{t},1,ci-small,,,{t},1,{t},1,1,0,,,\n")
+        status, body = self.fetch("/history?range=15m")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(
+            sorted(data), ["bucket_s", "coverage", "from", "gpu", "newest_t", "profiles", "series", "t", "to"]
+        )
+        self.assertEqual((data["bucket_s"], data["newest_t"], data["gpu"]), (5, now - 5, False))
+        self.assertEqual(data["profiles"][-1][2], "ci-small")
+        self.assertIn(1, data["series"]["running"])
+        status, body = self.fetch(f"/history?since={now - 5}")
+        self.assertEqual((status, json.loads(body)["t"][0]), (200, now - 5))
+        status, body = self.fetch("/history?range=<script>")
+        self.assertEqual(status, 400)
+        self.assertNotIn("script", body)
+        for foreign in ("evil.example", f"evil.example:{self.port}"):
+            status, _ = self.fetch("/history?range=1h", host=foreign)
+            self.assertEqual(status, 403, foreign)
 
     def test_without_transcripts_the_server_answers_503(self) -> None:
         with TemporaryDirectory(prefix="tokencrate-stats-") as empty:
