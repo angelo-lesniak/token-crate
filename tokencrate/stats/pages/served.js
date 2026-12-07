@@ -117,18 +117,24 @@
   }
 
   // A task run again `delay()` ms after it settles, while the page is
-  // visible; `now()` runs it at once, or right after the run in flight.
+  // visible; `now()` runs it at once, or right after the run in flight. A
+  // throw in the task shows the error state and the loop goes on.
   function loop(task, delay) {
     var timer = null, busy = false, again = false;
+    function settled() {
+      busy = false;
+      if (again) { again = false; run(); }
+      else if (!document.hidden) { timer = setTimeout(run, delay()); }
+    }
     function run() {
       timer = null;
       if (busy) { again = true; return; }
       if (document.hidden) { return; }
       busy = true;
-      task().then(function () {
-        busy = false;
-        if (again) { again = false; run(); }
-        else if (!document.hidden) { timer = setTimeout(run, delay()); }
+      Promise.resolve().then(task).then(settled, function (error) {
+        if (window.console) { window.console.error(error); }
+        failed("Could not show the numbers: " + ((error && error.message) || String(error)));
+        settled();
       });
     }
     return {
@@ -145,14 +151,28 @@
     setStatus("gone", ["Stats page stopped · restart ", ["code", "bash bin/tokencrate stats --serve"],
       "; the last numbers stay"]);
   }
-  function readFailed(error) {
-    if (!error || !error.status) { serverGone(); return; }
+  // An error with a Retry button, in the History band, or in the Now band
+  // while History is hidden. Retry hands focus to the band's heading; a
+  // notice drawn again over a focused Retry keeps the focus on it.
+  function failed(title) {
+    var target = historyShown ? historyNotice : nowNotice;
+    var focused = target.contains(document.activeElement);
     var retry = document.createElement("button");
     retry.type = "button";
     retry.className = "action";
     retry.textContent = "Retry";
-    retry.addEventListener("click", function () { historyNotice.hidden = true; nowLoop.now(); historyLoop.now(); });
-    notice(historyNotice, "Could not read the metrics files: " + error.reason, [], retry);
+    retry.addEventListener("click", function () {
+      target.hidden = true;
+      target.closest("section").querySelector("h2").focus();
+      nowLoop.now();
+      historyLoop.now();
+    });
+    notice(target, title, [], retry);
+    if (focused) { retry.focus(); }
+  }
+  function readFailed(error) {
+    if (!error || !error.status) { serverGone(); return; }
+    failed("Could not read the metrics files: " + error.reason);
   }
 
   // -- Now -------------------------------------------------------------------
@@ -242,11 +262,23 @@
     if (shown) { historyLoop.now(); }
   }
 
+  // The first sample after a gap the Now window shows, at the window's
+  // 5-s resolution; the History line names it too when it falls in the
+  // range's first filled point, so both say the same time.
+  var firstSample = null;
+  function noteFirst(data, filled) {
+    var first = filled.length && filled[0] > 0 ? data.t[filled[0]] : null;
+    if (first === null || first === firstSample) { return; }
+    firstSample = first;
+    if (lastHistory) { historyLine(lastHistory.data, lastHistory.asked); }
+  }
+
   var UP = ["code", "bash bin/tokencrate up"];
   function renderNow(data) {
     noteGpu(data);
     var newest = data.newest_t;
     var filled = filledIndexes(data);
+    noteFirst(data, filled);
     var last = filled.length ? filled[filled.length - 1] : -1;
     var age = newest === null ? null : data.to - newest;
     var profile = loadedProfile(data);
@@ -315,20 +347,27 @@
 
   // -- History ---------------------------------------------------------------
 
-  function renderHistory(data, asked) {
-    noteGpu(data);
-    historyScope.textContent = "last " + LABELS[asked] + " · " + pointsText(data.bucket_s);
+  var lastHistory = null;
+  function historyLine(data, asked) {
     var filled = filledIndexes(data);
     if (!filled.length) {
       historySummary.textContent = data.newest_t === null ? "No samples yet."
         : "No samples in the last " + LABELS[asked] + "; the newest is from " + when(data.newest_t) + ".";
     } else if (filled[0] > 0) {
-      historySummary.textContent = "Samples in this range start " + when(data.t[filled[0]])
+      var start = data.t[filled[0]];
+      if (firstSample !== null && firstSample >= start && firstSample < start + data.bucket_s) { start = firstSample; }
+      historySummary.textContent = "Samples in this range start " + when(start)
         + "; the range before that is empty, not zero.";
     } else {
       historySummary.textContent = "Samples cover " + Math.round(100 * data.coverage) + " % of the last "
         + LABELS[asked] + ".";
     }
+  }
+  function renderHistory(data, asked) {
+    noteGpu(data);
+    historyScope.textContent = "last " + LABELS[asked] + " · " + pointsText(data.bucket_s);
+    lastHistory = { data: data, asked: asked };
+    historyLine(data, asked);
     historyGpu.hidden = data.gpu || device === "nvidia";
     fill(historyGpu, ["No GPU charts: GPU memory and power come from ", ["code", "nvidia-smi"],
       ", and this host's model service runs on ", ["code", device || "no GPU"], "."]);
@@ -341,14 +380,15 @@
       historyBand.setAttribute("aria-busy", "true");
       historySummary.textContent = "Reading " + LABELS[asked] + " of samples…";
     }, SLOW);
+    function done() {
+      clearTimeout(slow);
+      historyBand.removeAttribute("aria-busy");
+    }
     return get("/history?range=" + encodeURIComponent(asked)).then(function (data) {
       if (asked !== range) { return; }
       historyNotice.hidden = true;
       renderHistory(data, asked);
-    }, readFailed).then(function () {
-      clearTimeout(slow);
-      historyBand.removeAttribute("aria-busy");
-    });
+    }, readFailed).then(done, function (error) { done(); throw error; });
   }, function () { return HISTORY_EVERY; });
 
   function choose(value) {
@@ -366,14 +406,6 @@
 
   // -- Usage -----------------------------------------------------------------
 
-  // The band as the server rendered it, without its read time: an equal
-  // one leaves the reader's sort, scroll, focus, and chart cursor alone.
-  var usageSource = null;
-  function source(band) {
-    var copy = band.cloneNode(true);
-    Array.prototype.forEach.call(copy.querySelectorAll(".read-at"), function (node) { node.remove(); });
-    return copy.innerHTML;
-  }
   function regionName(node) {
     var region = node.closest(".scroll");
     return region ? region.getAttribute("aria-label") : null;
@@ -385,13 +417,16 @@
     }
     var band = byId("usage"), next = fresh.getElementById("usage");
     if (!band || !next) { return; }
-    var text = source(next);
-    if (text === usageSource) {
+    // The server keys the band by its content without the read time: an
+    // equal key leaves the reader's sort, scroll, focus, and chart cursor
+    // alone.
+    var key = next.getAttribute("data-key");
+    if (key && key === band.getAttribute("data-key")) {
       var readAt = band.querySelector(".read-at"), nextReadAt = next.querySelector(".read-at");
       if (readAt && nextReadAt) { readAt.textContent = nextReadAt.textContent; }
       return;
     }
-    usageSource = text;
+    band.setAttribute("data-key", key || "");
     var sorts = Array.prototype.map.call(band.querySelectorAll("thead th[aria-sort]"), function (th) {
       return [regionName(th), th.cellIndex, th.getAttribute("aria-sort") === "ascending"];
     });
@@ -399,7 +434,7 @@
     Array.prototype.forEach.call(band.querySelectorAll(".scroll"), function (region) {
       scrolls[region.getAttribute("aria-label")] = region.scrollLeft;
     });
-    var stops = "button, [tabindex]";
+    var stops = "a[href], button, [tabindex]";
     var focused = Array.prototype.indexOf.call(band.querySelectorAll(stops), document.activeElement);
     band.innerHTML = next.innerHTML;
     window.TokenCrateStats.mount();

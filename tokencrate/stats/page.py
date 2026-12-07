@@ -15,12 +15,14 @@ sticky header with the status line, the history range, and the band links
 above three bands: Now (the last 60 s of the metrics collector's samples
 and the verdict on the loaded profile), History (the selected range), and
 Usage. Its script reads `/history` and fetches the page again every 60 s
-to replace the Usage band and the verdict in place.
+to replace the Usage band and the verdict in place; the band's key tells it
+whether anything but the read time changed.
 """
 
 from __future__ import annotations
 
 import functools
+import hashlib
 import html as html_text
 import json
 import math
@@ -276,7 +278,7 @@ def now_band(verdict_html: str, gpu: bool) -> str:
     )
     return (
         '<section class="band" id="now" aria-labelledby="now-h">\n'
-        '<h2 id="now-h">Now <small>last 60 s · updates every 5 s</small></h2>\n'
+        '<h2 id="now-h" tabindex="-1">Now <small>last 60 s · updates every 5 s</small></h2>\n'
         f'<div class="now" id="now-cells" aria-busy="true">{body}</div>\n'
         '<div class="notice" id="now-notice" hidden></div>\n'
         f"{verdict_html}\n</section>"
@@ -289,7 +291,7 @@ def history_band(range_name: str) -> str:
     notice for an error, with a Retry button."""
     return (
         '<section class="band" id="history" aria-labelledby="history-h">\n'
-        f'<h2 id="history-h">History <small id="history-scope">last {RANGE_LABELS[range_name]} · '
+        f'<h2 id="history-h" tabindex="-1">History <small id="history-scope">last {RANGE_LABELS[range_name]} · '
         f"{points_text(range_name)}</small></h2>\n"
         '<p class="takeaway" id="history-summary"></p>\n'
         '<p class="takeaway" id="history-gpu" hidden></p>\n'
@@ -303,7 +305,9 @@ def usage_band(
 ) -> tuple[str, list[tuple[str, str]]]:
     """The Usage band and the links to its sections: a heading naming the
     `--since` scope, three figures, the context chart, the tables, and the
-    definitions."""
+    definitions. On the served page the band also carries the links at its
+    top, for narrow windows, where the header drops them, and a key of its
+    content without the read time."""
     tables = build_tables(sessions, slots)
     requests = next(table for table in tables if table.title == "Requests")
     totals = dict(zip(requests.header, requests.rows[0], strict=True)) if requests.rows else {}
@@ -334,12 +338,21 @@ def usage_band(
         sections.append("</table>")
         sections.append("</div>")
     links.append(("Definitions", "definitions"))
-    read_at = f'<span class="read-at"> · read {time.strftime("%H:%M")}</span>' if served else ""
-    band = (
-        '<section class="band" id="usage" aria-labelledby="usage-h">\n'
-        f'<h2 id="usage-h">Usage <small>from the agent transcripts · {html_text.escape(counts_text(sessions))} · '
-        f"{html_text.escape(since_text(selection))}{read_at}</small></h2>\n"
-        '<p class="figures">'
+    scope = html_text.escape(f"from the agent transcripts · {counts_text(sessions)} · {since_text(selection)}")
+
+    def heading(read_at: str) -> str:
+        return f'<h2 id="usage-h">Usage <small>{scope}{read_at}</small></h2>\n'
+
+    band_links = (
+        '<nav class="band-links" aria-label="Usage sections">'
+        + "".join(f'<a class="sub" href="#{anchor}">{label}</a>' for label, anchor in links)
+        + "</nav>\n"
+        if served
+        else ""
+    )
+    body = (
+        band_links
+        + '<p class="figures">'
         + "".join(f"<span>{label} <b>{html_text.escape(value)}</b></span>" for label, value in figures)
         + "</p>\n"
         + ecdf_chart(sessions, slot_mark(sessions, slots, loaded))
@@ -347,7 +360,15 @@ def usage_band(
         + "\n".join(sections)
         + '\n<h3 id="definitions">Definitions</h3>\n<ul class="definitions">\n'
         + "\n".join(f"<li><b>{html_text.escape(term)}</b>: {prose(text)}</li>" for term, text in DEFINITIONS)
-        + "\n</ul>\n</section>"
+        + "\n</ul>\n"
+    )
+    if not served:
+        return f'<section class="band" id="usage" aria-labelledby="usage-h">\n{heading("")}{body}</section>', links
+    key = hashlib.sha256((heading("") + body).encode()).hexdigest()[:16]
+    read_at = f'<span class="read-at"> · read {time.strftime("%H:%M")}</span>'
+    band = (
+        f'<section class="band" id="usage" aria-labelledby="usage-h" data-key="{key}">\n'
+        f"{heading(read_at)}{body}</section>"
     )
     return band, links
 

@@ -184,6 +184,11 @@ class StatsPageTests(unittest.TestCase):
         self.assertIn('<header class="top"><div class="bar"><h1>TokenCrate stats</h1><nav aria-label="Sections">', page)
         self.assertIn('<a class="sub" href="#context">Context</a><a class="sub" href="#profile-fit">', page)
         self.assertIn('<a class="sub" href="#definitions">Definitions</a></nav>', page)
+        # The saved header keeps its links at every width: no divider, no
+        # second copy in the band, and no key for a refresh.
+        self.assertNotIn('class="sep"', page)
+        self.assertNotIn('class="band-links"', page)
+        self.assertNotIn("data-key=", page)
         self.assertIn('<h3 id="providers-and-models">', page)
         self.assertIn('<td class="n share" style="--share: 59%">59%</td>', page)
         self.assertIn('<td class="mono">acme/model/x</td>', page)
@@ -219,8 +224,26 @@ class StatsPageTests(unittest.TestCase):
         self.assertIn('<div class="now" id="now-cells" aria-busy="true">', page)
         amd = statspage.html(sessions, served=statspage.Served(device="amd"))
         self.assertEqual(amd.count('class="cell'), 3)
-        self.assertIn('<h2 id="history-h">History <small id="history-scope">last 6 h · 30-s points</small></h2>', page)
+        self.assertIn(
+            '<h2 id="history-h" tabindex="-1">History <small id="history-scope">last 6 h · 30-s points</small></h2>',
+            page,
+        )
         self.assertIn('<span class="read-at"> · read ', page)
+        # The header's table links give way at narrow widths to the band's
+        # copy at its top; Retry hands focus to a band heading.
+        self.assertIn(
+            '<h2 id="usage-h">Usage <small>from the agent transcripts · 3 sessions, 6 requests · all time'
+            '<span class="read-at"> · read ',
+            page,
+        )
+        self.assertRegex(
+            page,
+            r'</small></h2>\n<nav class="band-links" aria-label="Usage sections"><a class="sub" href="#context">Context'
+            r'</a><a class="sub" href="#profile-fit">Profile fit</a>.*<a class="sub" href="#definitions">Definitions'
+            r'</a></nav>\n<p class="figures">',
+        )
+        self.assertIn("nav .sep ~ .sub { display: none; }", page)
+        self.assertIn('<h2 id="now-h" tabindex="-1">', page)
         # The script's facts sit on its tag; it reads /history and the page.
         self.assertIn(
             '<script id="served-script" data-collector="0" data-device="nvidia" data-default-range="6h" '
@@ -234,6 +257,22 @@ class StatsPageTests(unittest.TestCase):
         self.assertIn('value="24h" checked', later)
         self.assertIn("last 24 h · 1-min points", later)
         self.assertIn('data-collector="1" data-device=""', later)
+
+    def test_the_usage_key_follows_the_band_without_its_read_time(self) -> None:
+        sessions = stats.read_sessions(self.agents_dir)
+
+        def key(rendered: str) -> str:
+            return re.search(r'<section class="band" id="usage" aria-labelledby="usage-h" data-key="(\w+)">', rendered)[
+                1
+            ]
+
+        served = statspage.Served(device="nvidia")
+        first = statspage.html(sessions, served=served)
+        with unittest.mock.patch.object(statspage.time, "strftime", return_value="23:59"):
+            later = statspage.html(sessions, served=served)
+        self.assertIn(" · read 23:59", later)
+        self.assertEqual(key(first), key(later))
+        self.assertNotEqual(key(first), key(statspage.html(sessions[:1], served=served)))
 
     def test_each_range_names_the_resolution_the_server_buckets_it_at(self) -> None:
         self.assertEqual(

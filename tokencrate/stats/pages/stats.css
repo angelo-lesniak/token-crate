@@ -70,6 +70,8 @@ nav a { display: inline-flex; align-items: center; min-height: 24px; color: var(
 nav a.sub { color: var(--ink-2); }
 nav a:hover { text-decoration-thickness: 2px; }
 nav .sep { width: 1px; height: 16px; background: var(--border); }
+/* The Usage band's own copy of the table links, for narrow windows. */
+.band-links { display: none; margin: 0 0 var(--s3); }
 
 /* The bands. */
 .band { margin-top: var(--s8); }
@@ -151,7 +153,10 @@ ul.definitions b { color: var(--ink); font-weight: 600; }
   .status { grid-column: 1 / -1; grid-row: 2; }
   .segments { display: none; }
   #range-select { display: block; }
-  nav .sub, nav .sep { display: none; }
+  /* The served header's table links, after its divider, give way to the
+     Usage band's; the saved page's header has room and keeps them. */
+  nav .sep, nav .sep ~ .sub { display: none; }
+  .band-links { display: flex; }
   .now .lead .value { font-size: 28px; }
 }
 @media print {
