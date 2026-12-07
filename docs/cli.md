@@ -23,10 +23,10 @@ General rules:
   profile.
 - With `LLM_MODEL_SERVER=false` ([Without a local
   model](agents.md#without-a-local-model)), `up`, `logs`, `smoke`,
-  `bench`, `agent omp`, `smoke --agent omp`, `--profile`, and an offline
-  `--no-peers` start are refused, `agent pi` and `ui` need
-  [`--cloud`](#agent), `smoke --agent pi` probes no model endpoint, and
-  `doctor` skips the GPU and port checks of the model server.
+  `bench`, `--profile`, and an offline `--no-peers` start are refused,
+  `agent pi` and `ui` need [`--cloud`](#agent), `smoke --agent pi`
+  probes no model endpoint, and `doctor` skips the GPU and port checks
+  of the model server.
 - Every flag that takes a value is refused when given twice, except
   `--publish`, whose entries add up. A list (`--features`, `--skills`,
   `--skill-sets`, `--weights`, `--profiles`) is comma-separated and
@@ -274,8 +274,8 @@ default selection, is loaded.
 `--since <when>` keeps the sessions whose last message is at or after a
 duration back from now (`30m`, `12h`, `7d`, `2w`) or an ISO date or
 date-time in local time (`2026-09-20`, `2026-09-20T10:00`); a session
-that spans the cutoff counts whole. `--agent` keeps one agent's
-sessions. With `--serve`, the cutoff is fixed when the server starts.
+that spans the cutoff counts whole. `--agent` takes only `pi`, the one
+agent, and so keeps every session. With `--serve`, the cutoff is fixed when the server starts.
 
 `--serve` serves the page at `http://127.0.0.1:4210/` (`--port` selects
 another [port](configuration.md#ports)), re-reading the transcripts
@@ -316,11 +316,11 @@ most 160 characters, and control and format characters print as spaces,
 so transcript text cannot change the terminal.
 
 `--dir` selects the project directory that `agent` or `ui` ran in, also
-a deleted one; without it, every project is shown. `--agent` keeps one
-agent's transcripts. `--since` keeps the transcripts written to at or
+a deleted one; without it, every project is shown. `--agent` takes only
+`pi` and keeps every transcript. `--since` keeps the transcripts written to at or
 after the cutoff, given as for [`stats --since`](#stats).
 
-`--follow` keeps printing what the agents write until Ctrl-C. A
+`--follow` keeps printing what the sessions write until Ctrl-C. A
 transcript that exists when it starts is printed from its end, or whole
 when `--since` selects it; one that appears later is printed whole.
 
@@ -335,12 +335,11 @@ bash bin/tokencrate transcripts --follow --since 30m
 bin/tokencrate agent pi [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress all|report|<allowlists,features,hosts>] [--cloud [all|report|<allowlists,features,hosts>]] [--no-peers] [--memory project|global] [--publish ports] [-- args]
 ```
 
-Opens a coding agent in a container with the project directory mounted
-read-write at the same absolute path it has on the host. For pi,
-`--features` overrides `LLM_FEATURES` for this session (an empty string
-selects plain pi), and a feature brings the features it requires; each
-feature selection has its own image, built before its first session
-([Features](features.md)). oh-my-pi rejects the flag.
+Opens pi in a container with the project directory mounted read-write
+at the same absolute path it has on the host. `--features` overrides
+`LLM_FEATURES` for this session (an empty string selects plain pi), and
+a feature brings the features it requires; each feature selection has
+its own image, built before its first session ([Features](features.md)).
 
 `--skills` and `--skill-sets` replace `LLM_SKILL_SETS` and `LLM_SKILLS`
 for this session when either is given; the skills its features name
@@ -351,7 +350,7 @@ start selects and when it fetches.
 
 `--stack <name>` selects a [stack](features.md#stacks) for one launch in
 place of `--features`, `--skill-sets`, and `--skills`; it is refused with
-any of them and for `omp`.
+any of them.
 
 The project defaults to the current directory; `--dir` selects
 another. After symbolic links are resolved, the project directory must:
@@ -468,7 +467,7 @@ and cannot touch.
 
 ```bash
 bash bin/tokencrate agent pi --dir ~/src/my-project
-bash bin/tokencrate agent omp --profile qwen3.8-27b-q4-mtp-160k --egress npm,github --dir ~/src/my-project
+bash bin/tokencrate agent pi --profile qwen3.8-27b-q4-mtp-160k --egress npm,github --dir ~/src/my-project
 bash bin/tokencrate agent pi --cloud anthropic,web --dir ~/src/my-project
 bash bin/tokencrate agent pi --dir ~/src/my-project -- -p "Summarize this repository"
 bash bin/tokencrate agent pi --stack web-game --dir ~/src/my-game --publish 5173
@@ -517,8 +516,8 @@ named UI. The project directory, `--profile`, the skill selection
 [`agent`](#agent). A launch does not remember options from
 an earlier one and replaces only the named UI; other UIs and the model
 server keep running. A terminal session and a UI can use one project
-([the three-client
-workflow](agents.md#use-three-clients-with-one-model)).
+([Use several clients with one
+model](agents.md#use-several-clients-with-one-model)).
 
 `--port` selects a host port for this launch only; without it the
 forwarder publishes the manifest's `host_port` ([Ports](configuration.md#ports)).

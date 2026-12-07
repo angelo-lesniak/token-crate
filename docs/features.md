@@ -1,11 +1,11 @@
 # Features
 
 A feature adds toolchains, language servers, debug adapters, or
-extensions to the pi image through a reviewed manifest. Features apply
-to pi only; oh-my-pi keeps its built-in tools. The wrapper includes the
-selected features in the image at the next pi start, and nothing is
-installed at runtime. The first start of a selection builds its image
-and downloads its toolchains; images for different selections coexist.
+extensions to the pi image through a reviewed manifest. The wrapper
+includes the selected features in the image at the next pi start, and
+nothing is installed at runtime. The first start of a selection builds
+its image and downloads its toolchains; images for different selections
+coexist.
 A browser UI is built into the image the same way and has its own
 catalogue ([UIs](#uis)).
 

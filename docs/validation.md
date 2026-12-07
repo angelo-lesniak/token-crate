@@ -14,7 +14,7 @@ on the date.
 | [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-29 (driver 620.73.04, Podman 6.1.4): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, and `gpt-oss-20b-mxfp4` weights and the commit check; for every Qwen3.8-27B profile but `qwen3.8-27b-q3-32k`, an image request (refused by `qwen3.8-27b-q4-mtp-3x56k`) and `bench --long` with the GPU memory after each, also beside the judge service for the profiles sized for it, and a prompt that fills the default profile's slot; 2026-11-09 the built-in chat UI and the sessions across `down` and `up` | does not apply | does not apply |
 | [AMD iGPU (Vulkan)](#amd-device-check) | 2026-11-27 on a Radeon 610M (gfx1036): `doctor`, `up`, `smoke`, and `bench --long` for `gpt-oss-20b-igpu-32k`, and the judge service on `amd` beside the Qwen3.8-27B Q4 weights in one 128K slot on `nvidia`; also those on the 610M, with MTP drafts accepted and a correct answer to an image request | does not apply | does not apply |
 | [ROCm: build and start without a device](#amd-device-check) | 2026-11-27, with `doctor` and `up` refusing `LLM_AMD_BACKEND=rocm` on the Radeon 610M | does not apply (no room for the image) | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-05, Podman 6.2.1: offline, with `--egress all`, `--egress npm --publish 47001`, `--egress report --no-peers`, and `--no-peers`, and for `judge` offline, with `--egress all`, and with `--egress npm` through the judge relay; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, oh-my-pi, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web started offline, with `--egress all`, and with `--cloud all`, also with `LLM_MODEL_SERVER=false`; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view`; 2026-11-23 beside the memory server and with `--egress all` for `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi | 2026-12-04 offline, with `--egress all`, `--egress npm`, and `--egress report --no-peers`, and for `judge` (a stand-in model) offline, with `--egress all`, and with `--egress npm`; 2026-11-22 for `coding,guard,judge,roles,todo`, and beside the memory server for `roles,guard,memory,hindsight,metrics`, `hindsight,search`, and oh-my-pi, the last two also with `--egress all`; 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,odin`, and `coding,guard,judge,todo,mcp,search` | 2026-12-04, Engine 29.10.0: offline, with `--egress all`, `--egress npm`, and `--egress report --no-peers`, and for `judge` (a stand-in model) offline, with `--egress all`, and with `--egress npm`; 2026-11-09 for `coding`, `coding,metrics`, `coding,debug,odin`, and oh-my-pi |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-05, Podman 6.2.1: offline, with `--egress all`, `--egress npm --publish 47001`, `--egress report --no-peers`, and `--no-peers`, and for `judge` offline, with `--egress all`, and with `--egress npm` through the judge relay; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web started offline, with `--egress all`, and with `--cloud all`, also with `LLM_MODEL_SERVER=false`; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view`; 2026-11-23 beside the memory server and with `--egress all` for `roles,guard,memory,hindsight,metrics` and `hindsight,search` | 2026-12-04 offline, with `--egress all`, `--egress npm`, and `--egress report --no-peers`, and for `judge` (a stand-in model) offline, with `--egress all`, and with `--egress npm`; 2026-11-22 for `coding,guard,judge,roles,todo`, and beside the memory server for `roles,guard,memory,hindsight,metrics` and `hindsight,search`, the last also with `--egress all`; 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,odin`, and `coding,guard,judge,todo,mcp,search` | 2026-12-04, Engine 29.10.0: offline, with `--egress all`, `--egress npm`, and `--egress report --no-peers`, and for `judge` (a stand-in model) offline, with `--egress all`, and with `--egress npm`; 2026-11-09 for `coding`, `coding,metrics`, and `coding,debug,odin` |
 | [Agent home check](#agent-home-check) | 2026-11-23 | 2026-11-22 | 2026-11-09 |
 | [Cross-project containment check](#cross-project-containment-check) | 2026-12-05 with `--publish`, Podman 6.2.1; 2026-11-29, with pi-web started offline, with `--egress all`, and with `--cloud all`, also with `LLM_MODEL_SERVER=false`; 2026-11-23 with online `--memory` sessions | 2026-12-04 with `--publish` and the judge service (a stand-in model); 2026-11-22, with an `--egress all` and a `--cloud all` UI and with online `--memory` sessions | 2026-12-04 with `--publish` and the judge service (a stand-in model), Engine 29.10.0; 2026-09-20, with a `--cloud all` UI, Engine 29.8.1 |
 | [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
@@ -56,11 +56,9 @@ No run covers:
 - an `--egress all` session reaching host services through
   `host.containers.internal` on rootless Podman;
 - judgments through the session proxy's judge relay (the agent check
-  asks its `/health`); `web_search` through `search-providers` and
-  oh-my-pi's fetch tool through the proxy;
+  asks its `/health`); `web_search` through `search-providers`;
 - the effort pi sends on gpt-oss, whose profiles do not declare pi's
   seeded `xhigh`;
-- oh-my-pi's language-server, subagent, and MCP features;
 - pi's project trust: that `defaultProjectTrust: ask` keeps a project's
   `.pi/` resources from loading until the prompt is accepted;
 - the dashboard services over weeks (the 90-day retention, Grafana's
@@ -142,8 +140,7 @@ the host can load, and these hands-on checks:
   in a small project, and confirm the file changes and a commit
   succeeds.
 - Run `bash bin/tokencrate smoke --agent pi` for each `--features` selection
-  you ship or use, `bash bin/tokencrate smoke --agent pi --ui pi-web`, and
-  `bash bin/tokencrate smoke --agent omp`.
+  you ship or use, and `bash bin/tokencrate smoke --agent pi --ui pi-web`.
 - Run `down` and `up`, and confirm the agent sessions under
   `LLM_AGENTS_DIR/pi/` are still present.
 
@@ -204,7 +201,7 @@ Run on both engines after a change to the agent volumes in
 python3 tests/integration.py -k home_lifecycle
 ```
 
-This runs the pi, oh-my-pi, and pi-web home checks, with the
+This runs the pi and pi-web home checks, with the
 integration setup and `down` around them. They verify the home tmpfs
 ownership, that nothing outside the retained directories enters or
 outlives the home, and that a transcript saved in one container reopens
@@ -250,14 +247,14 @@ with its own Compose project and free host ports, on each engine:
 python3 tests/integration.py -k concurrent_clients
 ```
 
-It checks three live clients on one router and model process,
-containment from both terminal agents with and without egress, the
-forwarder's `Host` and `Origin` checks, and pi-web's transcript and
-sidebar state across a stop and restart.
+It checks two live clients, a terminal pi and pi-web, on one router
+and model process, containment from a pi container with and without
+egress, the forwarder's `Host` and `Origin` checks, and pi-web's
+transcript and sidebar state across a stop and restart.
 
-For browser and terminal-screen acceptance, follow the [three-client
-workflow](agents.md#use-three-clients-with-one-model) with separate
-conversations: confirm the effective profile in each client, and record
+For browser and terminal-screen acceptance, follow [Use several
+clients with one model](agents.md#use-several-clients-with-one-model)
+with separate conversations: confirm the effective profile in each client, and record
 the assistant responses and the router and model-process identities
 before and after.
 
@@ -274,8 +271,7 @@ directory and write `local/cloud-keys.env` with one placeholder key
    model.
 2. `bash bin/tokencrate agent pi --cloud all --dir <project-a>` with no
    keys file, a directory at its path, or the file below the project,
-   `bash bin/tokencrate agent pi --cloud --dir <project-a>`, and
-   `bash bin/tokencrate agent omp --cloud all --dir <project-a>`: a
+   and `bash bin/tokencrate agent pi --cloud --dir <project-a>`: a
    one-sentence refusal each, before the pre-flight.
 3. `bash bin/tokencrate ui pi-web --cloud all --dir <project-a>`, then
    inspect the UI container with the engine: the keys file mounted

@@ -194,11 +194,10 @@ host directory are bound read-write at the same relative paths below
 | --- | --- | --- |
 | pi, terminal and UI | `.pi/agent/sessions` | Transcripts shared by terminal and browser sessions; with the `roles` feature, also the child sessions and `subagent-artifacts/` |
 | pi with `--memory project` | `.pi/agent/memory` | The project's memory store |
-| oh-my-pi | `.omp/agent/sessions`, `.omp/agent/blobs`, `.omp/agent/terminal-sessions`, `.omp/agent/custom-session-files` | Transcripts, their images, and the state of session selection |
 | pi UI only | The UI's `state` directory: `.pi-web` | pi-web's sidebar state (pins, archive, project names) |
 
 The home and the two directories above the transcript directory
-(`.pi` and `.pi/agent`, or `.omp` and `.omp/agent`) are separate
+(`.pi` and `.pi/agent`) are separate
 executable tmpfs mounts of 256 MiB each; `/tmp` is limited by
 `LLM_AGENT_TMPFS_SIZE`. Everything else in the home disappears when the
 container stops; save work in the project.
@@ -240,7 +239,7 @@ else does.
 ## Pins
 
 [`pins.env`](../pins.env) holds the tag and digest of every image, the
-version of each agent, the Playwright version of the `browser` feature,
+version of pi, the Playwright version of the `browser` feature,
 the Debian Squid package of the session proxy, and
 `CUDA_MIN_DRIVER_MAJOR`, the minimum NVIDIA driver major `doctor`
 enforces; [Add a
@@ -253,11 +252,11 @@ llama.cpp server has one image per backend of the [devices](#devices)
 Pins cannot be overridden: the wrapper drops every pin key from the
 shell environment and `.env`, and Compose reads `pins.env` itself,
 refusing to build when a pin is missing. Each base image is pulled by
-tag and digest, and the builds check that llama.cpp, Node, and Bun
-report the versions their tags name. Images are still not bit-for-bit
-reproducible: pi's dependency tree is locked by its
-`npm-shrinkwrap.json`, but oh-my-pi's has no lockfile, and distribution
-packages other than Squid change between rebuilds.
+tag and digest, and the builds check that llama.cpp and Node report the
+versions their tags name. pi's dependency tree is locked by its
+`npm-shrinkwrap.json`, but images are still not bit-for-bit
+reproducible: distribution packages other than Squid change between
+rebuilds.
 
 The `tokencrate/*` image tags carry the pins (the session proxy's only
 `NODE_TAG`, because a tag cannot hold the `+` of a Debian version) and,
@@ -271,7 +270,7 @@ images of equal pins and selections.
 
    | Pin | How to find the value |
    | --- | --- |
-   | `LLAMA_CPP_*_TAG`, `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG`, `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
+   | `LLAMA_CPP_*_TAG`, `PI_VERSION`, `NODE_TAG`, `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
    | `SQUID_VERSION` | The `squid` version of the Debian release `NODE_TAG` names, from [Debian's package list](https://qa.debian.org/madison.php?package=squid); the session proxy's build fails once Debian's mirrors drop the pinned version |
    | Every other pin `pins check` prints as `no resolver`, and a new CUDA family or VictoriaMetrics/Grafana major | By hand: the image's repository is in its `image:` line in `compose.yaml` or its `FROM` line in the Dockerfile, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
    | The versions a feature or UI pins | Its manifest and lockfile ([Upgrade a feature](features.md#upgrade-a-feature)); `PLAYWRIGHT_VERSION` moves with the `browser` feature's |
@@ -290,7 +289,7 @@ images of equal pins and selections.
    | --- | --- |
    | Every pin | `bash tests/static.sh` and `python3 tests/integration.py` |
    | `LLAMA_CPP_*_TAG` | The [NVIDIA host baseline](validation.md#nvidia-host-baseline); the [router observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on); for weights whose gate the new build opens, their profiles' fallback ladder with `smoke` and `bench`; one chat request on a vision profile with an `image_url` that names an address, which must answer with an error ([What leaves the machine](privacy.md#what-leaves-the-machine)) |
-   | `PI_VERSION`, `OMP_VERSION`, `NODE_TAG`, `BUN_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` (with each `--features` selection you use) and `bash bin/tokencrate smoke --agent omp`; for `NODE_TAG`, which also runs the UI forwarder, the dashboard's exporter, and the session proxy, also one `ui pi-web` launch, the [filtered egress check](validation.md#filtered-egress-check), and, if you use it, the dashboard |
+   | `PI_VERSION`, `NODE_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` with each `--features` selection you use; for `NODE_TAG`, which also runs the UI forwarder, the dashboard's exporter, and the session proxy, also one `ui pi-web` launch, the [filtered egress check](validation.md#filtered-egress-check), and, if you use it, the dashboard |
    | `SQUID_VERSION` | The [filtered egress check](validation.md#filtered-egress-check) |
    | `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `DCGM_EXPORTER_TAG` | `up` with `LLM_DASHBOARD=true`, then open Grafana |
    | `HINDSIGHT_TAG` | `up` with `LLM_MEMORY_SERVER=true`, then an `agent pi --features hindsight --memory project` session |

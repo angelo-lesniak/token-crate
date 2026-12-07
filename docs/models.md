@@ -143,14 +143,12 @@ The profiles declare these efforts: Qwen3.8 27B and Flash-Next `low`,
 `medium`, and `high`; GLM-5.3-Flash `low`, `high`, and `max`. Choose
 another effort without reloading the model:
 
-- **In pi and oh-my-pi**, use the thinking level: `/thinking low` in the
-  session, `--thinking low` on the command line, or
-  `defaultThinkingLevel` in the agent settings. Both agents start at
-  `xhigh` and send the level with every request. pi offers only the
-  declared levels, plus `off` where thinking can be switched off;
-  oh-my-pi sends an undeclared level as the nearest declared effort,
-  upward when one exists. On gpt-oss, pi's starting `xhigh` is not a
-  declared level; the effort pi then sends is a [known
+- **In pi**, use the thinking level: `/thinking low` in the session,
+  `--thinking low` on the command line, or `defaultThinkingLevel` in
+  the agent settings. pi starts at `xhigh`, sends the level with every
+  request, and offers only the declared levels, plus `off` where
+  thinking can be switched off. On gpt-oss, pi's starting `xhigh` is
+  not a declared level; the effort pi then sends is a [known
   gap](validation.md#known-gaps).
 - **In any other client**, send `reasoning_effort` at the top level of
   the chat completion body, or `chat_template_kwargs` with

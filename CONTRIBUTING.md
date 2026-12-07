@@ -213,12 +213,11 @@ against its reason.
 - **The nouns are profile, weights, feature, UI, skill source, skill
   set, stack, and allowlist.** Their flags (`--profile`, `--weights`,
   `--features`, `--skills`, `--skill-sets`, `--stack`) repeat no flag of
-  pi, which owns `--model`, `--models`, and `--skill`; an agent's own
-  flags follow `--` on the same command line. `--skills` also names an
-  oh-my-pi flag, accepted because `--` separates the two. An allowlist
-  has no flag of its own: the value of `--egress` or `--cloud` names it,
-  so one value says how far a start reaches. Reconsider if pi takes one
-  of these flag names.
+  pi, which owns `--model`, `--models`, and `--skill`; pi's own flags
+  follow `--` on the same command line. An allowlist has no flag of its
+  own: the value of `--egress` or `--cloud` names it, so one value says
+  how far a start reaches. Reconsider if pi takes one of these flag
+  names.
 - **Features select pi's tools at build time.** The image is the
   reviewed artifact and the container has no route out, so a new
   toolchain is a manifest in the existing step vocabulary
@@ -331,13 +330,15 @@ against its reason.
   Compose core carries the hardening, mounts, keys file, and egress
   overlay for every container. Reconsider if a provider stops honoring
   `run --name` or `--service-ports`.
-- **Two agents.** pi with `coding` and the opt-in `roles`, `guard`, and
-  `mcp` features covers the oh-my-pi features expected to pay off on a local
-  model; oh-my-pi stays as an alternative although it needs its own
-  image, pin, model-list dialect, entrypoint branch, overlay, Compose
-  service, and validation. Reconsider if GPU results show no benefit
-  over pi with those features, or if oh-my-pi still cannot be
-  lockfile-pinned.
+- **One agent, pi.** pi with `coding` and the opt-in `roles`, `guard`,
+  and `mcp` features covers the tools expected to pay off on a local
+  model, and every further agent needs its own image, pin, model-list
+  dialect, entrypoint branch, Compose service, and validation. pi reads
+  no provider settings from project `.env` files, which `--cloud`
+  relies on ([Cloud providers](docs/agents.md#cloud-providers)).
+  Reconsider if GPU results show another agent doing better than pi
+  with those features; it must also be lockfile-pinned and read no
+  provider settings from the project.
 - **`coding`, `refs`, and `metrics` are the default features.** `coding`
   gives a first session the tools a coding agent is expected to have
   without choosing features, at the cost of more tools and a larger
@@ -406,7 +407,7 @@ against its reason.
   same proxy relays the model and the judge, so a proxied session needs
   no network shared with them. Squid has the largest community of the
   forward proxies considered; its image is Debian's package on the
-  agents' base image, because a default rootless Podman cannot pull the
+  agent's base image, because a default rootless Podman cannot pull the
   prebuilt one. Reconsider when a credential forwarder is needed, when
   Squid loses a behavior `squid.conf` relies on, or when the relay slows
   or breaks long requests.
@@ -423,21 +424,16 @@ against its reason.
   ([Cloud providers](docs/agents.md#cloud-providers)). Reconsider when a
   sidecar that injects the credential is proven on both engines with a
   real key.
-- **Cloud models through pi only.** `agent omp --cloud` is refused
-  because oh-my-pi reads provider settings from project `.env` files
-  ([Cloud providers](docs/agents.md#cloud-providers)); pi reads no such
-  file. Reconsider when the credential is injected inside the container,
-  out of the agent's environment.
 - **No repository skills.** Every skill an agent sees is a selected
   skill of a skill source or a private skill below
   `LLM_LOCAL_SKILLS_DIR`; generic advice belongs to a skill source, and
   a claim about what leaves the machine belongs to the documentation,
   where `--cloud` qualifies it. Reconsider for a feature-specific
   instruction that no manifest `note` can carry.
-- **No renderer entry for a cloud provider.** Both pinned agents bundle
-  each provider's endpoint, dialect, and model catalogue and offer a
+- **No renderer entry for a cloud provider.** The pinned pi bundles
+  each provider's endpoint, dialect, and model catalogue and offers a
   provider when its key variable is set; an entry would duplicate the
-  bundle and add a base URL to pin. Reconsider if an agent version drops
+  bundle and add a base URL to pin. Reconsider if a pi version drops
   its bundled catalogues.
 - **Required Compose settings have no fallback.** Required settings and
   the derived values use `${VAR:?}` in the Compose files, so an empty

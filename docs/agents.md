@@ -12,17 +12,14 @@ capabilities, and has a memory limit, `LLM_AGENT_MEMORY_LIMIT` (8 GiB by
 default), that counts its tmpfs mounts; the engine allows as much swap
 again.
 
-| Agent | Command | What it is |
-| --- | --- | --- |
-| pi | `bash bin/tokencrate agent pi` | A coding agent with the [features](features.md) you select |
-| oh-my-pi | `bash bin/tokencrate agent omp` | A fork of pi with built-in tools |
-
-Both agents read the same skills, the same `AGENTS.md` in your project,
-and the same model list. The list has one entry per profile that could
-load when `up` last ran: its model files were downloaded and it passed
-the [build gate](models.md#build-gate). After you download weights
-or open the gate for a profile, run `up` again to add it to the list.
-The profile in `LLM_DEFAULT_PROFILE` is the model they start with.
+The agent is pi, started with `bash bin/tokencrate agent pi`, with the
+[features](features.md) you select. It reads the selected skills, the
+`AGENTS.md` in your project, and a model list. The list has one entry
+per profile that could load when `up` last ran: its model files were
+downloaded and it passed the [build gate](models.md#build-gate). After
+you download weights or open the gate for a profile, run `up` again to
+add it to the list. The profile in `LLM_DEFAULT_PROFILE` is the model it
+starts with.
 
 pi compacts a conversation when less than `compaction.reserveTokens`
 of the slot is left, and keeps the last `keepRecentTokens` of it
@@ -77,8 +74,7 @@ with the slot of every loadable profile.
   container as soon as the agent loads it. With the shipped
   `defaultProjectTrust: ask`, pi's `.pi/` resources (subagent
   definitions, extensions, prompts, skills, MCP servers) are expected
-  not to load until you accept a prompt; nothing gates oh-my-pi's Bun
-  configuration (a `bunfig.toml` `preload`).
+  not to load until you accept a prompt.
 - Files it writes can run on the host later: source and tests, Makefiles,
   package scripts, `.envrc`, `.git/hooks`, and `core.hooksPath`,
   `core.fsmonitor`, or `credential.helper` in `.git/config`. Some of them
@@ -192,14 +188,6 @@ Use `--cloud` only in a project you trust:
   can use them, every local process and every other browser UI
   included. Run one such UI at a time and stop it when the work is
   done.
-- The wrapper refuses `agent omp --cloud`: oh-my-pi fills unset
-  provider settings, base URLs included, from `.env` files in its home,
-  its configuration root, and the project (`.env`, `.env.local`,
-  `.env.development`, `.env.development.local`), so a project could
-  send a key and every prompt to a server of its choosing. For the same
-  reason, an oh-my-pi session whose `--egress` value reaches a provider
-  in a project whose `.env` holds that provider's key reaches that
-  provider.
 
 ### Without a local model
 
@@ -210,8 +198,8 @@ Every `agent pi` and `ui` start then needs `--cloud` with the provider's
 allowlist or `all`, and the keys file above. pi starts on its own
 default model of the first provider with a key, `/model` or `-- --model
 <provider>/<model>` picks another, and every `roles` subagent runs on
-the session's model. What needs the local model is refused: oh-my-pi,
-the judge service, the memory server (so `--memory` with the `hindsight`
+the session's model. What needs the local model is refused: the judge
+service, the memory server (so `--memory` with the `hindsight`
 feature), the dashboard, and the commands [CLI reference](cli.md) lists.
 
 ## Skills
@@ -219,8 +207,8 @@ feature), the dashboard, and the commands [CLI reference](cli.md) lists.
 Skills follow the Agent Skills standard: a directory with a `SKILL.md`
 whose frontmatter carries `name` and `description`. Agents read the
 description at start and load the body only when a task matches. Every
-start of pi or oh-my-pi (`agent`, `ui`, `smoke --agent`) links the
-selected skills, and no others, into `~/.agents/skills`.
+start of pi (`agent`, `ui`, `smoke --agent`) links the selected skills,
+and no others, into `~/.agents/skills`.
 
 Skills come from sources:
 
@@ -340,11 +328,11 @@ The UI has no password, and its terminal and file editor have the
 agent's access to the project; [Browser UIs](privacy.md#browser-uis)
 says who can reach it. Extension dialogs appear in the browser.
 
-## Use three clients with one model
+## Use several clients with one model
 
-A terminal pi, a terminal oh-my-pi, and pi-web can work on one project
-at once. Start each with the same `--profile` and `--dir`, and give
-each client its own conversation: concurrent writes to one conversation
+Terminal pi sessions and pi-web can work on one project at once. Start
+each with the same `--profile` and `--dir`, and give each client its
+own conversation: concurrent writes to one conversation
 are not safe. On a profile with one slot, their requests queue.
 
 ## Agent configuration
@@ -357,10 +345,7 @@ container's defaults; TokenCrate has no separate input for private agent
 settings, themes, or keybindings.
 
 The entrypoint writes the agent configuration into the fresh home at
-every start. A model chosen with `/model` in oh-my-pi lasts until the
-container stops, but a key that `config/agents/omp/config.yml` sets
-cannot be changed in the session: that file overlays the home and the
-project. Neither bash tool reads shell startup files from the home.
+every start. pi's bash tool reads no shell startup files from the home.
 
 A running UI container serves one project and one home, shared by its
 conversations. An agent in one conversation can change what later
