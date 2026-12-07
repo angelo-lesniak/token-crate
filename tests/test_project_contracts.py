@@ -27,7 +27,7 @@ except ImportError:
     ) from None
 
 from tests.support import HOME_IN_CONTAINER, home_tmpfs_directories
-from tokencrate import PROJECT_ROOT, agenthome, env, features, profiles, runtime, session, stacks, uis
+from tokencrate import PROJECT_ROOT, agenthome, engine, env, features, profiles, runtime, session, stacks, uis
 from tokencrate.cli import USAGE
 from tokencrate.env import PIN_KEYS
 
@@ -135,10 +135,13 @@ MOUNT_SOURCES = (
 # The overlays of the model services: a GPU backend's per service
 # (compose.yaml is the CPU configuration of both), and the group that opens
 # an AMD node.
-MODEL_OVERLAYS = tuple(
-    f"compose/{service}-{kind}.yaml"
-    for service in ("llama", JUDGE_SERVICE)
-    for kind in ("cuda", "vulkan", "rocm", "render-group")
+MODEL_OVERLAYS = (
+    *(
+        f"compose/{service}-{kind}.yaml"
+        for service in ("llama", JUDGE_SERVICE)
+        for kind in ("cuda", "vulkan", "rocm", "render-group")
+    ),
+    "compose/llama-metrics.yaml",
 )
 COMPOSE_FILES = (
     "compose.yaml",
@@ -310,6 +313,39 @@ class ProjectContractTests(unittest.TestCase):
             if node is not None:
                 walk(node, path.relative_to(PROJECT_ROOT))
 
+    def test_only_the_metrics_overlay_gives_llama_its_one_writable_directory(self) -> None:
+        # The collector's directory is llama's alone and read-write; the
+        # overlay passes the switch the entrypoint reads and adds no network,
+        # and no other Compose file mounts the directory or the target.
+        target = "/var/lib/tokencrate/metrics"
+        source = "${TOKENCRATE_ROOT:?set by bin/tokencrate}/data/metrics"
+        llama = load_yaml(engine.METRICS_OVERLAY)["services"]["llama"]
+        self.assertEqual(
+            llama["environment"], {"LLM_DASHBOARD": "${LLM_DASHBOARD:?exported by bin/tokencrate from .env}"}
+        )
+        self.assertEqual(len(llama["volumes"]), 1)
+        self.assert_mount("llama", llama, target, source, read_only=False)
+        self.assertEqual(llama["volumes"][0]["type"], "bind")
+        for relative in COMPOSE_FILES:
+            if relative == engine.METRICS_OVERLAY:
+                continue
+            for text in walk_strings(load_yaml(relative)):
+                self.assertNotIn("data/metrics", text, relative)
+                self.assertNotIn(target, text, relative)
+        # The image starts the collector there on its own python3, which
+        # the build asserts for every backend, and execs llama-server.
+        dockerfile = read_text("services/llama/Dockerfile")
+        entrypoint = read_text("services/llama/entrypoint.sh")
+        self.assertIn(
+            'ENTRYPOINT ["/bin/sh", "/opt/tokencrate/entrypoint.sh", \\\n            "/app/llama-server"', dockerfile
+        )
+        self.assertIn("COPY services/llama/entrypoint.sh services/llama/collector.py /opt/tokencrate/", dockerfile)
+        self.assertIn(
+            "RUN python3 -I -B -c \"import sys; sys.path.insert(0, '/opt/tokencrate'); import collector\"", dockerfile
+        )
+        self.assertIn(f"python3 -I /opt/tokencrate/collector.py {target} </dev/null &", entrypoint)
+        self.assertTrue(entrypoint.rstrip().endswith('exec "$@"'))
+
     def test_the_llama_image_boots_the_rendered_configuration(self) -> None:
         self.assertIn(
             f"/etc/tokencrate/{profiles.CONFIG_FILE_NAME}",
@@ -409,6 +445,7 @@ class ProjectContractTests(unittest.TestCase):
         self.assertEqual(shipped, set(MODEL_OVERLAYS))
         self.assertIn('f"compose/{service}-{backend}.yaml"', read_text("tokencrate/engine.py"))
         self.assertIn('f"compose/{service}-render-group.yaml"', read_text("tokencrate/engine.py"))
+        self.assertEqual(engine.METRICS_OVERLAY, "compose/llama-metrics.yaml")
 
     def test_a_gpu_reaches_a_model_service_only_through_its_overlay(self) -> None:
         # NVIDIA's CDI device on the CUDA overlays; the one AMD render node
@@ -657,6 +694,8 @@ class ProjectContractTests(unittest.TestCase):
             **{
                 f"compose/{service}-render-group.yaml": {service: {"group_add"}} for service in ("llama", JUDGE_SERVICE)
             },
+            # The metrics collector's switch and directory.
+            "compose/llama-metrics.yaml": {"llama": {"environment", "volumes"}},
             "compose/podman.yaml": {name: {"userns_mode"} for name in compose["services"]},
             # One render node, and the group that opens it; the wrapper names both.
             "compose/agent-render-node.yaml": {"agent-pi": {"devices"}, "agent-ui": {"devices"}},

@@ -191,6 +191,9 @@ def render_group(engine: str, node: str) -> str:
 # `amd` takes LLM_AMD_BACKEND as devices.amd_backend resolves it, and a
 # model service on `cpu` is compose.yaml itself.
 DEVICE_BACKENDS = {"nvidia": "cuda", "cpu": "cpu"}
+# The metrics collector's switch and directory for the llama service
+# (LLM_DASHBOARD=true).
+METRICS_OVERLAY = "compose/llama-metrics.yaml"
 
 
 def model_files(engine: str, settings: Settings, model_overlays: bool) -> tuple[list[str], dict[str, str]]:
@@ -198,7 +201,8 @@ def model_files(engine: str, settings: Settings, model_overlays: bool) -> tuple[
     their CPU configuration, and the variables they and the agent services
     read. With `model_overlays`: the backend overlay of each service on a
     GPU (the judge's only with LLM_JUDGE_SERVER on), then a render-group
-    overlay for each service on `amd` whose node not everyone may open.
+    overlay for each service on `amd` whose node not everyone may open,
+    then the metrics collector's with LLM_DASHBOARD on.
     The AMD node is the one render node of PCI vendor AMD
     (`devices.vendor_render_node`, which refuses a host with none or
     several); ROCm adds the compute node, whose group must be the render
@@ -244,6 +248,8 @@ def model_files(engine: str, settings: Settings, model_overlays: bool) -> tuple[
         files += [
             f"compose/{service}-render-group.yaml" for service, (device, _) in services.items() if device == "amd"
         ]
+    if settings.dashboard:
+        files.append(METRICS_OVERLAY)
     return files, variables
 
 

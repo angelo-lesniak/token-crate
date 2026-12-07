@@ -315,6 +315,11 @@ class Settings:
         return self.root / "build"
 
     @property
+    def metrics_dir(self) -> Path:
+        """The metrics collector's day files (LLM_DASHBOARD=true)."""
+        return Path(os.path.realpath(self.root)) / "data" / "metrics"
+
+    @property
     def config_dir(self) -> Path:
         return self.root / "config"
 

@@ -11,6 +11,7 @@ import stat
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest import mock
 
 from tests.support import SOURCE_ROOT, Scratch
@@ -292,6 +293,27 @@ class InitAndListingTests(unittest.TestCase):
         with mock.patch("builtins.print"):
             runtime.init_project(settings)
         self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+
+    def test_the_metrics_directory_is_private_real_and_outside_every_mounted_directory(self) -> None:
+        settings = self.settings()
+        path = runtime.prepare_metrics_directory(settings)
+        self.assertEqual(path, Path(os.path.realpath(self.scratch.root)) / "data" / "metrics")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+        self.assertEqual(path.stat().st_uid, os.getuid())
+        runtime.prepare_metrics_directory(settings)
+        path.rmdir()
+        elsewhere = self.scratch.root / "elsewhere"
+        elsewhere.mkdir()
+        path.symlink_to(elsewhere)
+        with self.assertRaisesRegex(TokenCrateError, "not a link"):
+            runtime.prepare_metrics_directory(settings)
+        path.unlink()
+        # A weights directory that holds data/ would mount it into llama
+        # read-only and into the downloads; an agents directory, into agents.
+        for key in ("LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR"):
+            with self.subTest(key=key), self.assertRaisesRegex(TokenCrateError, f"set {key} elsewhere"):
+                runtime.prepare_metrics_directory(self.settings(**{key: str(self.scratch.root / "data")}))
+            self.assertFalse(path.exists())
 
     def test_status_prints_one_line_per_model(self) -> None:
         settings = self.settings()

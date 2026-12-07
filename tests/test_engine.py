@@ -245,6 +245,22 @@ class EngineTests(unittest.TestCase):
                 self.assertEqual(environment.get("TOKENCRATE_AMD_RENDER_NODE"), node if on_amd else None)
                 self.assertNotIn("TOKENCRATE_AMD_RENDER_GROUP", environment)
 
+    def test_the_metrics_overlay_follows_llm_dashboard_after_the_device_overlays(self) -> None:
+        for name, overrides, expected in (
+            ("podman", {"LLM_DASHBOARD": "true"}, ["compose/llama-cuda.yaml", "compose/llama-metrics.yaml"]),
+            ("docker", {"LLM_DASHBOARD": "on", "LLM_DEVICE": "cpu"}, ["compose/llama-metrics.yaml"]),
+            ("podman", {"LLM_DASHBOARD": "false"}, ["compose/llama-cuda.yaml"]),
+        ):
+            with self.subTest(engine=name, **overrides):
+                files, _ = self.model_compose(name, **overrides)
+                self.assertEqual(files[: files.index(f"compose/{name}.yaml")], ["compose.yaml", *expected])
+        # A call that starts no model service does not name it.
+        selected = engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_DASHBOARD="true"))
+        with patch("tokencrate.engine._run") as run:
+            run.return_value.returncode = 0
+            selected.compose("down")
+        self.assertNotIn("compose/llama-metrics.yaml", run.call_args.args[0])
+
     def test_the_judge_timeout_follows_the_judges_device(self) -> None:
         for overrides, timeout in (
             ({}, "60000"),

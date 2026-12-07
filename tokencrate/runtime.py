@@ -128,7 +128,9 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     the llama service in the background, and wait until it is ready. The
     hash of the rendered models.ini travels as a container label, so
     Compose recreates the container when the file changed and keeps it
-    otherwise. With LLM_JUDGE_SERVER=true the judge service follows. The
+    otherwise. With LLM_DASHBOARD=true the llama service runs the metrics
+    collector, in its directory (`prepare_metrics_directory`). With
+    LLM_JUDGE_SERVER=true the judge service follows. The
     stack lock covers the Compose `up` calls and the stack record only:
     the image build is content-addressed and the readiness wait polls, so
     a `down` meanwhile removes the container and the wait reports that."""
@@ -159,6 +161,8 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
             f"(bash bin/tokencrate weights fetch {configuration.find(default_profile).weights}) "
             "or set LLM_DEFAULT_PROFILE to a profile listed as loadable above"
         )
+    if settings.dashboard:
+        prepare_metrics_directory(settings)
     extra = {"TOKENCRATE_CONFIG_SHA256": config_digest(settings)}
     # The judge needs an image of its own only on another device.
     if settings.judge_server and settings.judge_device != settings.device:
@@ -179,6 +183,26 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
             engine.compose("up", "--no-build", "--detach", "judge", compose_profiles=("judge",), model_overlays=True)
         wait_for_judge(engine, timeout)
         print(f"Judge service ready for the judge feature (Kev-4B, weights {JUDGE_WEIGHTS})")
+
+
+def prepare_metrics_directory(settings: Settings) -> Path:
+    """The metrics collector's day files' directory, which only the llama
+    service mounts, writable (compose/llama-metrics.yaml): a real directory,
+    created for the calling user, the container user on both engines, and
+    outside every directory a container mounts, so no other container sees
+    it."""
+    path = settings.metrics_dir
+    real = Path(os.path.realpath(path))
+    for place in settings.storage:
+        if place.mounted and (real.is_relative_to(place.path) or place.path.is_relative_to(real)):
+            raise TokenCrateError(
+                f"the metrics directory {real} must not contain or lie inside {place.label} ({place.path}), "
+                f"which containers mount; set {place.key} elsewhere"
+            )
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if path.is_symlink() or not path.is_dir():
+        raise TokenCrateError(f"the metrics directory must be a directory, not a link: {path}")
+    return path
 
 
 def remove_stopped(engine: Engine, service: str) -> None:

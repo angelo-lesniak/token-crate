@@ -80,6 +80,20 @@ render --file compose.yaml --file compose/llama-vulkan.yaml --file compose/judge
   --file compose/llama-render-group.yaml --file compose/judge-render-group.yaml --file compose/podman.yaml \
   --profile judge
 render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml
+# The metrics overlay adds one read-write bind to llama's mounts and no
+# network (tests/static.sh checks the Docker render).
+podman-compose --file compose.yaml --file compose/llama-cuda.yaml --file compose/llama-metrics.yaml \
+  --file compose/podman.yaml --env-file pins.env --podman-path "$fake_engine" config 2>/dev/null \
+  | TOKENCRATE_METRICS="$PROJECT_ROOT/data/metrics" "$python_bin" -c '
+import os, sys, yaml
+llama = yaml.safe_load(sys.stdin)["services"]["llama"]
+mounts = {mount["target"]: mount for mount in llama["volumes"]}
+assert len(mounts) == 5, sorted(mounts)
+metrics = mounts["/var/lib/tokencrate/metrics"]
+assert metrics["source"] == os.environ["TOKENCRATE_METRICS"] and not metrics.get("read_only"), metrics
+assert all(mounts[target].get("read_only") for target in mounts if target != metrics["target"]), mounts
+assert sorted(llama["networks"]) == ["agents", "model", "ui"], llama["networks"]
+' || { printf 'podman-compose compatibility: the metrics overlay changes more of llama than its one mount\n' >&2; exit 1; }
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 render --file compose.yaml \
   --file compose/llama-cuda.yaml --file compose/podman.yaml --file compose/agent-session.yaml \
   --file compose/agent-llama.yaml --profile agent-pi --profile ui

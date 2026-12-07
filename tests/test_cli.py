@@ -174,10 +174,11 @@ class CliTests(unittest.TestCase):
         self.assertFalse((self.scratch.root / "build").exists())
         self.expect_failure("unknown option for profiles check: --check", "profiles", "check", "--check")
 
-    def test_up_with_llm_dashboard_starts_only_the_model(self) -> None:
+    def test_up_with_llm_dashboard_gives_the_model_the_collector_and_its_directory(self) -> None:
         # A loopback listener answers GET /models the way a router with
         # nothing rendered would; with no default profile that is "healthy".
-        # LLM_DASHBOARD starts no service and creates no directory of its own.
+        # LLM_DASHBOARD starts no service of its own: the llama service gets
+        # the collector's overlay, and up creates its directory. Off, neither.
         import http.server
         import threading
 
@@ -193,11 +194,21 @@ class CliTests(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        metrics = self.scratch.root / "data" / "metrics"
+        started = self.succeed(
+            "up", "--timeout", "5", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_DEVICE="cpu", LLM_DASHBOARD="false"
+        )
+        self.assertNotIn("llama-metrics.yaml", started)
+        self.assertFalse(metrics.exists())
         started = self.succeed(
             "up", "--timeout", "5", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_DEVICE="cpu", LLM_DASHBOARD="true"
         )
         self.assertIn("TokenCrate is healthy", started)
         self.assertNotIn("dashboard", started.lower())
+        composed = [line for line in started.splitlines() if " up " in line and "compose.yaml" in line]
+        self.assertTrue(composed and all("--file compose/llama-metrics.yaml" in line for line in composed), started)
+        self.assertTrue(metrics.is_dir() and not metrics.is_symlink())
+        self.assertEqual(metrics.stat().st_mode & 0o777, 0o700)
         self.assertFalse((self.scratch.root / "data" / "dashboard").exists())
 
     def test_up_runs_the_host_checks_first_and_stops_on_a_failure(self) -> None:
