@@ -220,13 +220,15 @@ def append(directory: str, day: datetime.date, record: str) -> None:
 
 
 def maintain(directory: str, today: datetime.date) -> None:
-    """Delete the day files more than RETENTION_DAYS older than the newest
-    day, today at most, whose previous day has a day file too, and a
-    compression a stop interrupted; then gzip every earlier day's CSV file.
-    A lone day file, as one sample with the clock far ahead writes, never
-    counts, so it deletes nothing collected. Only regular files with a day
-    file's name are touched; one that fails does not stop the others, and
-    the first failure is raised at the end."""
+    """Delete the day files more than RETENTION_DAYS older than the anchor,
+    and a compression a stop interrupted; then gzip every earlier day's CSV
+    file. The anchor is the newest day, today at most, whose previous day
+    has a day file too, or the newest earlier day file within RETENTION_DAYS
+    of today: today alone never counts, so one sample with the clock far
+    ahead deletes nothing collected, and a stack run on scattered days still
+    expires them. Only regular files with a day file's name are touched; one
+    that fails does not stop the others, and the first failure is raised at
+    the end."""
     with os.scandir(directory) as entries:
         names = sorted(entry.name for entry in entries if entry.is_file(follow_symlinks=False))
     found = []
@@ -241,6 +243,9 @@ def maintain(directory: str, today: datetime.date) -> None:
     one = datetime.timedelta(days=1)
     days = {day for day, _path, match in found if not match.group(3)}
     trusted = [day for day in days | {today} if day <= today and day - one in days]
+    latest = max((day for day in days if day < today), default=None)
+    if latest is not None and today - latest <= datetime.timedelta(days=RETENTION_DAYS):
+        trusted.append(latest)
     oldest = max(trusted) - datetime.timedelta(days=RETENTION_DAYS) if trusted else datetime.date.min
     failures = []
     for day, path, match in found:

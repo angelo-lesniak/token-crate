@@ -233,6 +233,18 @@ class DayFileTests(unittest.TestCase):
         collector.maintain(str(self.directory), stopped)
         self.assertEqual(self.names()[0], "2026-09-18.csv.gz")
 
+    def test_days_used_apart_expire_from_the_last_one_before_today(self) -> None:
+        # No two adjacent days: retention counts from 2026-11-30, the newest
+        # earlier day file within RETENTION_DAYS of today.
+        for name in ("2026-01-05.csv.gz", "2026-06-01.csv.gz", "2026-11-30.csv.gz", "2036-01-02.csv.gz"):
+            self.write(name)
+        collector.maintain(str(self.directory), self.today)
+        self.assertEqual(self.names(), ["2026-11-30.csv.gz", "2036-01-02.csv.gz"])
+        # A newest day file further back than that anchors nothing.
+        self.write("2026-06-01.csv.gz")
+        collector.maintain(str(self.directory), datetime.date(2027, 3, 1))
+        self.assertEqual(self.names(), ["2026-06-01.csv.gz", "2026-11-30.csv.gz", "2036-01-02.csv.gz"])
+
     def test_samples_for_a_day_already_gzipped_are_added_to_it(self) -> None:
         header = ",".join(collector.COLUMNS) + "\n"
         packed = self.directory / "2026-12-06.csv.gz"

@@ -341,6 +341,20 @@ class InitAndListingTests(unittest.TestCase):
         self.assertTrue((outside / "metrics").is_dir())
         self.assertEqual(path, Path(os.path.realpath(self.scratch.root)) / "data" / "metrics")
         data.unlink()
+        # A dangling link, as data or as data/metrics, is refused, not followed.
+        missing = self.scratch.tmp / "missing"
+        data.symlink_to(missing)
+        with self.assertRaisesRegex(TokenCrateError, "cannot create the metrics directory"):
+            runtime.prepare_metrics_directory(self.settings(LLM_PROJECT_ROOTS=str(roots)))
+        self.assertFalse(missing.exists())
+        data.unlink()
+        data.mkdir()
+        (data / "metrics").symlink_to(missing)
+        with self.assertRaisesRegex(TokenCrateError, "not a link"):
+            runtime.prepare_metrics_directory(self.settings(LLM_PROJECT_ROOTS=str(roots)))
+        self.assertFalse(missing.exists())
+        (data / "metrics").unlink()
+        data.rmdir()
         # A checkout below the home directory keeps its own data/metrics:
         # no project may contain or lie inside the checkout.
         settings = self.settings(HOME=str(self.scratch.tmp))

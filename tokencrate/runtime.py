@@ -210,7 +210,11 @@ def prepare_metrics_directory(settings: Settings) -> Path:
                     f"the metrics directory {real} must not contain or lie inside {root}, below which agents "
                     f"mount projects (the home directory or LLM_PROJECT_ROOTS); point {path.parent} elsewhere"
                 )
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as error:
+        # A dangling `data` link, for one: mkdir cannot create its target.
+        raise TokenCrateError(f"cannot create the metrics directory {real}: {error.strerror}") from error
     if path.is_symlink() or not path.is_dir():
         raise TokenCrateError(f"the metrics directory must be a directory, not a link: {path}")
     return path
