@@ -583,6 +583,18 @@ class EvaluateTests(unittest.TestCase):
             ],
         )
 
+    def test_selinux_enforcing_fails_as_not_supported_yet(self) -> None:
+        lines = evaluate(healthy_facts(selinux_enforcing=True))
+        self.assertEqual(
+            failures(lines),
+            [
+                "[fail] SELinux is enforcing, which is not supported yet: TokenCrate's container mounts carry no "
+                "SELinux labels"
+            ],
+        )
+        self.assertEqual(lines.index(failures(lines)[0]), lines.index("[ok] Linux on x86-64") + 1)
+        self.assertFalse([line for line in evaluate(healthy_facts()) if "SELinux" in line])
+
     def test_podman_older_than_6_warns(self) -> None:
         lines = evaluate(healthy_facts(engine=podman_facts(version_line="podman version 5.4.2")))
         self.assertEqual(failures(lines), [])
@@ -1219,6 +1231,15 @@ class HelperTests(unittest.TestCase):
             missing = str(Path(tmp, "missing"))
             self.assertEqual(doctor.cdi_spec_driver((missing, str(cdi))), "610.57.04")
             self.assertIsNone(doctor.cdi_spec_driver((missing,)))
+
+    def test_selinux_enforcing_reads_selinuxfs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            enforce = Path(tmp, "enforce")
+            enforce.write_text("1", encoding="ascii")
+            self.assertTrue(doctor.selinux_enforcing(enforce))
+            enforce.write_text("0", encoding="ascii")
+            self.assertFalse(doctor.selinux_enforcing(enforce))
+            self.assertFalse(doctor.selinux_enforcing(Path(tmp, "absent")))
 
 
 if __name__ == "__main__":

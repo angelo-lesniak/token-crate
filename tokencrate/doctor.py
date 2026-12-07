@@ -72,6 +72,12 @@ CPU_NOTE = (
 UNVERIFIED_ROCM = (
     "ROCm is unverified on AMD cards: no validation run has used it (docs/validation.md#known-gaps lists the gap)"
 )
+# selinuxfs holds 1 in enforcing mode and 0 in permissive mode; the file is
+# absent when SELinux is disabled or not built in.
+SELINUX_ENFORCE = Path("/sys/fs/selinux/enforce")
+SELINUX_UNSUPPORTED = (
+    "SELinux is enforcing, which is not supported yet: TokenCrate's container mounts carry no SELinux labels"
+)
 NVIDIA_SMI_QUERY = [
     "nvidia-smi",
     "--query-gpu=driver_version,memory.total,memory.free,name",
@@ -132,6 +138,7 @@ class HostFacts:
 
     git_present: bool = False
     uname: str = ""
+    selinux_enforcing: bool = False
     engine: EngineFacts | None = None
     # Present engines when none is usable, reported one block each.
     candidates: list[EngineFacts] = field(default_factory=list)
@@ -219,6 +226,15 @@ def cdi_spec_driver(directories: tuple[str, ...] = CDI_DIRECTORIES) -> str | Non
                 if match:
                     return match.group(1)
     return None
+
+
+def selinux_enforcing(path: Path = SELINUX_ENFORCE) -> bool:
+    """Whether SELinux is in enforcing mode, read from selinuxfs, so no
+    `getenforce` is needed; a missing or unreadable file counts as not."""
+    try:
+        return path.read_text(encoding="ascii").strip() == "1"
+    except (OSError, ValueError):
+        return False
 
 
 def _meminfo_kb(key: str) -> int | None:
@@ -344,6 +360,7 @@ def gather(settings: Settings) -> HostFacts:
     facts = HostFacts(
         git_present=shutil.which("git", path=path) is not None,
         uname=(tool_output(["uname", "-sm"], env) or "").strip(),
+        selinux_enforcing=selinux_enforcing(),
         engine=selection.chosen,
         candidates=list(selection.candidates),
         unsupported_engine=selection.unsupported or None,
@@ -384,7 +401,11 @@ def _check(condition: bool, good: str, bad: str, level: str = "fail") -> Finding
 
 def _host_findings(facts: HostFacts) -> list[Finding]:
     """Warnings: `up` runs the checks and stops on a failure, and it needs
-    neither Git nor the supported platform to start the stack."""
+    neither Git nor the supported platform to start the stack. SELinux in
+    enforcing mode fails: the mounts carry no labels, so the containers
+    would likely be denied their files (unverified); permissive or no
+    SELinux prints nothing."""
+    selinux = [Finding("fail", SELINUX_UNSUPPORTED)] if facts.selinux_enforcing else []
     return [
         _check(facts.git_present, "git is available", "git is required by skills fetch", level="warn"),
         _check(
@@ -393,6 +414,7 @@ def _host_findings(facts: HostFacts) -> list[Finding]:
             f"TokenCrate supports Linux on x86-64 (uname reports: {facts.uname})",
             level="warn",
         ),
+        *selinux,
     ]
 
 
