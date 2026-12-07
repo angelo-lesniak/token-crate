@@ -52,8 +52,8 @@ x-port-forward: &port-forward
 # running UI unless the UI was started with a route out as well.
 x-agent-common: &agent-common
   <<: *hardened
-  # Docker's default seccomp profile on both engines (the file names its
-  # source): Podman's own lets a process create user namespaces
+  # Docker's default seccomp profile on both engines (THIRD_PARTY_NOTICES.md
+  # names its source): Podman's own lets a process create user namespaces
   # (`unshare -Ur`), Docker's does not without CAP_SYS_ADMIN. Docker
   # Compose reads the file and sends its contents; Podman reads the path.
   security_opt:

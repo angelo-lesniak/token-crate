@@ -329,11 +329,10 @@ An allowlist's [class](#allowlists) labels what its hosts let data do;
 nothing enforces it. A host that shares a content delivery network with
 other sites may let a connection reach those sites.
 
-Everything that needs the proxy to see inside a connection is a
-non-goal ([Settled decisions](../CONTRIBUTING.md#settled-decisions)
-gives the reason):
+TLS interception is a non-goal, and so is everything that needs it
+([Settled decisions](../CONTRIBUTING.md#settled-decisions) gives the
+reason):
 
-- TLS interception;
 - content inspection;
 - rules on a request's method or path, such as limiting a host to
   downloads;
@@ -440,7 +439,7 @@ list of class `full`:
 | --- | --- | --- | --- |
 | `full` | `equivalent to full egress` | Reach anyone: anyone can publish there or relay through the hosts | `anthropic`, `deepseek`, `gemini`, `groq`, `mistral`, `openai`, `openrouter`, `xai` (each provider's API host), `github`, `search-providers` |
 | `uploads` | `uploads possible with a credential` | Reach an account there, with a credential that a prompt can supply | `npm`, `docker-hub`, `ghcr` |
-| `downloads` | `downloads only` | Reach the hosts, in requests; the listed hosts take no uploads | `nuget`, `pypi`, `mcr` |
+| `downloads` | `downloads only` | Leave only inside a request to the hosts (its URL and headers); the list's author says they take no uploads | `nuget`, `pypi`, `mcr` |
 
 A host that the `--egress` or `--cloud` value names itself has no class
 unless a selected list holds it; the start prints `unclassified (treat
