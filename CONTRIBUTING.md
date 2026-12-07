@@ -398,15 +398,18 @@ against its reason.
 - **Filtered egress is a Squid forward proxy per session, the session's
   only route out.** The agent container stays on internal networks, so a
   client that ignores the proxy settings gets no connection instead of a
-  bypass; the proxy terminates no TLS and has no denylist mode ([Session
-  proxy](docs/privacy.md#session-proxy)). The same proxy relays the
-  model and the judge, so a proxied session needs no network shared with
-  them. Squid has the largest community of the forward proxies
-  considered; its image is Debian's package on the agents' base image,
-  because a default rootless Podman cannot pull the prebuilt one.
-  Reconsider when a credential-injecting sidecar or TLS termination is
-  needed, when Squid loses a behavior `squid.conf` relies on, or when
-  the relay slows or breaks long requests.
+  bypass; the proxy has no denylist mode ([Session
+  proxy](docs/privacy.md#session-proxy)). The proxy never terminates
+  TLS: interception needs a CA per session that every toolchain in the
+  image trusts, and breaks tools that pin certificates, so everything
+  that needs it is a non-goal ([Egress](docs/privacy.md#egress)). The
+  same proxy relays the model and the judge, so a proxied session needs
+  no network shared with them. Squid has the largest community of the
+  forward proxies considered; its image is Debian's package on the
+  agents' base image, because a default rootless Podman cannot pull the
+  prebuilt one. Reconsider when a credential forwarder is needed, when
+  Squid loses a behavior `squid.conf` relies on, or when the relay slows
+  or breaks long requests.
 - **`--cloud` names its route out and has no default.** A bare `--cloud`
   is refused: an allowlist limits where the session connects while the
   keys file stays mounted whole ([Cloud

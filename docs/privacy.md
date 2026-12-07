@@ -305,19 +305,12 @@ session reaches every public host name through its [session
 proxy](#session-proxy), which logs each request and refuses only what
 it refuses for every session: it is unfiltered while it runs.
 
-A session started with an allowlist has one route out: its [session
-proxy](#session-proxy), which connects only to the listed names, on
-ports 443 and 80. DNS lookups, UDP, and any program that ignores the
+A session started with an allowlist reaches only the hosts its
+`--egress` and `--cloud` values name, through a [session
+proxy](#session-proxy) of its own, and the proxy's log shows each host
+the session asked for, allowed or refused. The proxy connects on ports
+443 and 80 only; DNS lookups, UDP, and any program that ignores the
 proxy settings fail.
-
-The allowlist limits where the session connects, not what it sends. An
-agent can still exfiltrate the mounted project and the keys file through
-any listed host that accepts uploads or relays requests, and can still
-download and run code from any listed registry
-([Allowlists](#allowlists) gives each list's class). The proxy does not
-decrypt a connection, so it cannot limit a host to downloads, and a host
-that shares a content delivery network with other sites may let a
-connection reach those sites.
 
 A filtered session is only as filtered as the least filtered peer
 running: a process in it can use a peer's listeners and, through them,
@@ -326,6 +319,26 @@ that peer's route out. A terminal session's peers are the sessions on
 memory server, the `--egress all --memory` sessions on `memory`; a
 browser UI's are the other UIs. The start names them in its `peers:`
 line, or in `report` mode's warning.
+
+The proxy decides by host name and port alone and never decrypts a
+connection, so the allowlist limits where the session connects, not
+what it sends. An agent can still exfiltrate the mounted project and the
+keys file through any listed host that accepts uploads or relays
+requests, and can still download and run code from any listed registry.
+An allowlist's [class](#allowlists) labels what its hosts let data do;
+nothing enforces it. A host that shares a content delivery network with
+other sites may let a connection reach those sites.
+
+Everything that needs the proxy to see inside a connection is a
+non-goal ([Settled decisions](../CONTRIBUTING.md#settled-decisions)
+gives the reason):
+
+- TLS interception;
+- content inspection;
+- rules on a request's method or path, such as limiting a host to
+  downloads;
+- upload scanning;
+- enforcing an allowlist's class.
 
 Use an allowlist to keep a session away from hosts you did not name,
 not to make a private project safe to put online.
@@ -371,6 +384,12 @@ agent mount; each terminal session writes its own file, and a browser UI
 appends to one across its launches. After a `report` session, the `host`
 values of its log are the hosts to choose an allowlist from.
 
+The proxy holds no credentials: a `--cloud` session reads its keys from
+the keys file mounted into it ([Cloud
+providers](agents.md#cloud-providers)). A credential forwarder in the
+proxy, which would add the keys to requests so that they never enter
+the session, is deferred and not built.
+
 ### Router API
 
 Agent and browser UI containers reach the router's whole API, its
@@ -380,8 +399,11 @@ in use.
 
 ## Allowlists
 
-An allowlist names hosts with the class of what reaching them gives
-away. Shipped ones are `config/allowlists/<name>.toml`, private ones
+An allowlist names hosts and a class: a trust label that says what
+reaching those hosts lets data do. The class protects nothing; the
+proxy connects to every listed host whatever its class
+([Egress](#egress)). Shipped allowlists are
+`config/allowlists/<name>.toml`, private ones
 `local/allowlists/<name>.toml`; `allowlists list` prints each with its
 class, description, and hosts, and [`agent`](cli.md#agent) says how
 `--egress` and `--cloud` name them.
@@ -399,7 +421,7 @@ deny = ["upload.cdn.example.com"]
 | --- | --- |
 | `schema` | Required; `1` |
 | `description` | Required; one line, which `allowlists list` prints |
-| `class` | Required: `downloads` (downloads only), `uploads` (uploads possible with a credential, which a prompt can supply), or `full` (equivalent to full egress: anyone can publish or relay there) |
+| `class` | Required: `downloads`, `uploads`, or `full`, from the table below |
 | `hosts` | Required, at least one host |
 | `deny` | Hosts refused although a list or the command line allows them; a denial wins |
 
@@ -411,13 +433,18 @@ in [`allowlists.py`](../tokencrate/allowlists.py)). A list name is
 lowercase letters, digits, `-`, and `_`; `all`, `report`, a feature's
 name, and a name in both directories are refused.
 
-The shipped lists:
+The start prints each list with its class in words, and warns about a
+list of class `full`:
 
-| Class | Shipped allowlists |
-| --- | --- |
-| `full` | `anthropic`, `deepseek`, `gemini`, `groq`, `mistral`, `openai`, `openrouter`, `xai` (each provider's API host), `github`, `search-providers` |
-| `uploads` | `npm`, `docker-hub`, `ghcr` |
-| `downloads` | `nuget`, `pypi`, `mcr` |
+| Class | Start prints | What reaching the hosts lets data do | Shipped allowlists |
+| --- | --- | --- | --- |
+| `full` | `equivalent to full egress` | Reach anyone: anyone can publish there or relay through the hosts | `anthropic`, `deepseek`, `gemini`, `groq`, `mistral`, `openai`, `openrouter`, `xai` (each provider's API host), `github`, `search-providers` |
+| `uploads` | `uploads possible with a credential` | Reach an account there, with a credential that a prompt can supply | `npm`, `docker-hub`, `ghcr` |
+| `downloads` | `downloads only` | Reach the hosts, in requests; the listed hosts take no uploads | `nuget`, `pypi`, `mcr` |
+
+A host that the `--egress` or `--cloud` value names itself has no class
+unless a selected list holds it; the start prints `unclassified (treat
+as equivalent to full egress)` for it.
 
 ## Check the boundaries
 
