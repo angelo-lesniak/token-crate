@@ -86,7 +86,11 @@ selects Docker.
 
 Both paths below end by opening pi in a project: an existing directory
 below your home directory or in `LLM_PROJECT_ROOTS`. The agent can read
-and change every file in it. The first agent start fetches the skills of
+and change every file in it, so the examples start it in a clone that
+only the agent works in, such as `~/src/my-project-agent` from
+`git clone ~/src/my-project ~/src/my-project-agent` ([Keep the agent in
+its own clone](docs/agents.md#keep-the-agent-in-its-own-clone) says how
+to review its work). The first agent start fetches the skills of
 the default skill set from GitHub and builds the agent image, which
 downloads a few hundred megabytes and takes several minutes.
 
@@ -120,7 +124,7 @@ list` prints them.
 ```bash
 bash bin/tokencrate doctor
 bash bin/tokencrate smoke --agent pi
-bash bin/tokencrate agent pi --cloud anthropic --dir ~/src/my-project
+bash bin/tokencrate agent pi --cloud anthropic --dir ~/src/my-project-agent
 ```
 
 `doctor` must finish without a `[fail]` line; read any warnings. The
@@ -170,7 +174,7 @@ no route to the internet and open pi in a project:
 
 ```bash
 bash bin/tokencrate smoke --agent pi
-bash bin/tokencrate agent pi --dir ~/src/my-project
+bash bin/tokencrate agent pi --dir ~/src/my-project-agent
 ```
 
 The agent check must report no failures.
@@ -189,8 +193,8 @@ your provider and, through the `web` feature's allowlist, the npm
 registry:
 
 ```bash
-git init ~/src/my-game
-bash bin/tokencrate agent pi --stack web-game --cloud anthropic,web --dir ~/src/my-game
+git init ~/src/my-game-agent
+bash bin/tokencrate agent pi --stack web-game --cloud anthropic,web --dir ~/src/my-game-agent
 ```
 
 In the session, pick a cloud model with `/model`, then describe the

@@ -128,10 +128,9 @@ agent's repository apart from your own working copy:
 
    The fetch runs Git's upload-pack on the agent's repository.
    Upload-pack runs fewer of the repository's options and hooks, but
-   Git's manual says that it still carries some risk. A remote that you
-   set up avoids that risk: the agent pushes there, and you fetch from
-   it, so nothing from the agent's `.git` runs on your host. TokenCrate
-   sets up no Git credential in a session.
+   Git's manual says that it still carries some risk. Pushing to a
+   remote would avoid it, but TokenCrate gives a session no Git
+   credential, so the agent cannot push.
 
 As an option, set `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=core.fsmonitor`,
 and `GIT_CONFIG_VALUE_0=false` in a file under `~/.config/environment.d/`:
