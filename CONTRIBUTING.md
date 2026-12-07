@@ -92,6 +92,8 @@ elsewhere:
   a validated claim needs a date there. Findings go to the page that owns
   the fact.
 - `docs/troubleshooting.md`: observed failures, one section each.
+- `SECURITY.md`: the threat model and its accepted risks, and how to
+  report a vulnerability.
 
 There is no glossary, word list, or changelog before the first tagged
 release; Git history records changes.

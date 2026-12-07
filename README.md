@@ -237,7 +237,7 @@ models, sessions, and images. If a command fails, start with
 | Change a setting, a storage path, or a port, or update pins | [Configuration](docs/configuration.md) |
 | See what is validated, or validate a change | [Validation](docs/validation.md) |
 | Contribute a change | [Contributing](CONTRIBUTING.md) |
-| Report a security problem | [Security policy](SECURITY.md) |
+| See what TokenCrate protects against, or report a security problem | [Security policy](SECURITY.md) |
 
 ## Scope and support
 
@@ -250,8 +250,10 @@ services can use an AMD GPU, through Vulkan or ROCm, or the CPU
 It uses one inference server, llama.cpp's `llama-server`, and runs
 agents only in containers. If you want a desktop application with a
 model catalogue, or a server for several users, other projects are
-simpler. [Validation](docs/validation.md#status) records the
-environments and devices checked.
+simpler. A computer that several people use is not supported
+([Threat model](SECURITY.md#threat-model)).
+[Validation](docs/validation.md#status) records the environments and
+devices checked.
 
 ## Privacy
 
