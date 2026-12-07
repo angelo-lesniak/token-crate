@@ -7,10 +7,8 @@ upstream software under its own licenses:
 - the runtime image adds a layer to the official llama.cpp server image,
   which contains llama.cpp (MIT) on an NVIDIA CUDA base image subject to the
   NVIDIA CUDA end-user license;
-- the agent images contain Node.js or Bun, Debian packages, pi
-  (`@earendil-works/pi-coding-agent`, MIT) or oh-my-pi
-  (`@oh-my-pi/pi-coding-agent`, MIT with vendored components under their own
-  licenses);
+- the agent images contain Node.js, Debian packages, and pi
+  (`@earendil-works/pi-coding-agent`, MIT);
 - the [session proxy](docs/privacy.md#session-proxy) image contains
   Node.js, Debian packages, and Debian's Squid package (Squid,
   GPL-2.0-or-later, <https://github.com/squid-cache/squid>); its

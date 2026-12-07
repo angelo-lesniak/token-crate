@@ -317,7 +317,8 @@ class CliTests(unittest.TestCase):
             "/",
         )
         self.expect_failure("no profile selected", "agent", "pi", "--dir", project)
-        self.expect_failure("unsupported agent", "agent", "claude")
+        self.expect_failure("unknown agent: omp (the agent is pi)", "agent", "omp")
+        self.expect_failure("--agent requires pi", "smoke", "--agent", "omp")
         # A host with no model server yet learns of the cloud-only setting.
         cloud_only = (
             "or, to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud and"
@@ -430,9 +431,11 @@ class CliTests(unittest.TestCase):
         self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         session = self.succeed(
             "agent",
-            "omp",
+            "pi",
             "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
+            "--features",
+            "",
             "--dir",
             project,
             "--egress",
@@ -444,7 +447,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("compose/agent-egress.yaml", session)
         self.assertIn("internet access (--egress all)", session)
         self.assertIn(f"project={project}", session)
-        self.assertRegex(session, r"run --rm -T --name tokencrate-agent-[0-9a-f]{12} agent-omp omp --help")
+        self.assertRegex(session, r"run --rm -T --name tokencrate-agent-[0-9a-f]{12} agent-pi pi --help")
         # A pi session renders the selected features first and tags the
         # image with the selection; --features overrides LLM_FEATURES.
         rendered = self.succeed(
@@ -458,21 +461,9 @@ class CliTests(unittest.TestCase):
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
-        self.assertIn("Features: debug (image tag suffix ", rendered)
-        [render_dir] = (p for p in (self.scratch.root / "build" / "agents" / "pi").iterdir() if p.is_dir())
+        [tag] = re.findall(r"Features: debug \(image tag suffix ([0-9a-f]{12})\)", rendered)
+        render_dir = self.scratch.root / "build" / "agents" / "pi" / tag
         self.assertIn("/opt/tokencrate/features/debug/piex-dap", (render_dir / "pi-packages.txt").read_text())
-        self.expect_failure(
-            "--features applies to pi only",
-            "agent",
-            "omp",
-            "--profile",
-            "qwen3.8-27b-q4-mtp-2x128k",
-            "--features",
-            "",
-            "--dir",
-            project,
-            FAKE_ENGINE_LLAMA_RUNNING="true",
-        )
         self.expect_failure(
             "unknown feature: nope",
             "agent",
@@ -580,12 +571,6 @@ class CliTests(unittest.TestCase):
         (fixture / "feature.toml").write_text('schema = 1\ndescription = "x"\ncheck = []\npids_limit = 2048\n')
         raised = self.succeed("agent", "pi", "--features", "fixture,debug", *common, FAKE_ENGINE_LLAMA_RUNNING="true")
         self.assertIn(" pids=2048 ", raised)
-        # oh-my-pi has no features, so a feature's skills never reach it.
-        omp = self.succeed(
-            "agent", "omp", "--skills", "", *common, FAKE_ENGINE_LLAMA_RUNNING="true", LLM_FEATURES="fixture"
-        )
-        self.assertIn("skills= ", omp)
-        self.assertNotIn("pocock/tdd", omp)
 
     def test_a_stack_starts_what_its_flags_start(self) -> None:
         project = str(self.scratch.project)
@@ -641,15 +626,6 @@ class CliTests(unittest.TestCase):
         self.expect_failure(
             "--stack cannot be combined with --features", "ui", "pi-web", "--stack", "web-game", "--features", ""
         )
-        # oh-my-pi has no features, as for --features.
-        for command in (("agent", "omp"), ("smoke", "--agent", "omp")):
-            with self.subTest(command=command):
-                self.expect_failure(
-                    "--stack applies to pi only; a stack names features, and oh-my-pi has no features",
-                    *command,
-                    "--stack",
-                    "web-game",
-                )
         self.expect_failure(
             "unknown stack: nope (run: bash bin/tokencrate stacks list)", "agent", "pi", "--stack", "nope"
         )
@@ -863,9 +839,6 @@ class CliTests(unittest.TestCase):
         self.assertIn("Features: coding; UI: pi-web (image tag suffix ", with_ui)
         self.assertRegex(with_ui, r"--name tokencrate-agent-check-[0-9a-f]{12} agent-pi ")
         self.expect_failure(
-            "--ui applies to pi only", "smoke", "--agent", "omp", "--ui", "pi-web", FAKE_ENGINE_LLAMA_RUNNING="true"
-        )
-        self.expect_failure(
             "coding is a feature, not a ui",
             "smoke",
             "--agent",
@@ -908,11 +881,6 @@ class CliTests(unittest.TestCase):
             (("logs",), "logs needs the local model server, and LLM_MODEL_SERVER is false; browser UIs have ui logs"),
             (("smoke",), "smoke needs the local model server"),
             (("bench",), "bench needs the local model server"),
-            (("smoke", "--agent", "omp"), "smoke --agent omp needs the local model server"),
-            (
-                ("agent", "omp", "--dir", project),
-                "is false; oh-my-pi takes no cloud keys; use agent pi --cloud anthropic",
-            ),
             (
                 ("agent", "pi", "--dir", project),
                 "so agent pi has no local model; add --cloud and the provider's allowlist",

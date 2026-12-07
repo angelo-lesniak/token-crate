@@ -28,11 +28,6 @@ services:
     environment:
       TOKENCRATE_JUDGE_URL: ""
       TOKENCRATE_EGRESS: "1"
-  agent-omp:
-    networks: !override [default]
-    environment:
-      TOKENCRATE_JUDGE_URL: ""
-      TOKENCRATE_EGRESS: "1"
   agent-ui:
     networks: !override [default, ui]
     labels:

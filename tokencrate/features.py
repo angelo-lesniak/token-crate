@@ -109,7 +109,7 @@ UI_NAME_RE = re.compile(r"^(?!forward-)[a-z0-9][a-z0-9-]{0,40}$")
 UI_ACTIONS = ("list", "stop", "logs")
 # The home directories an agent's own state occupies; a UI's state directory
 # is a sibling of them, never one of them.
-RESERVED_HOME_DIRECTORIES = {".", "..", ".pi", ".omp", ".agents", ".config", ".local", ".cache"}
+RESERVED_HOME_DIRECTORIES = {".", "..", ".pi", ".agents", ".config", ".local", ".cache"}
 COMMAND_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # The path of the address `ui` prints: URL characters and the {project}
 # placeholder, no fragment.

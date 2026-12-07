@@ -54,7 +54,7 @@ x-agent-common: &agent-common
   <<: *hardened
   # Docker's default seccomp profile on both engines (THIRD_PARTY_NOTICES.md
   # names its source): Podman's own lets a process create user namespaces
-  # (`unshare -Ur`), Docker's does not without CAP_SYS_ADMIN. Docker
+  # (`unshare -U`), Docker's does not without CAP_SYS_ADMIN. Docker
   # Compose reads the file and sends its contents; Podman reads the path.
   security_opt:
     - no-new-privileges:true
@@ -95,10 +95,7 @@ x-agent-build: &agent-build
   args:
     NODE_TAG: "${NODE_TAG:?pin it in pins.env}"
     NODE_DIGEST: "${NODE_DIGEST:?pin it in pins.env}"
-    BUN_TAG: "${BUN_TAG:?pin it in pins.env}"
-    BUN_DIGEST: "${BUN_DIGEST:?pin it in pins.env}"
     PI_VERSION: "${PI_VERSION:?pin it in pins.env}"
-    OMP_VERSION: "${OMP_VERSION:?pin it in pins.env}"
 
 x-agent-mounts:
   project: &agent-project-mount
@@ -162,11 +159,6 @@ x-agent-environment: &agent-environment
   XDG_CACHE_HOME: /tmp/cache
   XDG_STATE_HOME: /home/agent/.local/state
   npm_config_cache: /tmp/npm
-  BUN_INSTALL_CACHE_DIR: /tmp/bun
-  # oh-my-pi runs its bash tool as a login shell unless this is set, which
-  # would execute a ~/.profile written into the home during the session.
-  # pi already passes --noprofile --norc.
-  PI_BASH_NO_LOGIN: "1"
   UMASK: "${UMASK:?exported by bin/tokencrate from .env}"
   # Set per start (the interpolation note above).
   TOKENCRATE_PROFILE: "${TOKENCRATE_PROFILE:-}"
@@ -432,52 +424,6 @@ services:
       HOME: /tmp
       TOKENCRATE_PUBLISH_TARGET: "${TOKENCRATE_PUBLISH_TARGET:-}"
       TOKENCRATE_PUBLISH: "${TOKENCRATE_PUBLISH:-}"
-
-  agent-omp:
-    <<: *agent-common
-    profiles: ["agent-omp"]
-    image: "tokencrate/agent-omp:${OMP_VERSION:?pin it in pins.env}-bun${BUN_TAG:?pin it in pins.env}"
-    build:
-      <<: *agent-build
-      dockerfile: services/agents/Dockerfile
-      target: omp
-    environment:
-      <<: *agent-environment
-      TOKENCRATE_AGENT: omp
-    tmpfs:
-      - *agent-tmp
-      - *agent-run
-      - *home-root
-      - "/home/agent/.omp:rw,exec,nosuid,nodev,mode=0750,${TOKENCRATE_HOME_OWNER:?set per engine by bin/tokencrate},size=256m"
-      - "/home/agent/.omp/agent:rw,exec,nosuid,nodev,mode=0750,${TOKENCRATE_HOME_OWNER:?set per engine by bin/tokencrate},size=256m"
-    volumes:
-      - *agent-project-mount
-      - type: bind
-        source: "${TOKENCRATE_AGENT_HOME:-./data/agents/omp}/.omp/agent/sessions"
-        target: /home/agent/.omp/agent/sessions
-      - type: bind
-        source: "${TOKENCRATE_AGENT_HOME:-./data/agents/omp}/.omp/agent/blobs"
-        target: /home/agent/.omp/agent/blobs
-      - type: bind
-        source: "${TOKENCRATE_AGENT_HOME:-./data/agents/omp}/.omp/agent/terminal-sessions"
-        target: /home/agent/.omp/agent/terminal-sessions
-      - type: bind
-        source: "${TOKENCRATE_AGENT_HOME:-./data/agents/omp}/.omp/agent/custom-session-files"
-        target: /home/agent/.omp/agent/custom-session-files
-      # The settings and the global context file, which the entrypoint
-      # writes into the home (oh-my-pi reads both there); it also keeps the
-      # settings file as the overlay in PI_CONFIG_FILES, so a choice saved
-      # in a session applies and never outranks the file.
-      - type: bind
-        source: ./config/agents/omp
-        target: /etc/tokencrate/agent
-        read_only: true
-      - type: bind
-        source: ./build/agents/omp/models.yml
-        target: /etc/tokencrate/agent-generated/models.yml
-        read_only: true
-      - *agent-skills-mount
-      - *agent-local-skills-mount
 
   # The session proxy (Compose profile `session-proxy`): one Squid per
   # session that needs one, started by the wrapper before the session's

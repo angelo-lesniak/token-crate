@@ -277,13 +277,12 @@ class InitAndListingTests(unittest.TestCase):
         self.assertEqual(env_file.read_text(), runtime.ENV_HEADER)
         self.assertEqual(env.parse_env_file(env_file), {})
         self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
-        # Every storage entry init owns, and the two agent homes below the
-        # agents directory.
+        # Every storage entry init owns, and pi's homes below the agents
+        # directory.
         root = self.scratch.root
         for path in (
             settings.weights_dir,
             settings.agents_dir / "pi",
-            settings.agents_dir / "omp",
             settings.skills_dir,
             settings.local_skills_dir,
             root / "reports",
@@ -616,7 +615,7 @@ class StaleLlamaEntryTests(unittest.TestCase):
             proxy("tokencrate-proxy-agent-a", "10.89.0.5", "10.90.0.2"),
             container("tokencrate-agent-pi-run-2", "llama:10.89.0.9"),
             container("tokencrate-agent-pi-run-3"),
-            container("tokencrate-agent-omp-run-1", "llamas:10.89.0.5"),
+            container("tokencrate-agent-pi-run-4", "llamas:10.89.0.5"),
             # A session on a relay holds the relay's address; an offline
             # relay names the server, so its label is empty.
             container("tokencrate-agent-b", "llama:10.90.1.2"),

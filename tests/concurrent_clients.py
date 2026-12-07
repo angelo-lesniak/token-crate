@@ -1,9 +1,7 @@
 """Real sequential prompts with live clients, plus independent UI lifecycle.
 
 Called by integration.py; terminal binaries stay alive in RPC mode. pi-web
-uses its browser HTTP API. TOKENCRATE_CONCURRENT_AGENTS
-selects the terminal clients (default "pi,omp"); CI sets "pi" to skip omp's
-cold prompt. Browser rendering and terminal screen interaction are separate
+uses its browser HTTP API. Browser rendering and terminal screen interaction are separate
 manual checks, not claimed by this test.
 """
 
@@ -23,11 +21,7 @@ from pathlib import Path
 
 from tokencrate import engine, env, runtime, session, uis
 
-# omp's first prompt here is a cold prompt: on a 4-vCPU CI runner it took
-# six to eleven minutes.
 RPC_TIMEOUT = float(os.environ.get("RPC_TIMEOUT", "1200"))
-MARKERS = {"pi": "hello", "omp": "welcome"}
-AGENTS = os.environ.get("TOKENCRATE_CONCURRENT_AGENTS", "pi,omp").split(",")
 
 
 def request(url: str, body: dict | None = None, **headers) -> object:
@@ -61,9 +55,7 @@ class RpcClient:
         self.events = queue.Queue()
         self.output = []
         args = ["bash", "bin/tokencrate", "agent", name, "--profile", "ci-small", "--dir", str(project)]
-        if name == "pi":
-            args += ["--features", ""]
-        args += ["--", "--mode", "rpc"]
+        args += ["--features", "", "--", "--mode", "rpc"]
         self.process = subprocess.Popen(
             args,
             cwd=root,
@@ -177,7 +169,7 @@ def run(root: Path, project: Path) -> None:
     cli("ui", "pi-web", "--features", "", "--dir", str(project), "--port", port)
     first = ui_ids("pi-web")
     assert before == stable_identity()
-    print(f"client start: agents={AGENTS}, router/processes={before}, pi-web={first}, port={port}", flush=True)
+    print(f"client start: router/processes={before}, pi-web={first}, port={port}", flush=True)
     # The forwarder refuses another loopback origin as well as foreign hosts.
     for headers in (
         {"Origin": "http://evil.example.com"},
@@ -193,9 +185,8 @@ def run(root: Path, project: Path) -> None:
             raise AssertionError(f"pi-web accepted foreign Host/Origin {headers}")
     clients = []
     try:
-        clients = [RpcClient(root, name, project) for name in AGENTS]
-        for client, name in zip(clients, AGENTS, strict=True):
-            client.prompt(MARKERS[name])
+        clients = [RpcClient(root, "pi", project)]
+        clients[0].prompt("hello")
         base = f"http://127.0.0.1:{port}"
         prompt = {"type": "prompt", "message": "Reply with the single word hello. Do not use tools."}
         created = request(base + "/api/agent/new", {"cwd": str(project), **prompt})
@@ -238,30 +229,28 @@ exit "$fail"
 """
         other = project.with_name(project.name + "-peer")
         other.mkdir(exist_ok=True)
-        for name in ("pi", "omp"):
-            peer_home = session.agent_home_directory(settings, name, other)
-            session.prepare_mountpoints(peer_home, name)
-            extra = session.session_variables(other, peer_home, "ci-small")
-            if name == "pi":
-                extra.update(session.render_image(settings, []))
-            for egress in (False, True):
-                selected.compose(
-                    "run",
-                    "--rm",
-                    "--no-deps",
-                    "-T",
-                    "-e",
-                    f"TOKENCRATE_UI_TARGETS={targets}",
-                    f"agent-{name}",
-                    "bash",
-                    "-c",
-                    probe_script,
-                    compose_profiles=(f"agent-{name}",),
-                    overlays=("agent-egress",) if egress else (),
-                    capture=True,
-                    **extra,
-                )
-                print(f"containment: {name}, egress={egress}, targets={targets}", flush=True)
+        peer_home = session.agent_home_directory(settings, "pi", other)
+        session.prepare_mountpoints(peer_home, "pi")
+        extra = session.session_variables(other, peer_home, "ci-small")
+        extra.update(session.render_image(settings, []))
+        for egress in (False, True):
+            selected.compose(
+                "run",
+                "--rm",
+                "--no-deps",
+                "-T",
+                "-e",
+                f"TOKENCRATE_UI_TARGETS={targets}",
+                "agent-pi",
+                "bash",
+                "-c",
+                probe_script,
+                compose_profiles=("agent-pi",),
+                overlays=("agent-egress",) if egress else (),
+                capture=True,
+                **extra,
+            )
+            print(f"containment: egress={egress}, targets={targets}", flush=True)
         assert before == stable_identity()
         # A failed custom UI launch leaves the running UI available.
         failing = root / "local/uis/concurrent-failure"

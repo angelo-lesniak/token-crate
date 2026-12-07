@@ -125,10 +125,9 @@ fi
 # listens on each session port on all interfaces, as the tools note asks of
 # a server, and answers the greeting the wrapper sends from the host
 # through the forwarder (publish.reach); the wrapper reports what it
-# received. The listener runs on the image's JavaScript runtime and reads
+# received. The listener runs on the image's Node and reads
 # TOKENCRATE_PUBLISH (<host port>:<session port> pairs) from the
-# environment: oh-my-pi's `node` is Bun's stand-in, which passes no
-# arguments to `-e`.
+# environment.
 publish_listener=
 publish_ports=()
 IFS=',' read -r -a publish_pairs <<< "${TOKENCRATE_PUBLISH:-}"
@@ -136,10 +135,9 @@ for pair in "${publish_pairs[@]}"; do
   publish_ports+=("${pair#*:}")
 done
 if ((${#publish_ports[@]})); then
-  runtime=$(command -v node || command -v bun)
   # JavaScript, not shell: nothing in it expands.
   # shellcheck disable=SC2016
-  "$runtime" -e '
+  node -e '
     const fs = require("fs");
     const net = require("net");
     for (const pair of process.env.TOKENCRATE_PUBLISH.split(",")) {
@@ -482,16 +480,16 @@ else
   report fail "project directory is missing or not writable: ${TOKENCRATE_PROJECT_DIR:-unset}"
 fi
 
-# --- oh-my-pi saves its settings by writing a temporary file next to them
-# --- and renaming it into place, which a read-only mount refuses.
-if [[ "${TOKENCRATE_AGENT:-}" == omp ]]; then
-  settings="$HOME/.omp/agent/config.yml"
-  if [[ -f "$settings" ]] && cp "$settings" "$settings.check.tmp" && mv "$settings.check.tmp" "$settings"; then
-    report ok "the agent can save its settings for this session: $settings"
-  else
-    rm -f "$settings.check.tmp"
-    report fail "the agent cannot save its settings: $settings"
-  fi
+# --- The seccomp profile (services/agents/seccomp.json) is in force: it
+# --- refuses to create a user namespace, which Podman's own default
+# --- profile allows. `-r` would fail on the uid map either way, as the
+# --- container has no capabilities.
+if ! command -v unshare >/dev/null 2>&1; then
+  report fail 'unshare is missing, so the seccomp profile cannot be checked'
+elif unshare -U true >/dev/null 2>&1; then
+  report fail 'a user namespace can be created (unshare -U): the seccomp profile is not in force'
+else
+  report ok 'no user namespace can be created (unshare -U): the seccomp profile is in force'
 fi
 
 # --- Features: what a selected feature or UI ships must run for the

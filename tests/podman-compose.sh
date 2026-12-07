@@ -37,8 +37,8 @@ export TOKENCRATE_AGENT_HOME="$TEST_ROOT/agent-home"
 export LLM_SKILLS_DIR="$TEST_ROOT/skills"
 export LLM_LOCAL_SKILLS_DIR="$TEST_ROOT/local-skills"
 export LLM_AGENT_PROJECT_DIR="$TEST_ROOT/project"
-mkdir -p "$LLM_WEIGHTS_DIR" "$LLM_AGENTS_DIR/pi" "$LLM_AGENTS_DIR/omp" \
-  "$LLM_SKILLS_DIR" "$LLM_LOCAL_SKILLS_DIR" "$LLM_AGENT_PROJECT_DIR" build/agents/pi build/agents/omp local
+mkdir -p "$LLM_WEIGHTS_DIR" "$LLM_AGENTS_DIR/pi" \
+  "$LLM_SKILLS_DIR" "$LLM_LOCAL_SKILLS_DIR" "$LLM_AGENT_PROJECT_DIR" build/agents/pi local
 network_log="$TEST_ROOT/network.log"
 
 fake_engine="$PROJECT_ROOT/tests/fixtures/podman-compose-bin/podman"
@@ -81,10 +81,10 @@ render --file compose.yaml --file compose/llama-vulkan.yaml --file compose/judge
   --profile judge
 render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml
 render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml \
-  --file compose/agent-egress.yaml --profile agent-pi --profile agent-omp
+  --file compose/agent-egress.yaml --profile agent-pi
 TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render --file compose.yaml --file compose/llama-cuda.yaml \
   --file compose/podman.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-  --profile agent-pi --profile agent-omp --profile ui
+  --profile agent-pi --profile ui
 render --file compose.yaml --file compose/podman.yaml --profile ui
 render --file compose.yaml --file compose/podman.yaml --profile dashboard
 render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.yaml --profile dashboard \
@@ -94,15 +94,15 @@ TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_EGRESS_PROXY=ht
   TOKENCRATE_PROXY_ADDRESS=10.90.0.2 TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 \
   render --file compose.yaml --file compose/podman.yaml --file compose/agent-session.yaml \
   --file compose/agent-filtered.yaml --file compose/agent-peers.yaml --file compose/agent-llama.yaml \
-  --file compose/agent-memory.yaml --profile agent-pi --profile agent-omp --profile ui
+  --file compose/agent-memory.yaml --profile agent-pi --profile ui
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
   TOKENCRATE_MEMORY_ADDRESS=10.90.0.2 render --file compose.yaml --file compose/podman.yaml \
   --file compose/agent-session.yaml --file compose/agent-llama.yaml --file compose/agent-relay-memory.yaml \
-  --profile agent-pi --profile agent-omp
+  --profile agent-pi
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
   render --file compose.yaml --file compose/podman.yaml \
   --file compose/agent-egress.yaml --file compose/agent-session.yaml --file compose/agent-llama.yaml \
-  --profile agent-pi --profile agent-omp
+  --profile agent-pi
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR=/tmp \
   TOKENCRATE_PROXY_LOG=/dev/null render --file compose.yaml --file compose/podman.yaml \
   --file compose/session-proxy.yaml --profile session-proxy
@@ -178,15 +178,6 @@ for service in agent-pi agent-ui; do
 done
 unset TOKENCRATE_RENDER_NODE TOKENCRATE_RENDER_GROUP
 
-# oh-my-pi's service sits on the agents network alone, like pi's.
-run_logged agent-omp "${podman_files[@]}" --profile agent-omp
-grep -Fq -- '--network=tokencrate_agents' "$network_log" \
-  || { printf 'podman-compose compatibility: agent-omp does not join the agents network\n' >&2; exit 1; }
-if grep -Eq -- '--network=tokencrate_(default|ui|ui-publish)' "$network_log"; then
-  printf 'podman-compose compatibility: agent-omp joined a network other than agents\n' >&2
-  exit 1
-fi
-
 # The egress overlay replaces the network list (`!override`): the session is
 # on the default network and no longer on the agents network.
 run_logged agent-pi "${podman_files[@]}" --file compose/agent-egress.yaml --profile agent-pi
@@ -213,9 +204,9 @@ fi
 # With the model server, the llama overlay makes its name a hosts entry
 # for each agent service.
 export TOKENCRATE_LLAMA_ADDRESS=10.89.0.3
-for service in agent-pi agent-omp agent-ui; do
+for service in agent-pi agent-ui; do
   run_logged "$service" "${podman_files[@]}" --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-    --profile agent-pi --profile agent-omp --profile ui
+    --profile agent-pi --profile ui
   grep -Eq -- '--add-host[= ]llama:10\.89\.0\.3' "$network_log" \
     || { printf 'podman-compose compatibility: an egress %s has no hosts entry for llama\n' "$service" >&2; exit 1; }
 done
@@ -310,8 +301,8 @@ has 'a filtered session has no hosts entry for the relay' '--add-host[= ]llama:1
 has 'a filtered memory session has no hosts entry for the server' '--add-host[= ]hindsight:10\.89\.9\.2'
 has 'a filtered session kept the judge name' '(-e|--env)[ =]TOKENCRATE_JUDGE_URL=( |$)'
 lacks 'a filtered session claims a route out of its own' 'TOKENCRATE_EGRESS='
-run_logged agent-omp "${podman_files[@]}" "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-omp
-networks agent-omp session-agent-x filtered
+run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-pi
+networks agent-pi session-agent-x filtered
 run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --profile agent-pi
 networks agent-pi session-agent-x
 # A filtered browser UI keeps `ui`, where its forwarder, the model, and the

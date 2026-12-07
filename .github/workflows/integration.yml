@@ -71,8 +71,6 @@ jobs:
       TOKENCRATE_CI_JOB: ${{ matrix.job }}
       # Output reaches the log as it happens, so its timestamps are true.
       PYTHONUNBUFFERED: "1"
-      # omp's cold ~16,000-token prompt takes over ten minutes on the CPU.
-      TOKENCRATE_CONCURRENT_AGENTS: pi
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -48,7 +48,7 @@ DOCKER_MIN_MAJOR = 28
 # (netavark 2), so an older one is a warning, not a failure: neither
 # Podman nor Docker documents what `internal` means for traffic from another
 # network, so no version implies that a session holding a second network
-# cannot reach an internal peer. `smoke --agent <pi|omp> --egress all` is what
+# cannot reach an internal peer. `smoke --agent pi --egress all` is what
 # proves that on a given host.
 PODMAN_MIN_MAJOR = 6
 PODMAN_CDI_BROKEN = "6.2.0"
@@ -400,9 +400,9 @@ def _check(condition: bool, good: str, bad: str, level: str = "fail") -> Finding
 
 
 def _host_findings(facts: HostFacts) -> list[Finding]:
-    """Warnings: `up` runs the checks and stops on a failure, and it needs
-    neither Git nor the supported platform to start the stack. SELinux in
-    enforcing mode fails: the mounts carry no labels, so the containers
+    """A missing Git and an unsupported platform warn: `up` runs the
+    checks and stops on a failure, and it needs neither to start the
+    stack. SELinux in enforcing mode fails: the mounts carry no labels, so the containers
     would likely be denied their files (unverified); permissive or no
     SELinux prints nothing."""
     selinux = [Finding("fail", SELINUX_UNSUPPORTED)] if facts.selinux_enforcing else []

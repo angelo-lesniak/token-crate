@@ -3,9 +3,8 @@
 Inputs are the TOML files under config/profiles and config/weights. Outputs
 are build/models.ini, the preset file llama-server reads in router mode (a
 `[*]` section of shared keys and one section per loadable profile, keyed by
-the long flag names without dashes), and the agent model lists under
-build/agents (pi/models.json and omp/models.yml, both JSON text; oh-my-pi
-reads JSON as YAML). The pi list is also what the wrapper reads back for the
+the long flag names without dashes), and pi's model list,
+build/agents/pi/models.json, which the wrapper also reads back for the
 loadable profiles and their slots; models.ini is output only. The
 renderer owns the keys that tie a profile to the
 container layout (model paths, chat template, context, slots) and the ones
@@ -20,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 from . import TokenCrateError, models
-from .agentmodels import AGENT_THINKING_LEVELS, omp_models, pi_models_json
+from .agentmodels import AGENT_THINKING_LEVELS, pi_models_json
 from .files import write_atomic
 from .names import PROFILE_NAME_RE, load_catalog, read_toml
 from .names import description as read_description
@@ -502,14 +501,12 @@ def validate(configuration: Configuration, *, default_profile: str) -> list[Rend
 def render(
     configuration: Configuration, *, output_dir: Path, models_root: Path, default_profile: str
 ) -> list[RenderedProfile]:
-    """Write models.ini and the two agent model lists for every
-    profile whose model files are present below models_root."""
+    """Write models.ini and pi's model list for every profile whose
+    model files are present below models_root."""
     rendered, config = evaluate(configuration, default_profile, models_root)
     models_list = agent_models(rendered)
     write_atomic(output_dir / CONFIG_FILE_NAME, config)
     write_atomic(output_dir / PI_MODEL_LIST, json.dumps(pi_models_json(models_list), indent=2) + "\n")
-    # oh-my-pi looks for models.yml; JSON is valid YAML, so the name stays.
-    write_atomic(output_dir / "agents" / "omp" / "models.yml", json.dumps(omp_models(models_list), indent=2) + "\n")
     loadable = sum(1 for item in rendered if item.loadable)
     print(f"Rendered {loadable} of {len(rendered)} profile(s) into {output_dir}.")
     return rendered

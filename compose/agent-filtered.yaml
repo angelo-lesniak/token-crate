@@ -26,7 +26,5 @@ x-proxy-environment: &proxy-environment
 services:
   agent-pi:
     environment: *proxy-environment
-  agent-omp:
-    environment: *proxy-environment
   agent-ui:
     environment: *proxy-environment

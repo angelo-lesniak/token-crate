@@ -406,7 +406,6 @@ def resolve_tag(
 RESOLVERS: dict[str, Callable[[dict[str, str]], Resolution | tuple[Resolution, ...]]] = {
     LLAMA_CPP_COMPONENT: resolve_llama_cpp,
     "pi": resolve_pi,
-    "omp": functools.partial(resolve_npm, "OMP_VERSION", "@oh-my-pi/pi-coding-agent"),
     "playwright": functools.partial(resolve_npm, "PLAYWRIGHT_VERSION", "@playwright/test"),
     "node": functools.partial(
         resolve_tag,
@@ -416,9 +415,6 @@ RESOLVERS: dict[str, Callable[[dict[str, str]], Resolution | tuple[Resolution, .
         re.compile(r"^(\d+(?:\.\d+)*)-trixie-slim$"),
         search="trixie-slim",
         even_major_only=True,
-    ),
-    "bun": functools.partial(
-        resolve_tag, "BUN_TAG", "oven", "bun", re.compile(rf"^{STABLE_TAG_RE}-slim$"), search="slim"
     ),
     "victoriametrics": functools.partial(
         resolve_tag, "VICTORIAMETRICS_TAG", "victoriametrics", "victoria-metrics", re.compile(rf"^v{STABLE_TAG_RE}$")

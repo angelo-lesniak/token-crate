@@ -22,7 +22,7 @@ The checks, with the placements they run in (UI: the filtered and the
 report browser UI; terminal: the filtered terminal session; check: the
 containment check `smoke --agent` in its own session):
 
-    P1    check, filtered, report, --no-peers, and oh-my-pi: 0 failures,
+    P1    check, filtered, report, and --no-peers: 0 failures,
           the relay serves the model, an address is refused
     P3    check, offline --no-peers: the relay serves the model and
           forwards nothing, no name resolves
@@ -57,8 +57,8 @@ containment check `smoke --agent` in its own session):
     T13   filtered UI, terminal: Node fetch, npm, git over HTTPS, and
           dotnet (with the dotnet feature) pass the proxy; Node without
           NODE_USE_ENV_PROXY fails closed; in both UIs, curl and Node
-          reach llama directly through NO_PROXY; pi web search and
-          oh-my-pi's fetch stay MANUAL
+          reach llama directly through NO_PROXY; pi web search stays
+          MANUAL
     T15k  filtered UI: with its proxy killed nothing connects, no route
           and no name appear; `ui stop` removes the proxy and the network
     T15r  no container: a bare, empty, missing, or invalid allowlist, a
@@ -225,8 +225,7 @@ T6_STEPS = (
 )
 MANUAL_CLIENTS = (
     "pi web search through the search allowlist (ask the agent in a filtered pi-web with --features search "
-    "--egress search; the proxy log shows the provider host), and oh-my-pi's Bun fetch (agent omp --egress "
-    "<list> -- -p 'fetch https://example.com with your fetch tool')"
+    "--egress search; the proxy log shows the provider host)"
 )
 
 
@@ -403,9 +402,9 @@ class Run:
         self.projects.append(path)
         return path
 
-    def options(self, agent: str = "pi") -> list[str]:
+    def options(self) -> list[str]:
         chosen = ["--profile", self.profile] if self.profile else []
-        if agent == "pi" and self.features is not None:
+        if self.features is not None:
             chosen += ["--features", self.features]
         return chosen
 
@@ -620,9 +619,9 @@ def check(identifier: str, title: str):
     return register
 
 
-def smoke(run: Run, verdict: Verdict, *arguments: str, agent: str = "pi", expect: tuple[str, ...] = ()) -> str:
-    result = run.tokencrate("smoke", "--agent", agent, *arguments, *run.options(agent))
-    label = " ".join(("smoke --agent", agent, *arguments))
+def smoke(run: Run, verdict: Verdict, *arguments: str, expect: tuple[str, ...] = ()) -> str:
+    result = run.tokencrate("smoke", "--agent", "pi", *arguments, *run.options())
+    label = " ".join(("smoke --agent pi", *arguments))
     verdict.expect(result.returncode == 0, f"{label}: 0 failures (status {result.returncode})")
     for line in expect:
         verdict.expect(line in result.stdout, f"{label} reports: {line}")
@@ -638,8 +637,7 @@ def placement_one(run: Run) -> tuple[str, str]:
     smoke(run, verdict, "--egress", TEST_LIST, expect=("filtered egress", *relay))
     smoke(run, verdict, "--egress", TEST_LIST, "--no-peers", expect=("--no-peers", *relay))
     smoke(run, verdict, "--egress", "report", expect=("--egress report", "not reached in report mode", *relay))
-    smoke(run, verdict, "--egress", TEST_LIST, agent="omp", expect=relay)
-    return verdict.result("filtered, --no-peers, report, and oh-my-pi checks passed")
+    return verdict.result("filtered, --no-peers, and report checks passed")
 
 
 @check("P3", "the containment check offline with --no-peers: the relay alone")

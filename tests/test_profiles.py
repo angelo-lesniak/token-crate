@@ -210,15 +210,14 @@ class ProfileTests(unittest.TestCase):
         flash = config["qwen3.8-flash-next-q4-128k"]
         self.assertEqual(flash["chat-template-file"], config["qwen3.8-27b-q4-mtp-2x128k"]["chat-template-file"])
         self.assertNotIn("spec-type", flash)
-        # One entry per loadable profile in each agent's list, no per-effort
-        # entries: the agents switch effort per turn.
+        # One entry per loadable profile in pi's list, no per-effort
+        # entries: pi switches effort per turn.
         pi_models = read_json(output / "agents" / "pi" / "models.json")
         self.assertEqual(pi_models["providers"]["tokencrate"]["api"], "openai-completions")
-        omp_models = read_json(output / "agents" / "omp" / "models.yml")
-        self.assertEqual(omp_models["providers"]["tokencrate"]["baseUrl"], "http://llama:8080/v1")
-        for document in (pi_models, omp_models):
-            ids = [model["id"] for model in document["providers"]["tokencrate"]["models"]]
-            self.assertEqual(ids, LOADABLE_PROFILES)
+        self.assertEqual(pi_models["providers"]["tokencrate"]["baseUrl"], "http://llama:8080/v1")
+        ids = [model["id"] for model in pi_models["providers"]["tokencrate"]["models"]]
+        self.assertEqual(ids, LOADABLE_PROFILES)
+        self.assertEqual(sorted(path.name for path in (output / "agents").iterdir()), ["pi"])
 
     def test_the_renderer_maps_every_profile_key_to_its_router_option(self):
         # One profile that sets every typed key: its section holds each key's
@@ -294,26 +293,6 @@ class ProfileTests(unittest.TestCase):
         plain_entry = pi_entries["plain"]
         self.assertNotIn("enable_thinking", plain_entry["compat"]["chatTemplateKwargs"])
         self.assertEqual(plain_entry["thinkingLevelMap"], {"off": None, "minimal": None, "xhigh": None, "max": None})
-        # oh-my-pi reads models.yml as YAML; the file is JSON text.
-        omp_models = read_json(output / "agents" / "omp" / "models.yml")
-        omp_entries = {model["id"]: model for model in omp_models["providers"]["tokencrate"]["models"]}
-        self.assertNotIn("think:low", omp_entries)
-        self.assertEqual(omp_entries["think"]["compat"]["thinkingFormat"], "qwen-chat-template")
-        self.assertEqual(
-            omp_entries["think"]["thinking"],
-            {"mode": "effort", "efforts": ["low", "medium", "high", "xhigh"], "requiresEffort": False},
-        )
-        self.assertEqual(omp_entries["think"]["compat"]["reasoningDisableMode"], "qwen-template-false")
-        self.assertTrue(omp_entries["think"]["compat"]["qwenTemplateReasoningEffort"])
-        self.assertEqual(
-            omp_entries["think"]["compat"]["reasoningEffortMap"], {"minimal": "low", "high": "xhigh", "max": "xhigh"}
-        )
-        self.assertEqual(omp_entries["plain"]["thinking"], {"mode": "effort", "efforts": ["low", "medium", "high"]})
-        self.assertNotIn("reasoningDisableMode", omp_entries["plain"]["compat"])
-        self.assertNotIn("thinkingFormat", omp_entries["plain"]["compat"])
-        self.assertEqual(
-            omp_entries["plain"]["compat"]["reasoningEffortMap"], {"minimal": "low", "xhigh": "high", "max": "high"}
-        )
 
     def test_require_files_skips_profiles_whose_files_are_missing(self):
         rendered, stdout, output = self.render(models=[GPT_OSS_20B_WEIGHTS])
@@ -345,14 +324,13 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(config[name]["mmproj"], f"/models/{QWEN_Q4_PROJECTOR}", name)
         for name in ("text", "gpt", "gpt-text"):
             self.assertNotIn("mmproj", config[name], name)
-        for agent, path in (("pi", "models.json"), ("omp", "models.yml")):
-            entries = {
-                model["id"]: model
-                for model in read_json(output / "agents" / agent / path)["providers"]["tokencrate"]["models"]
-            }
-            for name in cases:
-                expected = ["text", "image"] if name in ("default", "stated") else ["text"]
-                self.assertEqual(entries[name]["input"], expected, f"{agent} {name}")
+        entries = {
+            model["id"]: model
+            for model in read_json(output / "agents" / "pi" / "models.json")["providers"]["tokencrate"]["models"]
+        }
+        for name in cases:
+            expected = ["text", "image"] if name in ("default", "stated") else ["text"]
+            self.assertEqual(entries[name]["input"], expected, name)
         # Only a profile that loads the projector waits for its file.
         rendered, stdout, _ = self.render(
             self.config_with_cases(default=PROFILE_HEAD, text=cases["text"]), models=[QWEN_Q4_WEIGHTS]
@@ -453,7 +431,7 @@ class ProfileTests(unittest.TestCase):
             ("", False, 3, "qwen3.8-27b-agent.jinja"),
         )
 
-    def test_glm_efforts_map_onto_the_agents_thinking_levels(self):
+    def test_glm_efforts_map_onto_pis_thinking_levels(self):
         # The GLM template takes low, high, and max with no thinking switch;
         # the profiles are gated, so the maps are checked on the entries the
         # renderer would write once the gate opens.
@@ -466,14 +444,6 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(
             pi_entry["thinkingLevelMap"], {"off": None, "minimal": None, "medium": None, "xhigh": None, "max": "max"}
         )
-        omp_entry = agentmodels.omp_model_entry(model)
-        self.assertEqual(
-            omp_entry["thinking"], {"mode": "effort", "efforts": ["low", "medium", "high", "xhigh", "max"]}
-        )
-        self.assertEqual(
-            omp_entry["compat"]["reasoningEffortMap"], {"minimal": "low", "medium": "high", "xhigh": "max"}
-        )
-        self.assertNotIn("reasoningDisableMode", omp_entry["compat"])
 
     def gated_config(self, llama_build: str) -> Path:
         """A copy of the shipped configuration whose gpt-oss weights require a build."""

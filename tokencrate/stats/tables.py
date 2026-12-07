@@ -53,16 +53,13 @@ DEFINITIONS = (
     ("Thinking level", "the last level change before a request."),
     (
         "TTFT, Duration",
-        "oh-my-pi records `ttft` and `duration` itself; pi records them through the `metrics` feature, from the "
-        "moment the request is sent (provider retries included) to the first streamed content and to the final "
-        "message, for completed answers only. The two agents measure differently, so their rows stay apart.",
+        "pi records `ttft` and `duration` through the `metrics` feature, from the moment the request is sent "
+        "(provider retries included) to the first streamed content and to the final message, for completed "
+        "answers only.",
     ),
 )
 NO_PROFILES = "No rendered profiles: `up` renders them and writes the model list the wrapper reads back."
-NO_TIMINGS = (
-    "No timed requests: oh-my-pi transcripts carry `ttft` and `duration`; pi transcripts carry them when the "
-    "`metrics` feature is loaded."
-)
+NO_TIMINGS = "No timed requests: pi transcripts carry `ttft` and `duration` when the `metrics` feature is loaded."
 NO_LEVELS = "No thinking levels: no transcript carries a `thinking_level_change` entry before its requests."
 # The per-request columns, shared by the Requests and the Providers tables.
 REQUEST_HEADERS = (
@@ -282,8 +279,6 @@ def levels_table(present: dict[str, list[Session]]) -> Table:
 
 
 def timings_table(present: dict[str, list[Session]]) -> Table:
-    # Keyed by agent as well: both agents name the same provider and model,
-    # and each measures its timings by its own definition.
     rows = []
     for agent, grouped in present.items():
         timed = [

@@ -164,10 +164,10 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
     --profile judge
   render_compose docker --file compose.yaml --file compose/docker.yaml
   render_compose docker --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml \
-    --file compose/agent-egress.yaml --profile agent-pi --profile agent-omp
+    --file compose/agent-egress.yaml --profile agent-pi
   TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render_compose docker --file compose.yaml --file compose/llama-cuda.yaml \
     --file compose/docker.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-    --profile agent-pi --profile agent-omp --profile ui
+    --profile agent-pi --profile ui
   render_compose docker --file compose.yaml --file compose/docker.yaml --profile ui
   render_compose docker --file compose.yaml --file compose/docker.yaml --profile dashboard
   render_compose docker --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml \
@@ -196,12 +196,12 @@ for name in ("llama", "judge"):
   # Every agent container loads Docker's seccomp profile and gets the
   # memory limit of .env (tests/podman-compose.sh checks the Podman run).
   TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x docker compose --file compose.yaml \
-    --file compose/docker.yaml --file compose/agent-session.yaml --profile agent-pi --profile agent-omp --profile ui \
+    --file compose/docker.yaml --file compose/agent-session.yaml --profile agent-pi --profile ui \
     --env-file pins.env config --format json 2>/dev/null \
     | TOKENCRATE_SECCOMP="seccomp=$PROJECT_ROOT/services/agents/seccomp.json" "$python_bin" -c '
 import json, os, sys
 config = json.load(sys.stdin)
-for name in ("agent-pi", "agent-omp", "agent-ui"):
+for name in ("agent-pi", "agent-ui"):
     service = config["services"][name]
     assert os.environ["TOKENCRATE_SECCOMP"] in service.get("security_opt", []), (name, service.get("security_opt"))
     assert service.get("mem_limit"), (name, "mem_limit")
@@ -227,7 +227,7 @@ for name in ("agent-pi", "agent-omp", "agent-ui"):
     filtered=("${base[@]}" --file compose/agent-session.yaml --file compose/agent-filtered.yaml)
     placed agent-pi 'filtered memory session' "${filtered[@]}" --file compose/agent-peers.yaml \
       --file compose/agent-llama.yaml --file compose/agent-memory.yaml --profile agent-pi
-    placed agent-omp 'filtered session' "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-omp
+    placed agent-pi 'filtered session' "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-pi
     placed agent-pi 'session' "${filtered[@]}" --profile agent-pi
     placed agent-ui 'session ui' "${filtered[@]}" --profile ui
     placed agent-pi 'session' "${base[@]}" --file compose/agent-session.yaml --file compose/agent-llama.yaml \

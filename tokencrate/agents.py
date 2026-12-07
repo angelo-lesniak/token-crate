@@ -52,8 +52,7 @@ def run_agent(
     skill_request: SkillRequest | None = None,
     ports: tuple[publish.Port, ...] = (),
 ) -> int:
-    """One foreground session; its status is the agent's. The CLI has
-    refused `cloud` and `memory` for oh-my-pi before this. Nothing here
+    """One foreground session; its status is the agent's. Nothing here
     holds the stack lock: the pre-flight's checks and the sweep
     (`stale.sweep`) refuse or step back on their own when the stack moves,
     the build is content-addressed, and the session is the user's. With
@@ -97,7 +96,7 @@ def peer_targets(engine: Engine, own: str) -> str:
     for item in sorted(engine.containers(all_states=False), key=lambda item: item["Name"]):
         service = item["Config"]["Labels"].get(SERVICE_LABEL)
         name = item["Name"].lstrip("/")
-        if name == own or service not in ("agent-pi", "agent-omp", "session-proxy"):
+        if name == own or service not in ("agent-pi", "session-proxy"):
             continue
         proxy = service == "session-proxy"
         ports = proxy_ports if proxy else ("1",)

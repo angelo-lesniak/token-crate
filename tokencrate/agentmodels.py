@@ -1,53 +1,38 @@
-"""How the two coding agents spell a model list.
+"""How pi spells a model list.
 
-pi reads `models.json` and oh-my-pi reads `models.yml`; both name the
-router, the context, and the thinking levels, and each spells them its
-own way, with its own `compat` flags. The renderer builds one plain model
-list (`profiles.agent_models`) and this module turns it into each agent's
-file, so a change to either dialect -- or the removal of one agent --
-stays here.
+pi reads `models.json`, which names the router, the context, and the
+thinking levels with pi's own `compat` flags. The renderer builds one
+plain model list (`profiles.agent_models`) and this module turns it into
+pi's file, so a change to pi's dialect stays here.
 """
 
 from __future__ import annotations
 
 # The router as the agent containers reach it, on the internal network.
 LLAMA_URL_FOR_AGENTS = "http://llama:8080"
-# The thinking levels pi and oh-my-pi know, in order; profiles declare their
-# efforts with these names so the agents can map levels onto them, and
+# The thinking levels pi knows, in order; profiles declare their efforts
+# with these names so pi can map levels onto them, and
 # profiles.py validates a profile's declared efforts against them.
 AGENT_THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
-def thinking_level_map(model: dict, *, hide_unsupported: bool) -> dict:
-    """Map the agents' thinking levels onto the template's efforts.
-
-    With hide_unsupported (pi), a level the template does not know maps to
-    null, which removes it from pi's picker. Otherwise (oh-my-pi) each such
-    level maps to the nearest effort the template accepts, because oh-my-pi
-    sends unmapped levels through unchanged and the template would reject
-    them."""
+def thinking_level_map(model: dict) -> dict:
+    """Map pi's thinking levels onto the template's efforts: a level the
+    template does not know maps to null, which removes it from pi's
+    picker."""
     efforts = list(model["efforts"])
     if not efforts:
         return {}
     mapping: dict = {}
     for level in AGENT_THINKING_LEVELS:
         if level == "off":
-            if not model["thinking_toggle"] and hide_unsupported:
+            if not model["thinking_toggle"]:
                 mapping["off"] = None
-            continue
-        if level in efforts:
-            # pi lists xhigh and max only when the map names them explicitly.
-            if hide_unsupported and level in ("xhigh", "max"):
-                mapping[level] = level
-            continue
-        if hide_unsupported:
+        elif level not in efforts:
             mapping[level] = None
-            continue
-        ordered = [item for item in AGENT_THINKING_LEVELS[1:] if item in efforts]
-        position = AGENT_THINKING_LEVELS.index(level)
-        lower = [item for item in ordered if AGENT_THINKING_LEVELS.index(item) < position]
-        higher = [item for item in ordered if AGENT_THINKING_LEVELS.index(item) > position]
-        mapping[level] = higher[0] if higher else lower[-1]
+        elif level in ("xhigh", "max"):
+            # pi lists xhigh and max only when the map names them explicitly.
+            mapping[level] = level
     return mapping
 
 
@@ -97,63 +82,5 @@ def pi_model_entry(model: dict) -> dict:
             "chatTemplateKwargs": kwargs,
             "thinkingTokenBudgetField": "thinking_budget_tokens",
         }
-        entry["thinkingLevelMap"] = thinking_level_map(model, hide_unsupported=True)
+        entry["thinkingLevelMap"] = thinking_level_map(model)
     return entry
-
-
-def omp_model_entry(model: dict) -> dict:
-    entry = {
-        "id": model["id"],
-        "name": model["name"],
-        "contextWindow": model["context"],
-        "maxTokens": model["max_tokens"],
-        "reasoning": model["reasoning"],
-        "input": model["input"],
-    }
-    if model["reasoning"] and model["efforts"]:
-        # oh-my-pi sends reasoning_effort at the top level (which llama-server
-        # maps into the template) and, for the Qwen dialect, also inside
-        # chat_template_kwargs together with the thinking switch.
-        compat: dict = {"supportsReasoningEffort": True}
-        if model["thinking_toggle"]:
-            # The qwen-chat-template dialect carries enable_thinking and the
-            # effort inside chat_template_kwargs, which llama-server maps into
-            # the template; the plain qwen dialect would add top-level fields.
-            # The disable mode must be named, or oh-my-pi encodes "off" as the
-            # lowest effort with thinking still on.
-            compat["thinkingFormat"] = "qwen-chat-template"
-            compat["qwenTemplateReasoningEffort"] = True
-            compat["reasoningDisableMode"] = "qwen-template-false"
-        mapping = thinking_level_map(model, hide_unsupported=False)
-        if mapping:
-            compat["reasoningEffortMap"] = mapping
-        entry["compat"] = compat
-        # oh-my-pi clamps a level that the model does not list to the nearest
-        # listed one before the map applies, so a level that maps upward
-        # (high -> xhigh) must be listed too; levels outside the declared
-        # range clamp to the nearest end, which is what the map would do.
-        ordered = [level for level in AGENT_THINKING_LEVELS[1:] if level in model["efforts"]]
-        low_index = AGENT_THINKING_LEVELS.index(ordered[0])
-        high_index = AGENT_THINKING_LEVELS.index(ordered[-1])
-        entry["thinking"] = {
-            "mode": "effort",
-            "efforts": [level for index, level in enumerate(AGENT_THINKING_LEVELS) if low_index <= index <= high_index],
-        }
-        if model["thinking_toggle"]:
-            # Without this, oh-my-pi turns "off" into the lowest effort with
-            # thinking still on instead of sending enable_thinking=false.
-            entry["thinking"]["requiresEffort"] = False
-    return entry
-
-
-def omp_models(models_list: list[dict]) -> dict:
-    return {
-        "providers": {
-            "tokencrate": {
-                "baseUrl": f"{LLAMA_URL_FOR_AGENTS}/v1",
-                "api": "openai-completions",
-                "auth": "none",
-                "models": [omp_model_entry(model) for model in models_list],
-            }
-        }
-    }

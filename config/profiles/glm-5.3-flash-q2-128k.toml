@@ -34,8 +34,8 @@ batch_size = 2048
 # A 2048 micro-batch leaves the MTP draft context 1.4 GiB short on the card.
 ubatch_size = 512
 # Thinking is always on: reasoning_effort in {low, high, max} through the
-# template, no enable_thinking switch. pi lists max as a level and oh-my-pi
-# rounds an unknown level up, so the efforts need no map change.
+# template, no enable_thinking switch. pi lists max as a level, so the
+# efforts need no map change.
 reasoning_effort = "high"
 reasoning_efforts = ["low", "high", "max"]
 thinking_toggle = false

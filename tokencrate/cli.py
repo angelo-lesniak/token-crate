@@ -126,7 +126,7 @@ PROFILES = Flag("a comma-separated list of profile ids", bool)
 WEIGHTS = Flag("a comma-separated list of weights names", bool)
 POSITIVE = Flag("a positive integer", POSITIVE_INTEGER_RE.fullmatch)
 PORT = Flag("a port from 1 to 65535", partial(env.validate_port, label="--port"))
-AGENT = Flag("pi or omp", agenthome.AGENTS.__contains__)
+AGENT = Flag("pi", agenthome.AGENTS.__contains__)
 FEATURES = Flag("a comma-separated list of features (or an empty string)")
 SKILLS = Flag("a comma-separated list of skills, each <skill> or <source>/<skill> (or an empty string)")
 UI = Flag("a UI name", bool)
@@ -375,15 +375,13 @@ def run_doctor(context: Context, profile: str, facts: doctor.HostFacts | None = 
     )
 
 
-def apply_stack(context: Context, options: Options, agent: str) -> Options:
+def apply_stack(context: Context, options: Options) -> Options:
     """The options with `--stack` expanded to the `--features`,
     `--skill-sets`, and `--skills` it stands for. Combined with any of
     them it is refused, so neither the stack nor a flag is dropped
     silently."""
     if "--stack" not in options:
         return options
-    if agent != "pi":
-        raise TokenCrateError(session.STACK_IS_PI_ONLY)
     given = [flag for flag in ("--features", "--skills", "--skill-sets") if flag in options]
     if given:
         raise TokenCrateError(
@@ -471,13 +469,7 @@ def cmd_smoke(context: Context, options: Options, _names: list[str]) -> int:
 def cmd_agent_check(context: Context, options: Options, _names: list[str]) -> int:
     ports = publish.parse(options.get("--publish", []))
     agent = options["--agent"]
-    options = apply_stack(context, options, agent)
-    if "--features" in options and agent != "pi":
-        raise TokenCrateError(session.FEATURES_ARE_PI_ONLY)
-    if "--ui" in options and agent != "pi":
-        raise TokenCrateError(session.UI_IS_PI_ONLY)
-    if agent != "pi":
-        require_model_server(context.settings, f"smoke --agent {agent}", "check pi with: smoke --agent pi")
+    options = apply_stack(context, options)
     engine = engines.detect(context.settings)
     return agents.agent_check(
         context.settings,
@@ -536,17 +528,9 @@ def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
     [agent] = names
     ports = publish.parse(options.get("--publish", []))
     if agent not in agenthome.AGENTS:
-        raise TokenCrateError(f"unsupported agent: {agent} (choose pi or omp)")
-    options = apply_stack(context, options, agent)
-    if "--features" in options and agent != "pi":
-        raise TokenCrateError(session.FEATURES_ARE_PI_ONLY)
-    if "--cloud" in options and agent != "pi":
-        raise TokenCrateError(session.CLOUD_IS_PI_ONLY)
-    if "--memory" in options and agent != "pi":
-        raise TokenCrateError(session.MEMORY_IS_PI_ONLY)
+        raise TokenCrateError(f"unknown agent: {agent} (the agent is pi)")
+    options = apply_stack(context, options)
     settings = context.settings
-    if agent != "pi":
-        require_model_server(settings, f"agent {agent}", "oh-my-pi takes no cloud keys; use agent pi --cloud anthropic")
     require_cloud(settings, "agent pi", options)
     return agents.run_agent(
         settings,
@@ -601,7 +585,7 @@ def cmd_ui(context: Context, options: Options, names: list[str]) -> int:
     ports = publish.parse(options.get("--publish", []))
     settings = context.settings
     require_cloud(settings, f"ui {names[0]}", options)
-    options = apply_stack(context, options, "pi")
+    options = apply_stack(context, options)
     return uis.start(
         settings,
         engines.detect(settings),
@@ -775,7 +759,7 @@ COMMANDS = (
     ),
     Command(
         "smoke --agent",
-        "<pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] "
+        "pi [--profile id] [--stack name] [--features names] [--ui name] "
         "[--skills names] [--skill-sets names] [--egress all|report|<allowlists,features,hosts>] [--no-peers] "
         "[--publish ports]",
         "Prove from inside an agent container what is reachable: only the model, or with --egress also the routes out "
@@ -803,21 +787,21 @@ COMMANDS = (
     ),
     Command(
         "stats",
-        "[--since when] [--agent <pi|omp>]",
+        "[--since when] [--agent pi]",
         "Summarize token usage and context sizes from the retained agent transcripts and save a report.",
         {"--since": SINCE, "--agent": AGENT},
         cmd_stats,
     ),
     Command(
         "stats --serve",
-        "[--port port] [--since when] [--agent <pi|omp>]",
+        "[--port port] [--since when] [--agent pi]",
         "Serve the stats page on loopback and re-read the transcripts on each refresh (Ctrl-C stops it).",
         {"--serve": SWITCH, "--port": PORT, "--since": SINCE, "--agent": AGENT},
         cmd_stats_serve,
     ),
     Command(
         "transcripts",
-        "[--dir path] [--agent <pi|omp>] [--since when] [--follow]",
+        "[--dir path] [--agent pi] [--since when] [--follow]",
         "Print the retained agent transcripts, one line per prompt, answer, tool call, and failure; "
         "--follow keeps printing what the agents write (Ctrl-C stops it).",
         {"--dir": DIRECTORY, "--agent": AGENT, "--since": SINCE, "--follow": SWITCH},
@@ -825,13 +809,13 @@ COMMANDS = (
     ),
     Command(
         "agent",
-        "<pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] "
+        "pi [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] "
         "[--dir path] [--egress all|report|<allowlists,features,hosts>] "
         "[--cloud [all|report|<allowlists,features,hosts>]] [--no-peers] [--memory project|global] "
         "[--publish ports] [-- args]",
         "Open a coding agent in the current (or named) project directory; --egress names the hosts it reaches; "
-        "--cloud (pi only) mounts LLM_CLOUD_KEYS_FILE; --no-peers leaves the network of the other sessions; "
-        "--memory (pi only) keeps the memory features' store for the project or for all projects; "
+        "--cloud mounts LLM_CLOUD_KEYS_FILE; --no-peers leaves the network of the other sessions; "
+        "--memory keeps the memory features' store for the project or for all projects; "
         "--publish publishes ports of the session on 127.0.0.1.",
         {
             "--profile": PROFILE,

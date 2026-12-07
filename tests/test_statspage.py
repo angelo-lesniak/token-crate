@@ -293,18 +293,20 @@ class StatsPageTests(unittest.TestCase):
         page = statspage.html(stats.read_sessions(self.agents_dir))
         self.assertIn("<title>TokenCrate stats</title>", page)
         self.assertNotIn("http-equiv", page)  # the saved page never self-reloads
-        # The chart: the inlined library, its mount, a legend, and one
-        # aligned series per agent in the data island.
+        # The chart: the inlined library, its mount, and one aligned series
+        # per agent in the data island; one series needs no legend, the
+        # caption names it.
         self.assertIn("uPlot.js", page)
         self.assertIn('<div id="ecdf" role="img" tabindex="0"', page)
-        self.assertIn('<div class="legend">', page)
+        self.assertNotIn('<div class="legend">', page)
+        self.assertIn("<figcaption>How many requests would fit in a context of a given size (pi)</figcaption>", page)
         data = island(page)
-        self.assertEqual([series["label"] for series in data["series"]], ["pi", "omp"])
-        self.assertEqual([series["slot"] for series in data["series"]], [1, 2])
+        self.assertEqual([series["label"] for series in data["series"]], ["pi"])
+        self.assertEqual([series["slot"] for series in data["series"]], [1])
         # The tables carry the same cells as the Markdown report, in scroll
         # regions with column headers, and whole numbers get separators.
         self.assertIn("<tr><td>pi</td>", page)
-        self.assertIn('<td class="n">2</td><td class="n">4</td><td class="n">0</td><td class="n">0s</td>', page)
+        self.assertIn('<td class="n">3</td><td class="n">6</td><td class="n">1</td><td class="n">4m 00s</td>', page)
         self.assertIn('<div class="scroll" role="region" tabindex="0" aria-label="Sessions">', page)
         self.assertIn('<th class="n" scope="col"><button type="button">Sessions</button></th>', page)
         self.assertIn('<td class="n">16,500</td>', page)
@@ -327,16 +329,17 @@ class StatsPageTests(unittest.TestCase):
         filtered = statspage.html(
             stats.read_sessions(self.agents_dir, stats.Filter(agent="pi")), selection=stats.Filter(agent="pi")
         )
-        self.assertIn("2 sessions, 4 requests, agent pi, all time; none in the last 24 h</p>", filtered)
-        # Section navigation, sortable headers, the total row as a footer,
-        # the share meters, and monospace model cells.
+        self.assertIn("3 sessions, 6 requests, agent pi, all time; none in the last 24 h</p>", filtered)
+        # Section navigation, sortable headers, the share meters, and
+        # monospace model cells.
         self.assertIn('<nav><a href="#context">Context</a><a href="#profile-fit">Profile fit</a>', page)
         self.assertIn('<a href="#definitions">Definitions</a></nav>', page)
         self.assertIn('<h2 id="definitions">Definitions</h2>', page)
         self.assertIn('<h2 id="providers-and-models">', page)
         self.assertIn('<th scope="col"><button type="button">Agent</button></th>', page)
-        self.assertIn("<tfoot><tr><td>all</td>", page)
-        self.assertIn('<td class="n share" style="--share: 74%">74%</td>', page)
+        # One agent: its Requests row is the total, with no `all` footer.
+        self.assertNotIn("<tfoot>", page)
+        self.assertIn('<td class="n share" style="--share: 59%">59%</td>', page)
         self.assertIn('<td class="mono">acme/model/x</td>', page)
         self.assertNotIn('<td class="mono"><script>', statspage.html([make_session("<script>alert(1)</script>")]))
         self.assertIn('<td>openrouter</td><td class="mono">acme/model/x</td>', page)

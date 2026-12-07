@@ -4,10 +4,9 @@
 The setup copies the fixture weights and profiles into config/, fetches
 the shipped skill sources, and runs `up` (which waits for the default
 profile). The checks run the smoke and bench probes (which swap the loaded
-model between the two fixture profiles), the agent check and a prompt for
-each agent (pi for every shipped toolchain selection), the thinking-level
-check, and the home lifecycle of both agents and pi-web on the
-images the run builds. `down`, the removal of the fixture copies, reports,
+model between the two fixture profiles), the agent check and a pi prompt
+for every shipped toolchain selection, the thinking-level check, and the
+home lifecycle of pi and pi-web on the images the run builds. `down`, the removal of the fixture copies, reports,
 and scratch homes follow; the model files and images stay for the next
 run. It needs a container engine and network access (the pinned images,
 0.4 GB of model files on the first run, github.com for the skill sources) and
@@ -72,9 +71,7 @@ SELECTION_JOBS = {
 # A prompt the agent never answers has nothing to wake it: a lost model
 # response leaves the process in its event loop with no request open, and
 # the agent has no timeout of its own. The bound is generous because the
-# fixture models run on the CPU. oh-my-pi's cold prompt on ci-small takes
-# over ten minutes there, so only the concurrent clients test prompts it,
-# with its own bound.
+# fixture models run on the CPU.
 PROMPT_TIMEOUT = float(os.environ.get("PROMPT_TIMEOUT", "600"))
 HOME = HOME_IN_CONTAINER
 README_TEXT = "# Integration project\n\nA scratch project for the agent checks.\n"
@@ -182,7 +179,7 @@ class IntegrationTests(unittest.TestCase):
         still being processed)."""
         output = error.output or b""
         print(output.decode("utf-8", "replace") if isinstance(output, bytes) else output, flush=True)
-        for service in ("agent-pi", "agent-omp"):
+        for service in ("agent-pi",):
             found = self.engine.command(
                 "ps", "-q", "--filter", f"label={engines.SERVICE_LABEL}={service}", capture=True, check=False
             )
@@ -231,9 +228,6 @@ class IntegrationTests(unittest.TestCase):
         for selection in selections():
             with self.subTest(agent="pi", features=selection):
                 tokencrate("smoke", "--agent", "pi", "--features", selection)
-
-    def test_omp_check_passes(self) -> None:
-        tokencrate("smoke", "--agent", "omp")
 
     def test_pi_runs_each_selection(self) -> None:
         for selection in selections():
@@ -309,9 +303,6 @@ class IntegrationTests(unittest.TestCase):
     def test_home_lifecycle_pi(self) -> None:
         self.home_lifecycle("pi")
 
-    def test_home_lifecycle_omp(self) -> None:
-        self.home_lifecycle("omp")
-
     def test_home_lifecycle_pi_web(self) -> None:
         self.home_lifecycle("pi", ui="pi-web")
 
@@ -346,8 +337,7 @@ class IntegrationTests(unittest.TestCase):
             )
             service_name, compose_profiles, port = "agent-ui", ("ui",), entry.ui.port
         else:
-            if agent == "pi":
-                extra.update(session.render_image(settings, session.selected_features(settings, None)))
+            extra.update(session.render_image(settings, session.selected_features(settings, None)))
             service_name, compose_profiles, port = f"agent-{agent}", (f"agent-{agent}",), None
         engine.compose("build", service_name, compose_profiles=compose_profiles, **extra)
         rendered = engine.compose("config", compose_profiles=compose_profiles, capture=True, **extra)
@@ -392,13 +382,13 @@ class IntegrationTests(unittest.TestCase):
             return run("exec", cid, "bash", "-ec", script, timeout=30)
 
         def fixture(cid: str) -> None:
-            runtime = ["bun", "run", "-"] if agent == "omp" else ["node", "--input-type=module"]
             print(
                 run(
                     "exec",
                     "-i",
                     cid,
-                    *runtime,
+                    "node",
+                    "--input-type=module",
                     input=(FIXTURES / "home-lifecycle/sessions.mjs").read_text(),
                     timeout=90,
                 ),
@@ -410,7 +400,7 @@ class IntegrationTests(unittest.TestCase):
             A UI daemon listens on the container's address on its network,
             not on loopback, so the probe tries each address of the
             container's own name."""
-            script = f"test -f {HOME}/.{agent}/agent/models.{'json' if agent == 'pi' else 'yml'}"
+            script = f"test -f {HOME}/.{agent}/agent/models.json"
             if ui:
                 # Loopback first: a container without a network (this
                 # fixture) resolves nothing, and an unbounded lookup would
@@ -453,24 +443,22 @@ class IntegrationTests(unittest.TestCase):
             check(first)
             print(execute(first, f"du -sk {HOME}"), flush=True)
             execute(first, f"touch {HOME}/planted; mkdir -p {HOME}/.cache; touch {HOME}/.cache/unlisted")
-            if agent == "pi":
-                execute(
-                    first,
-                    f"node -e \"const fs=require('fs'),p='{HOME}/.pi/agent/settings.json',"
-                    "s=JSON.parse(fs.readFileSync(p));s.lifecycleMarker=true;"
-                    'fs.writeFileSync(p,JSON.stringify(s));"',
-                )
+            execute(
+                first,
+                f"node -e \"const fs=require('fs'),p='{HOME}/.pi/agent/settings.json',"
+                "s=JSON.parse(fs.readFileSync(p));s.lifecycleMarker=true;"
+                'fs.writeFileSync(p,JSON.stringify(s));"',
+            )
             for relative in retained:
                 execute(first, f"echo retained > {HOME}/{relative}/lifecycle-marker")
             compose("up", "--no-build", "--detach", "peer")
             other = container("peer")
             # The peer runs no UI launcher, so it only needs the generated config.
-            execute(other, f"for i in {{1..100}}; do test -f {HOME}/.{agent}/agent/models.* && break; sleep .1; done")
+            execute(other, f"for i in {{1..100}}; do test -f {HOME}/.pi/agent/models.json && break; sleep .1; done")
             absent(other, "planted", ".pi-web/lifecycle-marker")
             fixture(other)
-            if agent == "pi":
-                self.assertNotIn("lifecycleMarker", settings_json(other))
-                self.assertIn("lifecycleMarker", settings_json(first))
+            self.assertNotIn("lifecycleMarker", settings_json(other))
+            self.assertIn("lifecycleMarker", settings_json(first))
             run("stop", "--time", "2", other)
             for action in ("restart", "recreate"):
                 if action == "restart":
@@ -481,8 +469,7 @@ class IntegrationTests(unittest.TestCase):
                     first = container("first")
                 check(first)
                 absent(first, ".cache/unlisted")
-                if agent == "pi":
-                    self.assertNotIn("lifecycleMarker", settings_json(first))
+                self.assertNotIn("lifecycleMarker", settings_json(first))
                 for relative in retained:
                     self.assertEqual(
                         execute(first, f"cat {HOME}/{relative}/lifecycle-marker"), "retained", (action, relative)
@@ -499,10 +486,8 @@ class IntegrationTests(unittest.TestCase):
 # names its job here, so a new test cannot drop out of CI unnoticed.
 CI_JOBS = {
     "test_agent_checks_pass": ("features-a", "features-b"),
-    "test_omp_check_passes": ("clients",),
     "test_concurrent_clients": ("clients",),
     "test_home_lifecycle_pi": ("clients",),
-    "test_home_lifecycle_omp": ("clients",),
     "test_home_lifecycle_pi_web": ("clients",),
     "test_pi_runs_each_selection": ("features-a", "features-b"),
     "test_probes_swap_the_loaded_model": ("probes",),

@@ -4,8 +4,8 @@
 LLM_AGENTS_DIR (the same paths `agenthome.PERSISTENT_DIRECTORIES` binds
 into the containers) and reads usage numbers and metadata from every
 transcript entry: token counts, provider and model names, stop reasons,
-tool names and error flags, and the per-message timings oh-my-pi writes
-and pi writes with the `metrics` feature. Message content, session
+tool names and error flags, and the per-message timings pi writes with
+the `metrics` feature. Message content, session
 names, and working-directory paths stay out of the records. Transcripts
 are agent output, so the reader stays defensive: a file is checked
 through the descriptor it is then read from, and only a regular file
@@ -39,7 +39,7 @@ TOKEN_LIMIT = 2**53
 # An entry's ISO timestamp is at most this long before it is parsed, so a
 # hostile string never reaches the parser (whose error names the input).
 TIMESTAMP_LIMIT = 40
-# A thinking level as pi and oh-my-pi spell them (off, low, xhigh ...).
+# A thinking level as pi spells it (off, low, xhigh ...).
 LEVEL_RE = re.compile(r"[a-z]{1,16}")
 # `--since`: a duration back from now, or an ISO date or date-time.
 DURATION_RE = re.compile(r"([1-9][0-9]{0,5})([mhdw])")

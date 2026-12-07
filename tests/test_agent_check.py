@@ -75,6 +75,13 @@ case "$*" in
 esac
 exit 2
 """
+# `unshare -U true`: refused, as the seccomp profile has it, unless
+# FAKE_USERNS is set.
+STUB_UNSHARE = """#!/bin/sh
+[ -n "${FAKE_USERNS:-}" ] && exit 0
+echo "unshare: unshare failed: Operation not permitted" >&2
+exit 1
+"""
 RELAY = "10.89.7.2"
 # A session with a route out of its own, as compose/agent-egress.yaml and the wrapper set it up.
 EGRESS = {"TOKENCRATE_EGRESS": "1", "TOKENCRATE_CHECK_ACCESS": "all"}
@@ -95,17 +102,25 @@ class AgentCheckTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        for name, body in (("timeout", STUB_TIMEOUT), ("curl", STUB_CURL), ("getent", STUB_GETENT)):
+        stubs = (("timeout", STUB_TIMEOUT), ("curl", STUB_CURL), ("getent", STUB_GETENT), ("unshare", STUB_UNSHARE))
+        for name, body in stubs:
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         self.home = self.tmp / "home"
         (self.home / ".agents" / "skills").mkdir(parents=True)
+        # What the entrypoint seeds for pi with no feature selected.
+        (self.home / ".pi" / "agent").mkdir(parents=True)
+        (self.home / ".pi" / "agent" / "settings.json").write_text('{"packages": []}')
+        (self.home / ".pi" / "agent" / "AGENTS.md").write_text("tools note\n")
+        self.no_checks = self.tmp / "no-checks"
+        self.no_checks.mkdir()
 
     def run_check(self, **extra: str) -> str:
         env = {
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "HOME": str(self.home),
-            "TOKENCRATE_AGENT": "omp",
+            "TOKENCRATE_AGENT": "pi",
+            "TOKENCRATE_CHECKS_DIR": str(self.no_checks),
             "TOKENCRATE_PROJECT_DIR": str(self.tmp),
             "TOKENCRATE_UI_TARGETS": "agent-ui-custom:8504 10.89.1.20:8504",
         }
@@ -153,7 +168,7 @@ class AgentCheckTests(unittest.TestCase):
         # a session must never reach stays a failure, which is the only
         # reason to run the check with egress.
         lines = self.run_check(**EGRESS, FAKE_GATEWAY="open")
-        self.assertIn("== TokenCrate agent container check (omp, --egress all) ==", lines)
+        self.assertIn("== TokenCrate agent container check (pi, --egress all) ==", lines)
         self.assertIn("[ok] the routing table has a default route (expected with --egress all)", lines)
         self.assertIn("[fail] the container reached browser UI 10.89.1.20:8504", lines)
         # An egress session is not on the agents network: the gateway probe
@@ -242,16 +257,14 @@ class AgentCheckTests(unittest.TestCase):
         (checks / "good").write_text('echo "starting"\ntest -d "$CHECK_DIR"\necho "tool 1.0 answers --version"\n')
         (checks / "bad").write_text('echo "the tool is missing" >&2\nfalse\n')
         (checks / "silent").write_text("false\n")
-        (self.home / ".pi" / "agent").mkdir(parents=True)
-        (self.home / ".pi" / "agent" / "settings.json").write_text('{"packages": []}')
-        lines = self.run_check(TOKENCRATE_AGENT="pi", TOKENCRATE_CHECKS_DIR=str(checks))
+        lines = self.run_check(TOKENCRATE_CHECKS_DIR=str(checks))
         self.assertIn("[ok] good: tool 1.0 answers --version", lines)
         self.assertIn("[fail] bad: the tool is missing", lines)
         self.assertIn("[fail] silent: the check script failed without output", lines)
         self.assertNotIn("starting", lines)
         # The checks prove what a feature does with no route out; an egress
         # run has one and skips them.
-        egress = self.run_check(TOKENCRATE_AGENT="pi", TOKENCRATE_CHECKS_DIR=str(checks), **EGRESS)
+        egress = self.run_check(TOKENCRATE_CHECKS_DIR=str(checks), **EGRESS)
         self.assertNotIn("good:", egress)
 
     def test_no_port_forwarder_may_be_reachable(self) -> None:
@@ -271,7 +284,8 @@ class AgentCheckTests(unittest.TestCase):
         env = {
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "HOME": str(self.home),
-            "TOKENCRATE_AGENT": "omp",
+            "TOKENCRATE_AGENT": "pi",
+            "TOKENCRATE_CHECKS_DIR": str(self.no_checks),
             "TOKENCRATE_PROJECT_DIR": str(self.tmp),
             "TOKENCRATE_PUBLISH": f"47000:{port}",
         }
@@ -304,7 +318,7 @@ class AgentCheckTests(unittest.TestCase):
 
     def test_a_filtered_session_reaches_out_only_through_its_proxy(self) -> None:
         lines = self.run_check(TOKENCRATE_JUDGE_URL=f"http://{RELAY}:8081", FAKE_SERVE=":8081/health", **FILTERED)
-        self.assertIn("== TokenCrate agent container check (omp, filtered egress) ==", lines)
+        self.assertIn("== TokenCrate agent container check (pi, filtered egress) ==", lines)
         self.assertIn(f"[ok] the llama name points at the session proxy {RELAY}, which relays to the model", lines)
         self.assertIn("[ok] model endpoint is reachable: http://llama:8080", lines)
         self.assertIn("[ok] a connection that ignores the proxy fails: http://1.1.1.1/", lines)
@@ -352,7 +366,7 @@ class AgentCheckTests(unittest.TestCase):
     def test_report_mode_allows_names_but_refuses_addresses(self) -> None:
         report = {**FILTERED, "TOKENCRATE_CHECK_ACCESS": "report"}
         lines = self.run_check(FAKE_STATUS="503", **report)
-        self.assertIn("== TokenCrate agent container check (omp, --egress report) ==", lines)
+        self.assertIn("== TokenCrate agent container check (pi, --egress report) ==", lines)
         self.assertIn("[ok] tokencrate-check.invalid is not reached in report mode (503)", lines)
         self.assertIn("[fail] the proxy answered 503 instead of 403 for an IPv4 literal", lines)
         self.assertIn("[ok] the proxy refuses an IPv4 literal (403)", self.run_check(**report))
@@ -392,7 +406,7 @@ class AgentCheckTests(unittest.TestCase):
             FAKE_SERVE=":8081/health hindsight:8888",
             **relay,
         )
-        self.assertIn("== TokenCrate agent container check (omp, --no-peers) ==", lines)
+        self.assertIn("== TokenCrate agent container check (pi, --no-peers) ==", lines)
         self.assertIn(f"[ok] the llama name points at the session proxy {RELAY}", lines)
         self.assertIn(f"[ok] the judge answers through the session proxy: http://{RELAY}:8081", lines)
         self.assertIn(f"[ok] the memory server answers: http://hindsight:8888 ({RELAY})", lines)
@@ -442,7 +456,7 @@ class AgentCheckTests(unittest.TestCase):
             "FAKE_LLAMA": RELAY,
         }
         lines = self.run_check(TOKENCRATE_JUDGE_URL=f"http://{RELAY}:8081", FAKE_SERVE=":8081/health", **session)
-        self.assertIn("== TokenCrate agent container check (omp, --no-peers) ==", lines)
+        self.assertIn("== TokenCrate agent container check (pi, --no-peers) ==", lines)
         self.assertIn(f"[ok] the llama name points at the session proxy {RELAY}", lines)
         self.assertIn(f"[ok] the judge answers through the session proxy: http://{RELAY}:8081", lines)
         for target in ("tokencrate-agent-0a1b:9", "10.89.0.12:9"):
@@ -499,10 +513,17 @@ class AgentCheckTests(unittest.TestCase):
         checks = self.tmp / "checks"
         checks.mkdir()
         (checks / "good").write_text('echo "tool 1.0 answers --version"\n')
-        (self.home / ".pi" / "agent").mkdir(parents=True)
-        (self.home / ".pi" / "agent" / "settings.json").write_text('{"packages": []}')
-        lines = self.run_check(TOKENCRATE_AGENT="pi", TOKENCRATE_CHECKS_DIR=str(checks), **FILTERED)
+        lines = self.run_check(TOKENCRATE_CHECKS_DIR=str(checks), **FILTERED)
         self.assertIn("[ok] good: tool 1.0 answers --version", lines)
+
+    def test_a_user_namespace_means_the_seccomp_profile_is_not_in_force(self) -> None:
+        refused = self.run_check()
+        self.assertIn("[ok] no user namespace can be created (unshare -U): the seccomp profile is in force", refused)
+        created = self.run_check(FAKE_USERNS="1")
+        message = "[fail] a user namespace can be created (unshare -U): the seccomp profile is not in force"
+        self.assertIn(message, created)
+        count = re.compile(r"completed with (\d+) failure")
+        self.assertEqual(int(count.search(created)[1]), int(count.search(refused)[1]) + 1)
 
 
 if __name__ == "__main__":

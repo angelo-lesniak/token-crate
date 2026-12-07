@@ -14,10 +14,6 @@ services:
     networks: !override [session]
     environment:
       TOKENCRATE_JUDGE_URL: ""
-  agent-omp:
-    networks: !override [session]
-    environment:
-      TOKENCRATE_JUDGE_URL: ""
   agent-ui:
     networks: !override [ui, session]
 

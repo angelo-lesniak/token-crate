@@ -351,8 +351,6 @@ are not safe. On a profile with one slot, their requests queue.
 
 The defining files are
 [`config/agents/pi/settings.json`](../config/agents/pi/settings.json),
-[`config/agents/omp/config.yml`](../config/agents/omp/config.yml),
-`config/agents/omp/AGENTS.md` (oh-my-pi's global context),
 [`services/agents/entrypoint.sh`](../services/agents/entrypoint.sh), and
 the agent volumes in `compose.yaml`. Edit them to change the next
 container's defaults; TokenCrate has no separate input for private agent

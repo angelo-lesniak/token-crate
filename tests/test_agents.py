@@ -210,10 +210,6 @@ class ProjectDirectoryTests(unittest.TestCase):
         session.prepare_mountpoints(home, "pi", ".custom-ui")
         self.assertTrue((home / ".custom-ui").is_dir())
         self.assertFalse((home / ".pi-web").exists(), "only the started UI's state directory is created")
-        omp_home = self.scratch.storage / "agents" / "omp" / "project-x"
-        session.prepare_mountpoints(omp_home, "omp")
-        for relative in agenthome.PERSISTENT_DIRECTORIES["omp"]:
-            self.assertTrue((omp_home / relative).is_dir(), relative)
         # A link anywhere on the way would send the mount elsewhere.
         os.rename(home / ".pi/agent/sessions", home / "sessions-aside")
         os.symlink(self.scratch.project, home / ".pi/agent/sessions")
@@ -254,7 +250,6 @@ class ProjectDirectoryTests(unittest.TestCase):
         self.assertTrue(home.name.startswith("project-"))
         self.assertEqual(home, session.agent_home_directory(settings, "pi", Path("/projects/src/project")))
         self.assertNotEqual(home, session.agent_home_directory(settings, "pi", Path("/projects/other/project")))
-        self.assertNotEqual(home, session.agent_home_directory(settings, "omp", Path("/projects/src/project")))
 
 
 class CloudKeysFileTests(unittest.TestCase):
@@ -476,7 +471,7 @@ class LaunchTests(unittest.TestCase):
         # Off the internal networks the name `llama` could resolve outside;
         # the llama overlay makes it a hosts entry with this address.
         with contextlib.redirect_stderr(io.StringIO()):
-            launch = session.plan(self.settings, self.engine, None, "omp", "", self.scratch.project, egress="all")
+            launch = session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project, egress="all")
         launch.run(self.engine, "tokencrate-agent-000000000000")
         self.engine.network_address.assert_called_once_with("llama-forward-id", "default")
         compose = self.engine.compose.call_args.kwargs
@@ -484,7 +479,7 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(compose["TOKENCRATE_LLAMA_ADDRESS"], LLAMA_ADDRESS)
         # Offline the name resolves on the internal networks alone.
         self.engine.network_address.reset_mock()
-        launch = session.plan(self.settings, self.engine, None, "omp", "", self.scratch.project)
+        launch = session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project)
         launch.run(self.engine, "tokencrate-agent-000000000000")
         self.engine.network_address.assert_not_called()
         self.assertEqual(self.engine.compose.call_args.kwargs["overlays"], ())
@@ -499,7 +494,7 @@ class LaunchTests(unittest.TestCase):
                     contextlib.redirect_stderr(io.StringIO()),
                     self.assertRaisesRegex(TokenCrateError, "llama service has no IPv4 address on the default"),
                 ):
-                    session.plan(self.settings, self.engine, None, "omp", "", self.scratch.project, egress="all")
+                    session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project, egress="all")
 
     def test_without_a_model_server_a_route_out_asks_for_no_llama_address(self) -> None:
         settings = env.load(self.scratch.root, self.scratch.environment(LLM_MODEL_SERVER="false"))
@@ -682,9 +677,9 @@ class RenderNodeTests(unittest.TestCase):
                 "other, and the model's memory (GTT on an integrated GPU) leaves less for rendering.\n",
                 stderr.getvalue(),
             )
-            # oh-my-pi has no features, so it never asks.
+            # No feature selected, so nothing asks.
             with mock.patch("tokencrate.session.render_node", return_value="") as found:
-                launch = session.plan(settings, engine, None, "omp", "", self.scratch.project)
+                launch = session.plan(settings, engine, None, "pi", "", self.scratch.project, feature_names="")
             found.assert_called_once_with([])
             self.assertEqual(launch.render_node, "")
 
@@ -706,7 +701,7 @@ class JudgeAddressTests(unittest.TestCase):
         prepared.start()
         self.addCleanup(prepared.stop)
 
-    def judge_arguments(self, *, server: str = "true", features: str = "judge", agent: str = "pi", **options) -> list:
+    def judge_arguments(self, *, server: str = "true", features: str = "judge", **options) -> list:
         settings = env.load(
             self.scratch.root,
             self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_JUDGE_SERVER=server),
@@ -716,10 +711,10 @@ class JudgeAddressTests(unittest.TestCase):
                 settings,
                 self.engine,
                 None,
-                agent,
+                "pi",
                 "",
                 self.scratch.project,
-                feature_names=features if agent == "pi" else None,
+                feature_names=features,
                 **options,
             )
         launch.run(self.engine, "tokencrate-agent-000000000000")
@@ -743,7 +738,6 @@ class JudgeAddressTests(unittest.TestCase):
         for change, expected_engine_call in (
             ({"server": "false"}, False),
             ({"features": "coding"}, False),
-            ({"agent": "omp"}, False),
             ({}, True),
         ):
             with self.subTest(change=change):
@@ -946,11 +940,8 @@ class MemorySessionTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "is a symbolic link"):
             session.plan(settings, self.engine, None, "pi", "", project, feature_names="memory", memory="project")
 
-    def test_the_cli_takes_a_scope_and_refuses_memory_for_omp(self) -> None:
+    def test_the_cli_takes_a_scope(self) -> None:
         project = str(self.scratch.project)
-        refused = self.scratch.run("agent", "omp", "--dir", project, "--memory", "project")
-        self.assertEqual(refused.returncode, 1)
-        self.assertIn(session.MEMORY_IS_PI_ONLY, refused.stderr)
         refused = self.scratch.run("agent", "pi", "--dir", project, "--memory", "everything")
         self.assertIn("--memory requires project or global", refused.stderr)
 
@@ -1067,11 +1058,6 @@ class CloudSessionTests(unittest.TestCase):
         self.expect_failure("no cloud keys file at", "ui", "pi-web", "--dir", self.project, "--cloud", "all")
         self.expect_failure("--cloud is only valid with agent or ui", "bench", "--cloud")
         self.expect_failure("--egress is only valid with smoke --agent, agent, or ui", "bench", "--egress")
-        # oh-my-pi reads provider settings from the project's .env files;
-        # refused before the file is looked at.
-        refused = self.run_cli("agent", "omp", "--profile", self.PROFILE, "--dir", self.project, "--cloud")
-        self.assertEqual(refused.returncode, 1)
-        self.assertIn("--cloud applies to pi only", refused.stderr)
 
     def test_a_cloud_ui_mounts_the_keys_file_into_the_ui_container_alone(self) -> None:
         # The same run arguments as a terminal session, on the UI container's
@@ -1623,7 +1609,7 @@ class SessionProxyTests(unittest.TestCase):
         self.engine.remove_network.assert_called_once_with("session-agent-check-own")
         self.engine.compose.reset_mock()
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            agents.agent_check(self.settings, self.engine, None, "omp", "", ui_targets="", no_peers=True)
+            agents.agent_check(self.settings, self.engine, None, "pi", "", ui_targets="", no_peers=True)
         self.assertIn("TOKENCRATE_CHECK_NO_PEERS=1", self.engine.compose.call_args.args)
         self.assertIn("TOKENCRATE_CHECK_ACCESS=offline", self.engine.compose.call_args.args)
 

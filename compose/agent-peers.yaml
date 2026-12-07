@@ -5,5 +5,3 @@
 services:
   agent-pi:
     networks: [filtered]
-  agent-omp:
-    networks: [filtered]

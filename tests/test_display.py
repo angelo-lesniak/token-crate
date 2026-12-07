@@ -27,7 +27,7 @@ class DisplayViewTests(unittest.TestCase):
             container("tokencrate-ui-forward-pi-web", "ui-forward"),
             container("tokencrate-llama-1", "llama"),
             container("tokencrate-agent-0a1b2c3d4e5f", "agent-pi"),
-            container("tokencrate-agent-omp", "agent-omp"),
+            container("tokencrate-proxy-agent-0a1b2c3d4e5f", "session-proxy"),
         )
         self.assertEqual(display.agent_containers(engine), ["tokencrate-agent-0a1b2c3d4e5f", "tokencrate-ui-pi-web"])
 

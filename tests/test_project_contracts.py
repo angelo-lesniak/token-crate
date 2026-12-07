@@ -34,7 +34,7 @@ from tokencrate.env import PIN_KEYS
 # The pinned keys come from the package; none may grow a duplicate default
 # in a Dockerfile or Compose file. Host-side inputs are not image build inputs.
 BUILD_PIN_KEYS = set(PIN_KEYS) - {"CUDA_MIN_DRIVER_MAJOR"}
-AGENT_SERVICES = ("agent-pi", "agent-omp")
+AGENT_SERVICES = ("agent-pi",)
 # Docker's default seccomp profile, which every agent container loads on
 # both engines: byte-for-byte seccomp/default.json of
 # https://github.com/moby/profiles at tag seccomp/v0.3.0 (Apache-2.0), the
@@ -81,7 +81,6 @@ SERVICE_KEYS = {
     "judge-forward": HARDENED_KEYS
     | {"image", "profiles", "restart", "sysctls", "ports", "environment", "volumes", "command"},
     "agent-pi": AGENT_KEYS,
-    "agent-omp": AGENT_KEYS,
     "agent-ui": AGENT_KEYS | {"labels", "command"},
     "ui-forward": HARDENED_KEYS | {"image", "profiles", "labels", "ports", "environment", "volumes", "command"},
     # Its ports are `run --publish` arguments, one per published port.
@@ -120,7 +119,6 @@ MOUNT_TARGETS = {
         "/etc/tokencrate/ui-config.json",
     },
     "agent-pi": AGENT_MOUNTS | {"/etc/tokencrate/agent-generated/models.json"},
-    "agent-omp": AGENT_MOUNTS | {"/etc/tokencrate/agent-generated/models.yml"},
     "agent-ui": AGENT_MOUNTS | {"/etc/tokencrate/agent-generated/models.json"},
     "ui-forward": {"/etc/tokencrate/ui-forward.js"},
     "port-forward": {"/etc/tokencrate/port-forward.js"},
@@ -702,7 +700,6 @@ class ProjectContractTests(unittest.TestCase):
             # The route out, and no judge name with it.
             "compose/agent-egress.yaml": {
                 "agent-pi": {"networks", "environment"},
-                "agent-omp": {"networks", "environment"},
                 "agent-ui": {"networks", "labels", "environment"},
             },
             # One render node, and the group that opens it; the wrapper names both.
@@ -773,20 +770,19 @@ class ProjectContractTests(unittest.TestCase):
         # service builds the rendered Dockerfile's `agent` stage on top of
         # the static `pi` stage.
         agent = "pi" if name == "agent-ui" else name.removeprefix("agent-")
-        filename = "models.json" if agent == "pi" else "models.yml"
-        generated = find_mount(service, f"/etc/tokencrate/agent-generated/{filename}")
+        generated = find_mount(service, "/etc/tokencrate/agent-generated/models.json")
         self.assertIsNotNone(generated)
         self.assertTrue(generated["read_only"])
         # pi's list is chosen per start (session.prepare): the local one, or
         # the one without the local provider when LLM_MODEL_SERVER is false.
-        listed = f"${{TOKENCRATE_PI_MODEL_LIST:-{profiles.PI_MODEL_LIST.name}}}" if agent == "pi" else filename
+        listed = f"${{TOKENCRATE_PI_MODEL_LIST:-{profiles.PI_MODEL_LIST.name}}}"
         self.assertTrue(generated["source"].endswith(f"/build/agents/{agent}/{listed}"), generated["source"])
         self.assertEqual(profiles.PI_CLOUD_ONLY_LIST.parent, profiles.PI_MODEL_LIST.parent)
         self.assertIsNone(find_mount(service, "/etc/tokencrate/agent-generated"))
         self.assertIn(agent, agenthome.AGENTS, f"{name} is not an agent of agenthome.AGENTS")
         # The home is a per-container tmpfs. The retained directories are its
-        # only binds (both agents take their configuration from /etc/tokencrate
-        # through the entrypoint, which writes it into the home), and every
+        # only binds (pi takes its configuration from /etc/tokencrate through
+        # the entrypoint, which writes it into the home), and every
         # ancestor of a bind has an owned tmpfs of its own.
         home = HOME_IN_CONTAINER
         # The UI state directory is the UI's own; compose.yaml carries the
@@ -831,15 +827,11 @@ class ProjectContractTests(unittest.TestCase):
                     self.assertIn(str(parent), home_tmpfs, f"{name} mounts {target} below {parent} without a tmpfs")
         build = service.get("build") or {}
         rendered = "build/agents/pi/${TOKENCRATE_FEATURES_TAG:-unrendered}/Dockerfile"
-        expected = (rendered, "agent") if agent == "pi" else ("services/agents/Dockerfile", agent)
         built = (build.get("dockerfile"), build.get("target"))
-        self.assertEqual(built, expected, f"{name} must build {expected[1]} from {expected[0]}")
+        self.assertEqual(built, (rendered, "agent"), f"{name} must build agent from {rendered}")
         self.assertIn(f" AS {agent}\n", dockerfile, f"services/agents/Dockerfile must define the stage {agent}")
         environment = service.get("environment") or {}
         self.assertEqual(environment.get("TOKENCRATE_AGENT"), agent, f"{name} must set TOKENCRATE_AGENT={agent}")
-        # Without it oh-my-pi runs its bash tool as a login shell, which
-        # executes a ~/.profile written into the home during the session.
-        self.assertEqual(str(environment.get("PI_BASH_NO_LOGIN")), "1", f"{name} must set PI_BASH_NO_LOGIN=1")
 
     def test_the_dashboard_services_are_hardened_pinned_and_read_only(self) -> None:
         # The dashboard services are hardened like the rest, pull pinned
@@ -1157,16 +1149,6 @@ class ProjectContractTests(unittest.TestCase):
         # pi's `idle` default sends cache-refresh requests to a cloud
         # provider for up to 30 minutes after a run.
         self.assertEqual(pi_settings.get("cacheWarming"), "off", "config/agents/pi/settings.json must set cacheWarming")
-        omp = load_yaml("config/agents/omp/config.yml")
-        self.assertIs(
-            (omp.get("autolearn") or {}).get("enabled"), False, "config/agents/omp/config.yml must disable autolearn"
-        )
-        # omp asks the npm registry for its latest version unless this is off.
-        self.assertIs(
-            (omp.get("startup") or {}).get("checkUpdate"),
-            False,
-            "config/agents/omp/config.yml must set startup.checkUpdate",
-        )
 
     def test_a_ui_declares_its_port_once(self) -> None:
         # The wrapper passes the manifest port to the launcher and to the

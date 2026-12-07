@@ -173,7 +173,7 @@ process's port), until interrupted.
 
 ```text
 bin/tokencrate smoke [--profile id] [--basic]
-bin/tokencrate smoke --agent <pi|omp> [--profile id] [--stack name (pi only)] [--features names (pi only)] [--ui name (pi only)] [--skills names] [--skill-sets names] [--egress all|report|<allowlists,features,hosts>] [--no-peers] [--publish ports]
+bin/tokencrate smoke --agent pi [--profile id] [--stack name] [--features names] [--ui name] [--skills names] [--skill-sets names] [--egress all|report|<allowlists,features,hosts>] [--no-peers] [--publish ports]
 ```
 
 **Model checks:** without `--agent`, runs the API probes of
@@ -249,8 +249,8 @@ bash bin/tokencrate bench --profiles qwen3.8-27b-q4-mtp-2x128k,qwen3.8-27b-q4-mt
 ## stats
 
 ```text
-bin/tokencrate stats [--since when] [--agent <pi|omp>]
-bin/tokencrate stats --serve [--port port] [--since when] [--agent <pi|omp>]
+bin/tokencrate stats [--since when] [--agent pi]
+bin/tokencrate stats --serve [--port port] [--since when] [--agent pi]
 ```
 
 Summarizes the retained transcripts below `LLM_AGENTS_DIR` ([storage
@@ -300,7 +300,7 @@ bash bin/tokencrate stats --since 7d --agent pi
 ## transcripts
 
 ```text
-bin/tokencrate transcripts [--dir path] [--agent <pi|omp>] [--since when] [--follow]
+bin/tokencrate transcripts [--dir path] [--agent pi] [--since when] [--follow]
 ```
 
 Prints the retained transcripts below `LLM_AGENTS_DIR` one line per
@@ -332,7 +332,7 @@ bash bin/tokencrate transcripts --follow --since 30m
 ## agent
 
 ```text
-bin/tokencrate agent <pi|omp> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress all|report|<allowlists,features,hosts>] [--cloud [all|report|<allowlists,features,hosts>]] [--no-peers] [--memory project|global] [--publish ports] [-- args]
+bin/tokencrate agent pi [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress all|report|<allowlists,features,hosts>] [--cloud [all|report|<allowlists,features,hosts>]] [--no-peers] [--memory project|global] [--publish ports] [-- args]
 ```
 
 Opens a coding agent in a container with the project directory mounted

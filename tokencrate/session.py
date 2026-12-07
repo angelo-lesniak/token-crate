@@ -42,17 +42,6 @@ from .devices import DRI_DIRECTORY, DRM_CLASS
 from .engine import Engine
 from .env import CLOUD_ONLY_HINT, Settings
 
-# Refused by the `agent` and `smoke --agent` handlers before the pre-flight.
-FEATURES_ARE_PI_ONLY = "--features applies to pi only; oh-my-pi has no features"
-UI_IS_PI_ONLY = "--ui applies to pi only; a browser UI is built into the pi image"
-STACK_IS_PI_ONLY = "--stack applies to pi only; a stack names features, and oh-my-pi has no features"
-# oh-my-pi fills unset variables from the project's `.env` files, base URLs
-# included, so a project could send a key elsewhere; pi reads no such file.
-CLOUD_IS_PI_ONLY = (
-    "--cloud applies to pi only; oh-my-pi reads provider settings from the project's .env files, "
-    "which could redirect a key"
-)
-MEMORY_IS_PI_ONLY = "--memory applies to pi only; the memory features are pi features"
 # The keys need a route out; which one is the user's to name. One constant,
 # so the answer to whether --cloud alone should mean an allowlist changes
 # one place.
@@ -432,9 +421,8 @@ def make_bind_source(path: Path) -> None:
 
 def prepare_mountpoints(home: Path, agent: str, state: str | None = None) -> None:
     """Create the retained bind sources; nothing else in the host home is
-    mounted or touched. The home is readable by the calling user only:
-    transcripts carry what the session saw, keys an `agent --cloud`
-    session printed included."""
+    mounted or touched. The home is created with mode 0700 as hygiene;
+    the host user's own accounts are not a boundary (SECURITY.md)."""
     for relative in persistent_directories(agent, state):
         make_bind_source(home / relative)
     home.chmod(0o700)
@@ -443,7 +431,7 @@ def prepare_mountpoints(home: Path, agent: str, state: str | None = None) -> Non
 def memory_arguments(settings: Settings, home: Path, project: Path, scope: str, server: bool) -> tuple[str, ...]:
     """The `run` arguments of `agent pi --memory <scope>`: the pi-memory
     store bound from the project's home, or for `global` the one store of
-    every project, readable by the calling user only. With `server` the
+    every project (mode 0700, hygiene). With `server` the
     hindsight feature gets its bank (one per project home, or one for all) and
     the project's approval, without which it stays inert."""
     if scope == "project":
@@ -510,7 +498,7 @@ def prepare(
     knows, the skills, the llama service), the skills it lacks, fetched
     now, the directories its mounts need, with LLM_MODEL_SERVER false
     pi's model list without the local provider, the image its features
-    render, and the variables those add up to. `selected` is the pi selection (oh-my-pi has none); with `ui`, the
+    render, and the variables those add up to. `selected` is the pi selection; with `ui`, the
     start is that browser UI, whose state directory is mounted
     too."""
     selection = require_session_ready(settings, engine, configuration, profile, request, selected)
@@ -523,8 +511,7 @@ def prepare(
     variables["TOKENCRATE_SKILLS"] = selection.value
     model_list = profiles.PI_MODEL_LIST if settings.model_server else profiles.PI_CLOUD_ONLY_LIST
     variables["TOKENCRATE_PI_MODEL_LIST"] = model_list.name
-    if agent == "pi":
-        variables.update(render_image(settings, selected or []))
+    variables.update(render_image(settings, selected or []))
     return variables
 
 
@@ -568,8 +555,8 @@ class SessionProxy:
 
 
 def create_log(path: Path) -> None:
-    """The proxy's log file, readable by the calling user only, in
-    directories only that user can enter; a later session appends."""
+    """The proxy's log file (mode 0600 in directories of mode 0700, as
+    hygiene); a later session appends."""
     for directory in (path.parent.parent, path.parent):
         make_bind_source(directory)
         directory.chmod(0o700)
@@ -921,8 +908,8 @@ def plan(
     network of its own beside a relay (`Launch.session`). `skill_request` holds `--skills` and
     `--skill-sets` (`SkillRequest`). `checked_ui` adds a UI to the image
     of a terminal start (the containment check of `smoke --agent --ui`).
-    `feature_names` is the pi selection (`--features`, else LLM_FEATURES;
-    oh-my-pi has none), to which the browser UI `ui` is added. The home is the per-project one unless the caller has one
+    `feature_names` is the pi selection (`--features`, else LLM_FEATURES),
+    to which the browser UI `ui` is added. The home is the per-project one unless the caller has one
     of its own (the containment check uses a scratch home). `memory` is
     the scope of `--memory` (`project` or `global`), which needs a memory
     feature; the memory server serves a session on the default profile alone,
@@ -954,14 +941,14 @@ def plan(
     elif profile:
         raise TokenCrateError(PROFILE_NEEDS_MODEL_SERVER)
     home = home or agent_home_directory(settings, agent, project)
-    selected = selected_features(settings, feature_names) if agent == "pi" else None
+    selected = selected_features(settings, feature_names)
     for added in (ui, checked_ui):
         if added is not None and all(entry.name != added.name for entry in selected):
             selected.append(added)
-    names = {entry.name for entry in selected or []}
+    names = {entry.name for entry in selected}
     if memory and not names & set(MEMORY_FEATURES):
         raise TokenCrateError("--memory needs the memory or hindsight feature (--features, --stack, or LLM_FEATURES)")
-    node = render_node(selected or [])
+    node = render_node(selected)
     if node and settings.uses("amd"):
         asking = ", ".join(entry.name for entry in selected if entry.render_node)
         warn(

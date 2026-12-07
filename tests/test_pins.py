@@ -27,11 +27,8 @@ class PinsTests(unittest.TestCase):
             "LLAMA_CPP_CPU_TAG": "server-b10920",
             "LLAMA_CPP_CPU_DIGEST": "a" * 64,
             "PI_VERSION": "0.85.1",
-            "OMP_VERSION": "18.1.18",
             "NODE_TAG": "24-trixie-slim",
             "NODE_DIGEST": "b" * 64,
-            "BUN_TAG": "1.4.2-slim",
-            "BUN_DIGEST": "c" * 64,
             "VICTORIAMETRICS_TAG": "v1.152.0",
             "VICTORIAMETRICS_DIGEST": "d" * 64,
             "GRAFANA_TAG": "13.2.2",
@@ -110,7 +107,7 @@ class PinsTests(unittest.TestCase):
     def test_a_malformed_line_names_its_number(self) -> None:
         self.write()
         self.path.write_text(self.path.read_text() + "not a pin\n")
-        with self.assertRaisesRegex(TokenCrateError, r"pins\.env:24: expected KEY=VALUE"):
+        with self.assertRaisesRegex(TokenCrateError, r"pins\.env:21: expected KEY=VALUE"):
             env.load_pins(self.path)
         self.write()
         self.path.write_text(self.path.read_text().replace("PI_VERSION=", "export PI_VERSION=", 1))

@@ -131,22 +131,17 @@ class FeatureTests(unittest.TestCase):
         for name in catalog:
             walk(name, ())
 
-    def test_each_agent_note_names_the_search_tools_its_image_installs(self) -> None:
+    def test_the_agent_note_names_the_search_tools_the_image_installs(self) -> None:
         # Debian ships fd as fdfind; the stage that installs it links `fd`.
         commands = {"ripgrep": "rg", "fd-find": "fd", "jq": "jq"}
         dockerfile = (PROJECT_ROOT / "services" / "agents" / "Dockerfile").read_text()
         stages = {stage.split("AS ", 1)[1].split()[0]: stage for stage in dockerfile.split("\nFROM ")[1:]}
-        notes = {
-            "pi": features.NOTE_HEADER,
-            "omp": (PROJECT_ROOT / "config" / "agents" / "omp" / "AGENTS.md").read_text(),
-        }
-        self.assertEqual(set(stages), set(notes))
-        for agent, stage in stages.items():
-            for package, command in commands.items():
-                installed = f"        {package} \\\n" in stage
-                if package == "fd-find" and installed:
-                    self.assertIn("ln -s /usr/bin/fdfind /usr/local/bin/fd", stage)
-                self.assertEqual(f"`{command}`" in notes[agent], installed, f"{agent}: {command}")
+        self.assertEqual(set(stages), {"pi"})
+        for package, command in commands.items():
+            installed = f"        {package} \\\n" in stages["pi"]
+            if package == "fd-find" and installed:
+                self.assertIn("ln -s /usr/bin/fdfind /usr/local/bin/fd", stages["pi"])
+            self.assertEqual(f"`{command}`" in features.NOTE_HEADER, installed, command)
 
     def test_a_manifest_renders_every_step_kind_in_order(self) -> None:
         self.write_entry(

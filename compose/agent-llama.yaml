@@ -7,7 +7,5 @@
 services:
   agent-pi:
     extra_hosts: &llama ["llama:${TOKENCRATE_LLAMA_ADDRESS:?set by bin/tokencrate}"]
-  agent-omp:
-    extra_hosts: *llama
   agent-ui:
     extra_hosts: *llama

@@ -39,14 +39,9 @@ class EntrypointTests(unittest.TestCase):
         ):
             path.mkdir(parents=True)
         shutil.copy(PI_SETTINGS, self.static / "settings.json")
-        shutil.copy(SOURCE_ROOT / "config" / "agents" / "omp" / "config.yml", self.static / "config.yml")
-        shutil.copy(SOURCE_ROOT / "config" / "agents" / "omp" / "AGENTS.md", self.static / "AGENTS.md")
         (self.generated / "models.json").write_text(
             '{"providers":{"tokencrate":{"models":[{"id":"fixture-profile","contextWindow":131072},'
             '{"id":"small-profile","contextWindow":32768}]}}}\n'
-        )
-        (self.generated / "models.yml").write_text(
-            '{"providers": {"tokencrate": {"models": [{"id": "fixture-profile"}]}}}\n'
         )
         (self.project / "README.md").write_text("project file\n")
 
@@ -164,52 +159,33 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
         self.assertEqual(self.settings()["packages"], [])
 
-    def test_omp_settings_are_the_repository_file_plus_the_default_model(self) -> None:
-        result = self.run_entrypoint("omp", "bash", "-c", 'printf "%s\\n" "$PI_CONFIG_FILES"')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        # The repository file is the overlay, which outranks the home copy;
-        # the home copy is the file oh-my-pi reads and rewrites, so a model
-        # chosen in a session applies to it.
-        self.assertEqual(result.stdout.strip(), f"{self.static}/config.yml")
-        config = self.home / ".omp" / "agent" / "config.yml"
-        written = config.read_text()
-        self.assertIn("shellPath: /bin/bash", written)
-        self.assertIn("modelRoles:\n  default: tokencrate/fixture-profile\n", written)
-        self.assertTrue(os.access(config, os.W_OK), "oh-my-pi must be able to save its settings for the session")
-        self.assertTrue((self.home / ".omp" / "agent" / "models.yml").is_file())
-
     def test_the_published_ports_are_named_in_the_global_context_file(self) -> None:
         seed = self.image / "home-seed" / ".pi" / "agent"
         seed.mkdir(parents=True)
         (seed / "AGENTS.md").write_text("tools note\n")
-        omp_note = (SOURCE_ROOT / "config" / "agents" / "omp" / "AGENTS.md").read_text()
-        for agent, note, before in (
-            ("pi", self.home / ".pi" / "agent" / "AGENTS.md", "tools note\n"),
-            ("omp", self.home / ".omp" / "agent" / "AGENTS.md", omp_note),
-        ):
-            with self.subTest(agent=agent):
-                self.assertEqual(self.run_entrypoint(agent, "true").returncode, 0)
-                self.assertEqual(note.read_text(), before)
-                result = self.run_entrypoint(agent, "true", TOKENCRATE_PUBLISH="5000:5000,47080:80")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                written = note.read_text()
-                self.assertTrue(written.startswith(before))
-                self.assertIn(
-                    "The host reaches port 5000 at 127.0.0.1:5000, port 80 at 127.0.0.1:47080, "
-                    "and no other port of this container.",
-                    written,
-                )
-                self.assertIn("--no-launch-profile", written)
+        note = self.home / ".pi" / "agent" / "AGENTS.md"
+        self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
+        self.assertEqual(note.read_text(), "tools note\n")
+        result = self.run_entrypoint("pi", "true", TOKENCRATE_PUBLISH="5000:5000,47080:80")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = note.read_text()
+        self.assertTrue(written.startswith("tools note\n"))
+        self.assertIn(
+            "The host reaches port 5000 at 127.0.0.1:5000, port 80 at 127.0.0.1:47080, "
+            "and no other port of this container.",
+            written,
+        )
+        self.assertIn("--no-launch-profile", written)
 
     def test_the_mounted_keys_file_is_exported_and_nothing_else_is(self) -> None:
         show = 'printf "%s|%s\\n" "${ANTHROPIC_API_KEY-unset}" "${OPENAI_API_KEY-unset}"'
-        without = self.run_entrypoint("omp", "bash", "-c", show)
+        without = self.run_entrypoint("pi", "bash", "-c", show)
         self.assertEqual((without.returncode, without.stdout), (0, "unset|unset\n"), without.stderr)
         keys = self.prefix / "etc" / "tokencrate" / "cloud-keys"
         # The .env grammar: comments and blank lines, matching quotes removed,
         # every other character of a value kept, trailing `=` included.
         keys.write_text('# keys\n\nANTHROPIC_API_KEY="sk-ant=x=" \n')
-        mounted = self.run_entrypoint("omp", "bash", "-c", show, TOKENCRATE_CLOUD="1")
+        mounted = self.run_entrypoint("pi", "bash", "-c", show, TOKENCRATE_CLOUD="1")
         self.assertEqual((mounted.returncode, mounted.stdout), (0, "sk-ant=x=|unset\n"), mounted.stderr)
         for content, message in (
             ("not a key line\n", "line 1 is not NAME=value"),
@@ -254,18 +230,18 @@ class EntrypointTests(unittest.TestCase):
         ):
             with self.subTest(content=content):
                 keys.write_text(content)
-                refused = self.run_entrypoint("omp", "true")
+                refused = self.run_entrypoint("pi", "true")
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(message, refused.stderr)
         # A session that asked for the keys refuses to start without the
         # file, and a directory in its place (an engine creates one for a
         # missing bind source) is no file.
         keys.unlink()
-        self.assertEqual(self.run_entrypoint("omp", "true").returncode, 0)
-        missing = self.run_entrypoint("omp", "true", TOKENCRATE_CLOUD="1")
+        self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
+        missing = self.run_entrypoint("pi", "true", TOKENCRATE_CLOUD="1")
         self.assertIn("not mounted as a regular file", missing.stderr)
         keys.mkdir()
-        self.assertIn("not mounted as a regular file", self.run_entrypoint("omp", "true").stderr)
+        self.assertIn("not mounted as a regular file", self.run_entrypoint("pi", "true").stderr)
 
     def test_a_cloud_session_keeps_subagents_without_a_model_of_their_own_on_the_profile(self) -> None:
         (self.prefix / "etc" / "tokencrate" / "cloud-keys").write_text("OPENAI_API_KEY=sk\n")
@@ -296,9 +272,6 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(settings["compaction"]["modelOverrides"], {})
         written = json.loads((self.home / ".pi" / "agent" / "models.json").read_text())
         self.assertEqual(written, {"providers": {}})
-        # oh-my-pi has no cloud models here, so it still needs a profile.
-        omp = self.run_entrypoint("omp", "true", TOKENCRATE_PROFILE="")
-        self.assertIn("TOKENCRATE_PROFILE must name a rendered profile", omp.stderr)
 
     def test_children_get_the_listed_features_extensions_and_their_roles_tools(self) -> None:
         # A roles child loads no extension of the session; child-tools.json
@@ -376,8 +349,8 @@ class EntrypointTests(unittest.TestCase):
         self.assertIn("frontmatter name is 'missing'", result.stderr)
 
     def test_rejections(self) -> None:
-        self.assertIn("must be pi or omp", self.run_entrypoint("claude", "true").stderr)
-        self.assertIn("must be pi or omp", self.run_entrypoint("pi-odin", "true").stderr)
+        for agent in ("omp", "claude", "pi-odin"):
+            self.assertIn("TOKENCRATE_AGENT must be pi", self.run_entrypoint(agent, "true").stderr)
         self.assertIn("is not fetched", self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="missing/skill").stderr)
         self.assertIn("unsafe skill name", self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="../x/y").stderr)
         self.assertIn("unsafe skill name", self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="bare").stderr)

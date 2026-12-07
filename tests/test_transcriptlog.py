@@ -123,18 +123,22 @@ class TranscriptLogTests(unittest.TestCase):
 
     def test_dir_agent_and_since_select_transcripts(self) -> None:
         other = write_home(self.agents_dir, Path("/srv/elsewhere"))
-        write_home(self.agents_dir, agent="omp")
+        # A home below the agents directory that is no agent's (a removed
+        # agent's) is never read.
+        write_home(self.agents_dir, agent="retired")
         self.assertIn("elsewhere", shown(transcriptlog.Selection(self.agents_dir)))
         text = shown(transcriptlog.Selection(self.agents_dir, project=PROJECT))
         self.assertNotIn("elsewhere", text)
-        self.assertIn("omp/", text)
-        self.assertNotIn("omp/", shown(transcriptlog.Selection(self.agents_dir, agent="pi", project=PROJECT)))
+        self.assertNotIn("retired/", text)
+        self.assertEqual(text, shown(transcriptlog.Selection(self.agents_dir, agent="pi", project=PROJECT)))
         old = 1_000_000_000
-        for path in [*self.sessions.rglob("*.jsonl"), *other.rglob("*.jsonl")]:
+        for path in other.rglob("*.jsonl"):
             os.utime(path, (old, old))
         text = shown(transcriptlog.Selection(self.agents_dir, since=old + 1))
-        self.assertIn("== omp/", text)
-        self.assertNotIn("== pi/", text)
+        self.assertIn("== pi/", text)
+        self.assertNotIn("elsewhere", text)
+        for path in self.sessions.rglob("*.jsonl"):
+            os.utime(path, (old, old))
         with self.assertRaisesRegex(TokenCrateError, "no pi transcripts below .* written since .* with an entry"):
             shown(transcriptlog.Selection(self.agents_dir, agent="pi", since=old + 1))
 
@@ -208,7 +212,7 @@ class TranscriptsCommandTests(unittest.TestCase):
         result = self.scratch.run("transcripts", "--since", "yesterday")
         self.assertIn("--since requires a duration such as 30m", result.stderr)
         result = self.scratch.run("transcripts", "--agent", "claude")
-        self.assertIn("--agent requires pi or omp", result.stderr)
+        self.assertIn("--agent requires pi", result.stderr)
         result = self.scratch.run("transcripts", "extra")
         self.assertIn("unexpected argument for transcripts: extra", result.stderr)
         result = self.scratch.run("stats", "--follow")
