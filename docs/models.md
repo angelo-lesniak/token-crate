@@ -29,7 +29,7 @@ descriptions.
 | `glm-5.3-flash-orcarouter-uncensored-q2-k` | 116.9 GB | uncensored; 96 GB RAM tier; [gated](#hugging-face-access-and-storage); [build gate](#build-gate) |
 | `qwen3.8-flash-next-ud-q4-k-xl` | 112.2 GB | 96 GB RAM tier; includes the 0.9 GB projector |
 | `qwen3.8-flash-next-orcarouter-uncensored-q4-k-s` | 112.7 GB | uncensored; 96 GB RAM tier; gated; includes its own 0.9 GB projector |
-| `kev-4b-q4-k-m` | 3.0 GB | no profile; the [judge service](configuration.md#memory-server-and-judge-service) serves it |
+| `kev-4b-q4-k-m` | 3.0 GB | no profile; the [judge service](configuration.md#judge-service) serves it |
 
 `weights fetch` prints every license and model card before it writes
 files; review them yourself. The repository's MIT license does not
@@ -167,7 +167,7 @@ that carry one. `mmproj` in `[server]` overrides this default:
 - `mmproj = true` states the default; `profiles check` refuses it for
   weights without a projector.
 
-The agents' model lists declare image input only for a profile that
+The agent's model list declares image input only for a profile that
 loads the projector, so pi's `read` tool sends an image file (PNG,
 JPEG, GIF, WebP) to the model; with any other profile, pi leaves the
 image out of the request. A request carries an image inline, as a

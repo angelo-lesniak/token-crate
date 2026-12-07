@@ -154,9 +154,9 @@ lines starting with `#` are skipped, and matching quotes around a value
 are removed. The container's entrypoint exports each key without
 expanding anything. It refuses a line with a carriage return and a name
 the agent image owns, such as `PATH`, `LD_*`, `TOKENCRATE_*`, a
-telemetry switch, the memory features' `PI_MEMORY_*` and `HINDSIGHT_*`,
-or a proxy variable such as `HTTPS_PROXY` or `NO_PROXY`;
-the refusal names the line and the variable, and the `case` list in
+telemetry switch, the `memory` feature's `PI_MEMORY_*`, or a proxy
+variable such as `HTTPS_PROXY` or `NO_PROXY`; the refusal names the
+line and the variable, and the `case` list in
 [`entrypoint.sh`](../services/agents/entrypoint.sh) is the full set.
 
 A session starts on the local profile; pick a cloud model with `/model`,
@@ -199,8 +199,7 @@ allowlist or `all`, and the keys file above. pi starts on its own
 default model of the first provider with a key, `/model` or `-- --model
 <provider>/<model>` picks another, and every `roles` subagent runs on
 the session's model. What needs the local model is refused: the judge
-service, the memory server (so `--memory` with the `hindsight`
-feature), the dashboard, and the commands [CLI reference](cli.md) lists.
+service, the dashboard, and the commands [CLI reference](cli.md) lists.
 
 ## Skills
 
@@ -282,21 +281,15 @@ match its frontmatter `name`; the container refuses to start otherwise.
 
 ## Memory between sessions
 
-`agent pi --memory project` keeps the store of the `memory` and
-`hindsight` features for the project, `--memory global` one store for all
-projects. Without `--memory`, and in a browser UI, the `memory` store
-lasts until the container stops and `hindsight` is inert.
-
-- **`memory`** keeps Markdown files in its store ([Storage
-  layout](configuration.md#storage-layout) says where); delete a file
-  to remove that memory.
-- **`hindsight`** uses the memory server ([`agent`](cli.md#agent) says
-  which sessions reach it). To delete every bank, run `down` and empty
-  `LLM_AGENTS_DIR/hindsight`.
+`agent pi --memory project` keeps the `memory` feature's store for the
+project, `--memory global` one store for all projects. Without
+`--memory`, and in a browser UI, the store lasts until the container
+stops. The store holds Markdown files ([Storage
+layout](configuration.md#storage-layout) says where); delete a file to
+remove that memory.
 
 An instruction planted in a memory reaches later sessions, and with
-`global` other projects. [Networks](privacy.md#networks) says which
-sessions can read and change a bank.
+`global` other projects.
 
 ## MCP servers
 

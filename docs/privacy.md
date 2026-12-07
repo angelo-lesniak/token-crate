@@ -35,7 +35,6 @@ provider.
 | The session proxy's image build | The Debian mirrors (the Squid package), and docker.io when the Node base image is missing | At the first `agent`, `ui`, or `smoke --agent` start with an allowlist, `report`, or `--no-peers`, and after a `NODE_TAG` or `SQUID_VERSION` change |
 | The forwarders' base image pull | docker.io (the Node image) | At the first `up`, `ui <name>`, or `--publish` |
 | The [dashboard](configuration.md#dashboard) image pulls | docker.io (the VictoriaMetrics, Grafana, and Node images) and, with `LLM_DEVICE=nvidia`, nvcr.io (the DCGM exporter image) | At the first `up` with `LLM_DASHBOARD=true` |
-| The memory server's image pull | ghcr.io (the Hindsight API image) | At the first `up` with `LLM_MEMORY_SERVER=true` |
 | `--egress` and `--cloud` sessions and browser UIs | With `all` or `report`, whatever the agent, the UI, or your commands contact; with an allowlist, its hosts ([Egress](#egress)) | Only when you ask for it |
 | The `search` feature's tools | `web_search`: Exa's keyless endpoint (`mcp.exa.ai`), or Exa, Brave, Tavily, or Jina with a key from the keys file; `fetch_content`: the page's host, or Firecrawl or Crawl4AI when the keys file sets one up | When the model calls them in a session whose `--egress` or `--cloud` value reaches that host |
 | The conversation so far: every prompt, file content, and tool output of the session, the turns the local model answered included; with `--memory`, the memory store's notes; with the `roles` feature, what its orchestrator and reviewer read, what a child reads that runs on a cloud model `work/PROJECT.md` names ([Long projects](projects.md)) | The provider whose model you picked in the agent or `work/PROJECT.md` names, over its own endpoint | Only in a `--cloud` session or browser UI, with each request to that model |
@@ -137,13 +136,13 @@ does not reach it past the forwarder; on Docker Engine no run covers this
 `--publish` ([`agent`](cli.md#agent), [`ui`](cli.md#ui)) starts one
 port forwarder for the session or UI. It sits on the `port-publish`
 network, which only port forwarders join, and on one network of its
-target ([Networks](#networks) names it for each start), never `filtered`
-or `memory`, and it routes nothing (`net.ipv4.ip_forward=0`). It
-forwards plain TCP to that one container, makes no other connection,
-and carries no keys. The
-containers on the network it joins reach it too, but nothing through it
-that they do not reach directly: a server on `0.0.0.0` answers every
-container on its network. No session reaches the `port-publish` side.
+target ([Networks](#networks) names it for each start), never
+`filtered`, and it routes nothing (`net.ipv4.ip_forward=0`). It forwards
+plain TCP to that one container, makes no other connection, and carries
+no keys. The containers on the network it joins reach it too, but
+nothing through it that they do not reach directly: a server on
+`0.0.0.0` answers every container on its network. No session reaches
+the `port-publish` side.
 
 Plain TCP means no `Host` check: a published app answers every process
 on the host and a web page in your browser whose name resolves to
@@ -201,8 +200,8 @@ The networks of each start, besides `port-publish` for a port forwarder:
 | Start | Agent container's networks | [Port forwarder](#published-ports)'s target network | [Session proxy](#session-proxy)'s networks |
 | --- | --- | --- | --- |
 | Offline terminal session | `agents` | `agents` | No proxy |
-| Terminal session with `--egress all` or `--cloud all` | The default network, and `memory` with the memory server | The default network | No proxy |
-| Terminal session with an allowlist or `report` | The session network, `filtered` unless `--no-peers`, and `memory` with the memory server | The session network | The default network and the session network |
+| Terminal session with `--egress all` or `--cloud all` | The default network | The default network | No proxy |
+| Terminal session with an allowlist or `report` | The session network, and `filtered` unless `--no-peers` | The session network | The default network and the session network |
 | Offline terminal session with `--no-peers` | The session network | The session network | `agents` and the session network |
 | Browser UI, offline or with `--egress all` or `--cloud all` | `ui`, and the default network with `all` | `ui` | No proxy |
 | Browser UI with an allowlist or `report` | `ui` and the session network | The session network | The default network and the session network |
@@ -217,16 +216,6 @@ address than the forwarder's: end the session or UI and start it again.
 An offline `--no-peers` session's proxy reaches llama by name on
 `agents`, and reaches a recreated llama after up to a minute of failed
 model requests.
-
-The memory server (`hindsight`) is on the internal `agents` and
-`memory` networks, has no route out, and calls only the model. An
-`agent pi --memory` session with the `hindsight` feature and a route
-out, an allowlist included, joins `memory`; no other session does. The
-server has no authentication between banks:
-every offline session, and every session on `memory`, can read and
-change every bank. An online one can therefore send every
-bank off the machine, what offline sessions stored included, and web
-content can plant memories that offline sessions recall.
 
 The judge service (`judge`) is on `model`, `agents`, and `ui`,
 publishes no port, and calls out to nothing. A session or UI started
@@ -251,8 +240,8 @@ profile on both engines and have a memory limit
 
 ### Internal networks
 
-The internal `model`, `agents`, `ui`, `dashboard`, `memory`, and
-`filtered` networks have no route out and no gateway through which
+The internal `model`, `agents`, `ui`, `dashboard`, and `filtered`
+networks have no route out and no gateway through which
 agents reach host services. Compose keeps an existing network's options,
 so `up` and every agent or UI start refuse a network of that name that
 is not internal, that this Compose project did not create, or that fails
@@ -315,10 +304,9 @@ proxy settings fail.
 A filtered session is only as filtered as the least filtered peer
 running: a process in it can use a peer's listeners and, through them,
 that peer's route out. A terminal session's peers are the sessions on
-`filtered` ([Networks](#networks)) and, with the `hindsight` feature's
-memory server, the `--egress all --memory` sessions on `memory`; a
-browser UI's are the other UIs. The start names them in its `peers:`
-line, or in `report` mode's warning.
+`filtered` ([Networks](#networks)); a browser UI's are the other UIs.
+The start names them in its `peers:` line, or in `report` mode's
+warning.
 
 The proxy decides by host name and port alone and never decrypts a
 connection, so the allowlist limits where the session connects, not
@@ -344,8 +332,8 @@ not to make a private project safe to put online.
 
 pi-warden's taint holds (the `guard` feature) trust loopback, and in a
 session without a route out of its own, offline, filtered, or
-`report`, also the names `llama`, `judge`, and `hindsight`; an
-`--egress all` or `--cloud all` session trusts no name.
+`report`, also the names `llama` and `judge`; an `--egress all` or
+`--cloud all` session trusts no name.
 
 ### Session proxy
 
@@ -357,8 +345,7 @@ accepts requests only from that network and answers every refusal with
 `403` and a short page. The proxy of a filtered or `report` start
 forwards to the allowed hosts; a terminal session's also relays the
 model and the judge, which a browser UI reaches on `ui`, and an offline
-`--no-peers` session's only relays the model, the judge, and the memory
-server, by name.
+`--no-peers` session's only relays the model and the judge, by name.
 
 The proxy goes when its session ends; one that a killed wrapper left
 goes at the next start or `up` ([`agent`](cli.md#agent)).

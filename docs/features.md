@@ -36,8 +36,7 @@ hold the pinned versions. What decides a selection:
 | `guard` | Holds on destructive commands, masked credentials, a loop guard the model sees, and a ten-minute limit on a `bash` call that sets no timeout; also in `roles` children |
 | `judge` | Advice from the judge service (`LLM_JUDGE_SERVER=true`) on unverified work, repeated failures, and edits off the task |
 | `todo` | A todo list for multi-step work, shown above the editor |
-| `memory` | Notes the model keeps in its system prompt, with no server ([Memory](agents.md#memory-between-sessions)) |
-| `hindsight` | Memories the memory server (`LLM_MEMORY_SERVER=true`) extracts and recalls; extraction runs on the default profile's slot ([Memory](agents.md#memory-between-sessions)) |
+| `memory` | Notes the model keeps in its system prompt ([Memory](agents.md#memory-between-sessions)) |
 | `search` | Web search and page extracts, which need `--egress search` for the search providers, plus each page's host for an extract |
 | `mcp` | pi's MCP client ([MCP servers](agents.md#mcp-servers)) |
 | `debug` | A `debug` tool over the debug adapters of `dotnet` or `odin`, so select one of them too |
@@ -55,8 +54,7 @@ beside `odin`), and `godot` 170 MB beside `display`.
 
 Every tool schema is sent with every request, so select a feature only
 for projects that need it: `roles`, `memory`, `todo`, and `search` each
-add about 5 KB to a request, `guard` about 3 KB, and `hindsight` about
-11 KB in a `--memory` session.
+add about 5 KB to a request, and `guard` about 3 KB.
 
 `guard` and `judge` show what they did in a status in pi's footer and
 in pi-web's bottom bar, such as `guard: 2 reminders, 1 steer` or

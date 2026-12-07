@@ -14,13 +14,13 @@ on the date.
 | [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-29 (driver 620.73.04, Podman 6.1.4): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, and `gpt-oss-20b-mxfp4` weights and the commit check; for every Qwen3.8-27B profile but `qwen3.8-27b-q3-32k`, an image request (refused by `qwen3.8-27b-q4-mtp-3x56k`) and `bench --long` with the GPU memory after each, also beside the judge service for the profiles sized for it, and a prompt that fills the default profile's slot; 2026-11-09 the built-in chat UI and the sessions across `down` and `up` | does not apply | does not apply |
 | [AMD iGPU (Vulkan)](#amd-device-check) | 2026-11-27 on a Radeon 610M (gfx1036): `doctor`, `up`, `smoke`, and `bench --long` for `gpt-oss-20b-igpu-32k`, and the judge service on `amd` beside the Qwen3.8-27B Q4 weights in one 128K slot on `nvidia`; also those on the 610M, with MTP drafts accepted and a correct answer to an image request | does not apply | does not apply |
 | [ROCm: build and start without a device](#amd-device-check) | 2026-11-27, with `doctor` and `up` refusing `LLM_AMD_BACKEND=rocm` on the Radeon 610M | does not apply (no room for the image) | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-05, Podman 6.2.1: offline, with `--egress all`, `--egress npm --publish 47001`, `--egress report --no-peers`, and `--no-peers`, and for `judge` offline, with `--egress all`, and with `--egress npm` through the judge relay; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web started offline, with `--egress all`, and with `--cloud all`, also with `LLM_MODEL_SERVER=false`; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view`; 2026-11-23 beside the memory server and with `--egress all` for `roles,guard,memory,hindsight,metrics` and `hindsight,search` | 2026-12-04 offline, with `--egress all`, `--egress npm`, and `--egress report --no-peers`, and for `judge` (a stand-in model) offline, with `--egress all`, and with `--egress npm`; 2026-11-22 for `coding,guard,judge,roles,todo`, and beside the memory server for `roles,guard,memory,hindsight,metrics` and `hindsight,search`, the last also with `--egress all`; 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,odin`, and `coding,guard,judge,todo,mcp,search` | 2026-12-04, Engine 29.10.0: offline, with `--egress all`, `--egress npm`, and `--egress report --no-peers`, and for `judge` (a stand-in model) offline, with `--egress all`, and with `--egress npm`; 2026-11-09 for `coding`, `coding,metrics`, and `coding,debug,odin` |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-05, Podman 6.2.1: offline, with `--egress all`, `--egress npm --publish 47001`, `--egress report --no-peers`, and `--no-peers`, and for `judge` offline, with `--egress all`, and with `--egress npm` through the judge relay; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web started offline, with `--egress all`, and with `--cloud all`, also with `LLM_MODEL_SERVER=false`; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view` | 2026-12-04 offline, with `--egress all`, `--egress npm`, and `--egress report --no-peers`, and for `judge` (a stand-in model) offline, with `--egress all`, and with `--egress npm`; 2026-11-22 for `coding,guard,judge,roles,todo`; 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,odin`, and `coding,guard,judge,todo,mcp,search` | 2026-12-04, Engine 29.10.0: offline, with `--egress all`, `--egress npm`, and `--egress report --no-peers`, and for `judge` (a stand-in model) offline, with `--egress all`, and with `--egress npm`; 2026-11-09 for `coding`, `coding,metrics`, and `coding,debug,odin` |
 | [Agent home check](#agent-home-check) | 2026-11-23 | 2026-11-22 | 2026-11-09 |
-| [Cross-project containment check](#cross-project-containment-check) | 2026-12-05 with `--publish`, Podman 6.2.1; 2026-11-29, with pi-web started offline, with `--egress all`, and with `--cloud all`, also with `LLM_MODEL_SERVER=false`; 2026-11-23 with online `--memory` sessions | 2026-12-04 with `--publish` and the judge service (a stand-in model); 2026-11-22, with an `--egress all` and a `--cloud all` UI and with online `--memory` sessions | 2026-12-04 with `--publish` and the judge service (a stand-in model), Engine 29.10.0; 2026-09-20, with a `--cloud all` UI, Engine 29.8.1 |
+| [Cross-project containment check](#cross-project-containment-check) | 2026-12-05 with `--publish`, Podman 6.2.1; 2026-11-29, with pi-web started offline, with `--egress all`, and with `--cloud all`, also with `LLM_MODEL_SERVER=false` | 2026-12-04 with `--publish` and the judge service (a stand-in model); 2026-11-22, with an `--egress all` and a `--cloud all` UI | 2026-12-04 with `--publish` and the judge service (a stand-in model), Engine 29.10.0; 2026-09-20, with a `--cloud all` UI, Engine 29.8.1 |
 | [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
 | [Cloud check](#cloud-check) | 2026-11-29, Anthropic through `agent pi --cloud all`: the orchestrator, workers, and task reviewers on `qwen3.8-27b-q4-mtp-2x128k`, the milestone review on the `milestone-model` | 2026-11-29, Anthropic: the orchestrator, workers, and reviewers each on the model `work/PROJECT.md` names | 2026-09-20, `ui --cloud all` with a placeholder key only, Engine 29.8.1 |
 | [Cloud-only check](#cloud-only-check) | 2026-11-29 | 2026-11-29, with a real Anthropic key | not run |
-| [Filtered egress check](#filtered-egress-check) | 2026-12-05, Podman 6.2.1, Squid 6.13: the `smoke --agent` commands, and every check of `tests/egress_filter.py --dns-log` on a resolver with DNS64, with `CLOUD` answered by Anthropic on a real key | 2026-12-05, Podman 6.2.0, Squid 6.13, with `--dns-log` and `--cloud-dummy`; 2026-12-04 with the judge (a stand-in model) and the memory server relayed, `dotnet restore` through `nuget`, and `--publish` on the session network | 2026-12-05, Engine 29.10.0 with Docker Compose 5.8.0, Squid 6.13, with `--dns-log` and `--cloud-dummy`; 2026-12-04 with the judge (a stand-in model) relayed, and `--publish` on the session network |
+| [Filtered egress check](#filtered-egress-check) | 2026-12-05, Podman 6.2.1, Squid 6.13: the `smoke --agent` commands, and every check of `tests/egress_filter.py --dns-log` on a resolver with DNS64, with `CLOUD` answered by Anthropic on a real key | 2026-12-05, Podman 6.2.0, Squid 6.13, with `--dns-log` and `--cloud-dummy`; 2026-12-04 with the judge (a stand-in model) relayed, `dotnet restore` through `nuget`, and `--publish` on the session network | 2026-12-05, Engine 29.10.0 with Docker Compose 5.8.0, Squid 6.13, with `--dns-log` and `--cloud-dummy`; 2026-12-04 with the judge (a stand-in model) relayed, and `--publish` on the session network |
 | [Dashboard and stats check](#dashboard-and-stats-check) | 2026-11-23 scripted, with the GPU exporter; 2026-11-09 for the rendered dashboard and the live panel during an agent turn | 2026-11-22, on the CPU fixture profile, without an agent turn | not run |
 
 Each run used the pins of its date.
@@ -37,8 +37,8 @@ No run covers:
   accepts (the runs used 29.7.2 and newer);
 - on Docker Engine: the UI daemon's bind address, a `--cloud` terminal
   session and the removal of its container on `SIGTERM`, the llama API's
-  CORS setting, the dashboard services, the memory server, and a machine
-  on the LAN reaching a port forwarder's bridge address;
+  CORS setting, the dashboard services, and a machine on the LAN
+  reaching a port forwarder's bridge address;
 - `glm-5.3-flash-q2-uncensored-64k`, which waits behind the
   [build gate](models.md#build-gate), and on the pinned llama.cpp build
   `qwen3.8-27b-q3-32k`, `glm-5.3-flash-q2-128k`, and the Flash-Next
@@ -89,10 +89,6 @@ No run covers:
 - advice from the judge in a real session;
 - the judge service beside a profile that leaves it no room: a request
   for such a profile while the judge runs;
-- a `--memory` session with `hindsight` and a route out on Docker
-  Engine;
-- the memory server over real sessions: what it extracts, and its
-  requests competing with the session for a one-slot profile;
 - answer quality, refusals included: what three bits cost the 27B on
   agent work, and plain pi against the `coding` bundle on the same
   tasks.
@@ -254,9 +250,9 @@ transcript and sidebar state across a stop and restart.
 
 For browser and terminal-screen acceptance, follow [Use several
 clients with one model](agents.md#use-several-clients-with-one-model)
-with separate conversations: confirm the effective profile in each client, and record
-the assistant responses and the router and model-process identities
-before and after.
+with separate conversations: confirm the effective profile in each
+client, and record the assistant responses and the router and
+model-process identities before and after.
 
 ### Cloud check
 

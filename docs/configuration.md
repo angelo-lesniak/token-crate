@@ -35,7 +35,7 @@ so select a local Docker context or Podman connection first.
 | `LLM_DEVICE`, `LLM_AMD_BACKEND`, `GPU_DEVICE`, `LLM_TMPFS_SIZE`, `LLM_PIDS_LIMIT`, `RESTART_POLICY` | The next `up`, which recreates the llama container |
 | `LLM_JUDGE_DEVICE` | The next `up` for the judge service; the next `agent`, `ui`, or `smoke --agent` start for how long the judge feature waits |
 | `LLM_MODEL_SERVER` | The next command ([Without a local model](agents.md#without-a-local-model)); a running llama service keeps running until `down` |
-| `LLM_DASHBOARD`, `LLM_DASHBOARD_PORT`, `LLM_MEMORY_SERVER`, `LLM_JUDGE_SERVER` | The next `up`; `up` with a service off leaves a running one in place, and `down` removes it. `agent pi --memory` reads `LLM_MEMORY_SERVER` at its start |
+| `LLM_DASHBOARD`, `LLM_DASHBOARD_PORT`, `LLM_JUDGE_SERVER` | The next `up`; `up` with a service off leaves a running one in place, and `down` removes it |
 | `COMPOSE_PROJECT_NAME` | The next command, which addresses a new project and leaves the old project's containers running on their ports; run `down` before changing it |
 | `LLM_PORT` | The next `up`, which recreates `llama-forward` and, on Podman, the llama container, which loads the default profile again; `status`, `smoke`, and `bench` use the new value at once, so run `up` first |
 | `LLM_DEFAULT_PROFILE` | The next `up` for the profile loaded at start; the next command for the commands that use it without `--profile` |
@@ -47,7 +47,7 @@ so select a local Docker context or Podman connection first.
 ## Devices
 
 `LLM_DEVICE` sets the device of the model server, and `LLM_JUDGE_DEVICE`
-the device of the [judge service](#memory-server-and-judge-service).
+the device of the [judge service](#judge-service).
 Each device runs the llama.cpp image of its backend,
 all of one pinned build ([Pins](#pins)):
 
@@ -120,13 +120,11 @@ switches off in Grafana. Without the dashboard, the live panel of
 [`stats --serve`](cli.md#stats) shows the same counters for the last ten
 minutes.
 
-## Memory server and judge service
+## Judge service
 
-`LLM_MEMORY_SERVER` and `LLM_JUDGE_SERVER` ([`.env.example`](../.env.example))
-make [`up`](cli.md#up) start these services. The memory server takes
-about 2 GB of RAM while idle and on Docker needs UID 1000, which
-`doctor` checks. [Networks](privacy.md#networks) says which sessions
-reach each service.
+`LLM_JUDGE_SERVER` ([`.env.example`](../.env.example)) makes
+[`up`](cli.md#up) start the judge service; [Networks](privacy.md#networks)
+says which sessions reach it.
 
 The judge service runs Kev-4B on `LLM_JUDGE_DEVICE` ([Devices](#devices)),
 `cpu` by default, so that the card's memory goes to the model's
@@ -163,7 +161,6 @@ profile, run `down`, then `up` with `LLM_JUDGE_DEVICE=cpu` or
 | `data/weights/.../<file>.tokencrate-verified` | Verification stamp of a model file ([`weights`](cli.md#weights) says when it is trusted) |
 | `data/agents/<agent>/<project>-<hash>/` | Retained state per agent and project; only the subdirectories listed below are mounted |
 | `data/agents/pi/memory/` | The memory store of `agent pi --memory global`, shared by all projects |
-| `data/agents/hindsight/` | The [memory server](#memory-server-and-judge-service)'s database |
 | `data/agents/egress/<project>-<hash>/<session>.jsonl` | The request log of a filtered or `report` session's [session proxy](privacy.md#session-proxy); nothing removes it |
 | `data/skills/<source>/<skill>/` | Fetched skills (`LLM_SKILLS_DIR`) |
 | `local/skills/<skill>/SKILL.md` | Private skills (`LLM_LOCAL_SKILLS_DIR`), read-only in agents |
@@ -208,8 +205,7 @@ session can change for a later one through the retained directories.
 Below `LLM_AGENTS_DIR` the retained mount sources and their ancestors
 must be real paths: the wrapper refuses a symbolic link there, because a
 session writes its home. Deleting a per-project directory removes its
-saved sessions, UI state, and memory store permanently; the project's
-Hindsight bank stays on the memory server.
+saved sessions, UI state, and memory store permanently.
 
 ## Remove TokenCrate
 
@@ -292,7 +288,6 @@ images of equal pins and selections.
    | `PI_VERSION`, `NODE_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` with each `--features` selection you use; for `NODE_TAG`, which also runs the UI forwarder, the dashboard's exporter, and the session proxy, also one `ui pi-web` launch, the [filtered egress check](validation.md#filtered-egress-check), and, if you use it, the dashboard |
    | `SQUID_VERSION` | The [filtered egress check](validation.md#filtered-egress-check) |
    | `VICTORIAMETRICS_TAG`, `GRAFANA_TAG`, `DCGM_EXPORTER_TAG` | `up` with `LLM_DASHBOARD=true`, then open Grafana |
-   | `HINDSIGHT_TAG` | `up` with `LLM_MEMORY_SERVER=true`, then an `agent pi --features hindsight --memory project` session |
    | `PLAYWRIGHT_VERSION` | `bash bin/tokencrate smoke --agent pi --features browser` |
 
 3. Record the run as [Validation](validation.md#record-a-run)

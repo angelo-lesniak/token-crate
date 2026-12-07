@@ -109,12 +109,10 @@ In order:
 9. With `LLM_DASHBOARD=true`, starts the
    [dashboard](configuration.md#dashboard) services (pulling their pinned
    images on the first start).
-10. Starts the [memory server and the judge
-    service](configuration.md#memory-server-and-judge-service) that
-    `LLM_MEMORY_SERVER` and `LLM_JUDGE_SERVER` switch on, and waits until
-    the judge answers. That wait fails if the judge container stops (as
-    when Kev-4B does not fit beside the default profile) or the timeout
-    expires.
+10. With `LLM_JUDGE_SERVER=true`, starts the [judge
+    service](configuration.md#judge-service) and waits until it answers.
+    That wait fails if the judge container stops (as when Kev-4B does
+    not fit beside the default profile) or the timeout expires.
 11. Names each running session, UI, and session proxy that holds
     another address for `llama` than `llama-forward`'s
     ([Networks](privacy.md#networks) says why to restart it).
@@ -137,13 +135,13 @@ bin/tokencrate down
 
 Stops and removes the model server, terminal-agent containers, all
 browser UIs, the port forwarders, the session proxies, the
-[dashboard](configuration.md#dashboard), the memory server, the judge
-service, the Compose networks and session networks, and
-`build/sessions/`, which ends active agent sessions. Images and host
-data, the proxy logs included, are kept. `down` finds its containers and
-networks by the Compose project labels, so it works even when the pins
-are invalid. A network of the project's name made without those labels
-is left alone, and `up` refuses until it is removed by hand.
+[dashboard](configuration.md#dashboard), the judge service, the
+Compose networks and session networks, and `build/sessions/`, which
+ends active agent sessions. Images and host data, the proxy logs
+included, are kept. `down` finds its containers and networks by the
+Compose project labels, so it works even when the pins are invalid. A
+network of the project's name made without those labels is left alone,
+and `up` refuses until it is removed by hand.
 
 ## status
 
@@ -275,7 +273,8 @@ default selection, is loaded.
 duration back from now (`30m`, `12h`, `7d`, `2w`) or an ISO date or
 date-time in local time (`2026-09-20`, `2026-09-20T10:00`); a session
 that spans the cutoff counts whole. `--agent` takes only `pi`, the one
-agent, and so keeps every session. With `--serve`, the cutoff is fixed when the server starts.
+agent, and so keeps every session. With `--serve`, the cutoff is fixed
+when the server starts.
 
 `--serve` serves the page at `http://127.0.0.1:4210/` (`--port` selects
 another [port](configuration.md#ports)), re-reading the transcripts
@@ -317,8 +316,8 @@ so transcript text cannot change the terminal.
 
 `--dir` selects the project directory that `agent` or `ui` ran in, also
 a deleted one; without it, every project is shown. `--agent` takes only
-`pi` and keeps every transcript. `--since` keeps the transcripts written to at or
-after the cutoff, given as for [`stats --since`](#stats).
+`pi` and keeps every transcript. `--since` keeps the transcripts written
+to at or after the cutoff, given as for [`stats --since`](#stats).
 
 `--follow` keeps printing what the sessions write until Ctrl-C. A
 transcript that exists when it starts is printed from its end, or whole
@@ -411,17 +410,14 @@ the model through the proxy, and a filtered or `report` session leaves
 all` can still send it UDP datagrams ([Rootless
 Podman](privacy.md#rootless-podman)); for the same reason `--no-peers`
 is refused with `--egress all` and `--cloud all`, so name the hosts
-instead. With the `hindsight` feature's memory server, `--no-peers`
-works only offline: a route out joins the shared `memory` network.
+instead.
 
-`--memory project|global` needs the `memory` or `hindsight` feature
-([Memory between sessions](agents.md#memory-between-sessions)). Both
-features work with `--egress` and `--cloud` too, with any value. The
-`hindsight` feature needs `LLM_MEMORY_SERVER=true` and a running server,
-and `LLM_DEFAULT_PROFILE`, which the server extracts with: another
-`--profile` is refused. With a route out, an allowlist included, the
-command warns that the session [can send every bank off the
-machine](privacy.md#networks).
+`--memory project|global` needs the `memory` feature ([Memory between
+sessions](agents.md#memory-between-sessions)) and works with any
+`--egress` and `--cloud` value. With `--cloud`, the command warns that
+the store's notes go to the cloud model; with `--memory global` and a
+route out, that the session can send every project's notes off the
+machine.
 
 `--publish <ports>` publishes ports of the session on the host's
 `127.0.0.1` until the session ends. An entry is `<port>`, the same port

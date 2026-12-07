@@ -171,8 +171,8 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
   run with `LLM_JUDGE_SERVER=true`), a server that does not serve
   `kev-4b`, and three failed requests in a row (refused, dropped, timed
   out, or an HTTP error). A check that outlasts the [wait for the
-  judge's device](configuration.md#memory-server-and-judge-service)
-  counts as failed; a busy CPU slows a judge on `cpu`. A judge that is
+  judge's device](configuration.md#judge-service) counts as failed; a
+  busy CPU slows a judge on `cpu`. A judge that is
   restarting fails for a moment; one still loading is asked at the next
   check. A session or UI started with `--egress all` or `--cloud all`,
   and a filtered or `report` terminal session, keep the address of

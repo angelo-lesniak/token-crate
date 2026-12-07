@@ -82,10 +82,3 @@ slot, so each switch between them recomputes a prompt the slot no
 longer holds: about 290 s per build of a six-task project on
 `qwen3.8-27b-q4-mtp-256k`, against about 35 s on
 `qwen3.8-27b-q4-mtp-2x128k`.
-
-## Memory
-
-`memory: true` in `work/PROJECT.md`, in a session with the `hindsight`
-feature and `--memory project`, makes the orchestrator keep your preferences
-and feedback in the memory server and ask it before decisions of taste;
-project state stays in the files.

@@ -272,8 +272,8 @@ against its reason.
   the target, or a validated ROCm run needs a named system call.
 - **The judge feature's timeout follows the judge's device.** A done
   check takes under a second on the card and up to a minute on the CPU
-  or an iGPU ([measurements](docs/configuration.md#memory-server-and-judge-service)),
-  so one timeout for all would either give up on every check off the GPU
+  or an iGPU ([measurements](docs/configuration.md#judge-service)), so
+  one timeout for all would either give up on every check off the GPU
   or let a hung judge stall each run. A judge on the CPU runs at
   llama.cpp's default priority: with `--prio -1` a competing CPU load
   kept the same 61 % of its throughput, and the check took as long.
@@ -335,7 +335,7 @@ against its reason.
   model, and every further agent needs its own image, pin, model-list
   dialect, entrypoint branch, Compose service, and validation. pi reads
   no provider settings from project `.env` files, which `--cloud`
-  relies on ([Cloud providers](docs/agents.md#cloud-providers)).
+  relies on.
   Reconsider if GPU results show another agent doing better than pi
   with those features; it must also be lockfile-pinned and read no
   provider settings from the project.
@@ -446,16 +446,13 @@ against its reason.
   `autoload=false` ([Router behavior](#router-behavior-the-wrapper-relies-on)),
   which `tests/test_statspage.py` pins in both copies. Reconsider the
   second copy when the page can read the exporter instead.
-- **The memory server is an opt-in Compose profile, as the dashboard
-  is.** It
-  adds a container and extraction requests on the default profile.
-  Reconsider if most sessions use `--memory`.
-- **Hindsight online, over a network of its own.** A `--memory` session
-  with a route out, an allowlist included, is the user's choice, so the
-  wrapper joins it to `memory`, warns, and does not refuse. The server
-  never joins the default network: its API registers webhooks to public
-  addresses, so any offline session could send data out through it.
-  Reconsider if Hindsight separates access per bank.
+- **Memory is files, with no server.** The `memory` feature keeps notes
+  in a store that only an `agent pi --memory` session mounts. A memory
+  server that every session reaches would let an online session read
+  what offline ones stored and plant what they recall, and it adds a
+  container, an image pin, and extraction requests on the model.
+  Reconsider if a memory server separates access per project and per
+  session.
 - **llama-server router mode.** The router loads profiles, routes by
   `model`, loads the default at startup, and serves the built-in chat UI;
   a separate proxy would add a pinned component, a configuration format,
