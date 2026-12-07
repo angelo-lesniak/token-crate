@@ -9,15 +9,20 @@ autoload=false the router never loads a profile that unloaded in
 between), and, when the image has `nvidia-smi`, asks it for the first
 GPU's memory and power draw. Each sample is one line appended to the day
 file in the metrics directory, the one host directory the container
-writes. A finished day is gzipped, and a day file older than
-RETENTION_DAYS is deleted.
+writes. A finished day is gzipped, and a day file more than
+RETENTION_DAYS older than today is deleted. A clock step neither loses
+nor deletes a collected day: retention counts from the newest day whose
+previous day has a file too, so a clock far ahead deletes nothing, and
+samples for a day already gzipped (the clock stepped back over midnight)
+are added to its gzip file at the next maintenance.
 
 The day files, as the stats page reads them:
 
 - Names: `YYYY-MM-DD.csv` for a day being written and `YYYY-MM-DD.csv.gz`
-  for a finished one, by the UTC date of the samples. The collector writes
-  nothing else to the directory except a `YYYY-MM-DD.csv.gz.tmp` while it
-  compresses.
+  for a finished one, by the UTC date of the samples; a past day can have
+  both until the next maintenance, after a clock step. The collector
+  writes nothing else to the directory except a `YYYY-MM-DD.csv.gz.tmp`
+  while it compresses.
 - The first line is the header, COLUMNS joined by commas; every other line
   is one sample with exactly len(COLUMNS) fields, unquoted: no field can
   hold a comma, a quote, or a line break.
@@ -53,6 +58,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import zlib
 
 ROUTER = "http://127.0.0.1:8080"
 SAMPLE_INTERVAL = 5.0
@@ -214,45 +220,79 @@ def append(directory: str, day: datetime.date, record: str) -> None:
 
 
 def maintain(directory: str, today: datetime.date) -> None:
-    """Delete the day files older than RETENTION_DAYS and a compression a
-    stop interrupted, then gzip every earlier day's CSV file. Only regular
-    files with a day file's name are touched."""
-    oldest = today - datetime.timedelta(days=RETENTION_DAYS)
-    finished = []
+    """Delete the day files more than RETENTION_DAYS older than the newest
+    day, today at most, whose previous day has a day file too, and a
+    compression a stop interrupted; then gzip every earlier day's CSV file.
+    A lone day file, as one sample with the clock far ahead writes, never
+    counts, so it deletes nothing collected. Only regular files with a day
+    file's name are touched; one that fails does not stop the others, and
+    the first failure is raised at the end."""
     with os.scandir(directory) as entries:
         names = sorted(entry.name for entry in entries if entry.is_file(follow_symlinks=False))
+    found = []
     for name in names:
         match = DAY_FILE_RE.fullmatch(name)
         try:
             day = datetime.date.fromisoformat(match.group(1)) if match else None
         except ValueError:
             day = None
-        if day is None:
-            continue
-        path = os.path.join(directory, name)
+        if day is not None:
+            found.append((day, os.path.join(directory, name), match))
+    one = datetime.timedelta(days=1)
+    days = {day for day, _path, match in found if not match.group(3)}
+    trusted = [day for day in days | {today} if day <= today and day - one in days]
+    oldest = max(trusted) - datetime.timedelta(days=RETENTION_DAYS) if trusted else datetime.date.min
+    failures = []
+    for day, path, match in found:
         if day < oldest or match.group(3):
-            os.unlink(path)
-        elif not match.group(2) and day < today:
-            finished.append(path)
-    for path in finished:
-        compress(path)
+            attempt(failures, os.unlink, path)
+    for day, path, match in found:
+        if day >= oldest and not match.group(2) and day < today:
+            attempt(failures, compress, path)
+    if failures:
+        raise failures[0]
+
+
+def attempt(failures: list[OSError], action, path: str) -> None:
+    try:
+        action(path)
+    except OSError as error:
+        failures.append(error)
+    except (EOFError, zlib.error) as error:
+        failures.append(OSError(f"{path}: {error}"))
+
+
+def read(path: str) -> bytes:
+    descriptor = os.open(path, os.O_RDONLY | FILE_FLAGS)
+    with os.fdopen(descriptor, "rb") as source:
+        return source.read()
 
 
 def compress(path: str) -> None:
     """Replace a finished day's CSV file by its gzip file, which appears
-    whole or not at all."""
-    temporary = f"{path}.gz.tmp"
-    source = os.open(path, os.O_RDONLY | FILE_FLAGS)
+    whole or not at all. When the day has a gzip file already, the CSV
+    file's samples are added to its lines, without the header, unless they
+    end it already (a stop came between the replacement and the unlink)."""
+    packed = f"{path}.gz"
+    temporary = f"{packed}.tmp"
+    content = read(path)
     try:
-        target = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | FILE_FLAGS, 0o600)
-        with os.fdopen(source, "rb", closefd=False) as plain, os.fdopen(target, "wb") as packed:
-            with gzip.GzipFile(fileobj=packed, mode="wb", filename="", mtime=0) as stream:
-                shutil.copyfileobj(plain, stream)
-            packed.flush()
-            os.fsync(packed.fileno())
-    finally:
-        os.close(source)
-    os.replace(temporary, f"{path}.gz")
+        earlier = gzip.decompress(read(packed))
+    except FileNotFoundError:
+        earlier = None
+    if earlier is not None:
+        samples = content.removeprefix((",".join(COLUMNS) + "\n").encode("ascii"))
+        if earlier.endswith(samples):
+            content = earlier
+        else:
+            content = earlier + (b"\n" if earlier and not earlier.endswith(b"\n") else b"") + samples
+    target = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | FILE_FLAGS, 0o600)
+    with os.fdopen(target, "wb") as output:
+        with gzip.GzipFile(fileobj=output, mode="wb", filename="", mtime=0) as stream:
+            stream.write(content)
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(temporary, packed)
     os.unlink(path)
 
 
@@ -272,10 +312,12 @@ def run(directory: str, clock=time.time, sleep=time.sleep, gpu_command: list[str
     while True:
         at = clock()
         day = day_of(at)
+        # Once a day: a file that keeps failing is reported once, not on
+        # every sample, and tried again the next day.
         if day != maintained:
+            maintained = day
             try:
                 maintain(directory, day)
-                maintained = day
             except OSError as error:
                 report(error)
         up, profile, metrics = scrape()

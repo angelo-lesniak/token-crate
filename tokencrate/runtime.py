@@ -190,8 +190,12 @@ def prepare_metrics_directory(settings: Settings) -> Path:
     service mounts, writable (compose/llama-metrics.yaml): a real directory,
     created for the calling user, the container user on both engines, and
     outside every directory a container mounts, so no other container sees
-    it."""
+    it. A `data` link may lead it out of the checkout, which no project may
+    contain or lie inside, but not below the home directory or an
+    LLM_PROJECT_ROOTS entry, where an agent could mount it as a project."""
     path = settings.metrics_dir
+    if path.is_symlink():
+        raise TokenCrateError(f"the metrics directory must be a directory, not a link: {path}")
     real = Path(os.path.realpath(path))
     for place in settings.storage:
         if place.mounted and (real.is_relative_to(place.path) or place.path.is_relative_to(real)):
@@ -199,10 +203,26 @@ def prepare_metrics_directory(settings: Settings) -> Path:
                 f"the metrics directory {real} must not contain or lie inside {place.label} ({place.path}), "
                 f"which containers mount; set {place.key} elsewhere"
             )
+    if not real.is_relative_to(os.path.realpath(settings.root)):
+        for root in project_roots(settings):
+            if real.is_relative_to(root) or root.is_relative_to(real):
+                raise TokenCrateError(
+                    f"the metrics directory {real} must not contain or lie inside {root}, below which agents "
+                    f"mount projects (the home directory or LLM_PROJECT_ROOTS); point {path.parent} elsewhere"
+                )
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.is_symlink() or not path.is_dir():
         raise TokenCrateError(f"the metrics directory must be a directory, not a link: {path}")
     return path
+
+
+def project_roots(settings: Settings) -> list[Path]:
+    """The directories below which `agent` mounts projects: the home
+    directory and each LLM_PROJECT_ROOTS entry that is an absolute
+    directory, resolved as session.resolve_project_directory does."""
+    home = settings.environ.get("HOME", "")
+    entries = [home, *settings.get("LLM_PROJECT_ROOTS").split(":")]
+    return [Path(os.path.realpath(entry)) for entry in entries if entry.startswith("/") and os.path.isdir(entry)]
 
 
 def remove_stopped(engine: Engine, service: str) -> None:

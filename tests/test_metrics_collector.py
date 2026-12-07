@@ -183,7 +183,7 @@ class DayFileTests(unittest.TestCase):
         kept = self.write("2026-12-06.csv", "header\n1,1,a\n")
         self.write("2026-12-07.csv")
         self.write("2026-09-08.csv")  # 90 days before today: kept
-        self.write("2026-09-08.csv.gz")
+        (self.directory / "2026-09-08.csv.gz").write_bytes(gzip.compress(b"x\n"))
         self.write("2026-09-07.csv")  # 91 days: deleted
         self.write("2026-09-07.csv.gz")
         self.write("2026-12-05.csv.gz.tmp")  # an interrupted compression
@@ -209,6 +209,101 @@ class DayFileTests(unittest.TestCase):
         self.assertEqual(gzip.decompress(packed.read_bytes()), b"header\n1,1,a\n")
         self.assertEqual(stat.S_IMODE(packed.stat().st_mode), 0o600)
         self.assertEqual(collector.RETENTION_DAYS, 90)
+
+    def test_a_clock_far_ahead_deletes_nothing_collected(self) -> None:
+        # The old retention counted from the clock alone: one sample in 2036
+        # deleted every day file, today's included.
+        for back in range(collector.RETENTION_DAYS + 1):
+            day = self.today - datetime.timedelta(days=back)
+            self.write(f"{day.isoformat()}.csv" if back == 0 else f"{day.isoformat()}.csv.gz")
+        self.write("2036-01-02.csv.gz")  # left by an earlier clock step
+        before = self.names()
+        collector.maintain(str(self.directory), datetime.date(2037, 1, 1))
+        self.assertEqual(self.names(), [*before[:-2], "2026-12-07.csv.gz", "2036-01-02.csv.gz"])
+        # Back on the right clock, a future day file is kept, never deleted.
+        collector.maintain(str(self.directory), self.today)
+        self.assertIn("2036-01-02.csv.gz", self.names())
+        self.assertEqual(len(self.names()), collector.RETENTION_DAYS + 2)
+        # After a stop of days, retention counts from the newest day that
+        # follows another until the collector has written yesterday's.
+        stopped = self.today + datetime.timedelta(days=10)
+        collector.maintain(str(self.directory), stopped)
+        self.assertEqual(len(self.names()), collector.RETENTION_DAYS + 2)
+        self.write(f"{(stopped - datetime.timedelta(days=1)).isoformat()}.csv.gz")
+        collector.maintain(str(self.directory), stopped)
+        self.assertEqual(self.names()[0], "2026-09-18.csv.gz")
+
+    def test_samples_for_a_day_already_gzipped_are_added_to_it(self) -> None:
+        header = ",".join(collector.COLUMNS) + "\n"
+        packed = self.directory / "2026-12-06.csv.gz"
+        earlier = header + "".join(f"{n},1,a\n" for n in range(100))
+        packed.write_bytes(gzip.compress(earlier.encode()))
+        self.write("2026-12-06.csv", header + "500,1,a\n")
+        collector.maintain(str(self.directory), self.today)
+        self.assertEqual(self.names(), ["2026-12-06.csv.gz"])
+        self.assertEqual(gzip.decompress(packed.read_bytes()).decode(), earlier + "500,1,a\n")
+        # A stop between the gzip file's replacement and the CSV file's
+        # unlink leaves both; the next maintenance adds nothing twice.
+        self.write("2026-12-06.csv", header + "500,1,a\n")
+        collector.maintain(str(self.directory), self.today)
+        self.assertEqual(gzip.decompress(packed.read_bytes()).decode(), earlier + "500,1,a\n")
+        # A gzip file that cannot be read keeps the CSV file beside it.
+        packed.write_bytes(b"not gzip")
+        self.write("2026-12-06.csv", header + "600,1,a\n")
+        with self.assertRaises(OSError):
+            collector.maintain(str(self.directory), self.today)
+        self.assertEqual(self.names(), ["2026-12-06.csv", "2026-12-06.csv.gz"])
+
+    def test_a_planted_temporary_name_stops_only_its_own_day(self) -> None:
+        outside = self.write("outside", "secret\n")
+        self.write("2026-12-04.csv", "four\n")
+        (self.directory / "2026-12-04.csv.gz.tmp").mkdir()
+        self.write("2026-12-05.csv", "five\n")
+        (self.directory / "2026-12-05.csv.gz.tmp").symlink_to(outside)
+        self.write("2026-12-06.csv", "six\n")
+        self.write("2026-09-01.csv.gz")
+        with self.assertRaises(OSError):
+            collector.maintain(str(self.directory), self.today)
+        self.assertEqual(
+            self.names(),
+            [
+                "2026-12-04.csv",
+                "2026-12-04.csv.gz.tmp",
+                "2026-12-05.csv",
+                "2026-12-05.csv.gz.tmp",
+                "2026-12-06.csv.gz",
+                "outside",
+            ],
+        )
+        self.assertEqual(outside.read_text(), "secret\n")
+        self.assertEqual(gzip.decompress((self.directory / "2026-12-06.csv.gz").read_bytes()), b"six\n")
+
+    def test_a_clock_step_ahead_and_back_loses_no_sample(self) -> None:
+        noon = datetime.datetime(2026, 12, 7, 12, tzinfo=datetime.UTC).timestamp()
+        ahead = datetime.datetime(2036, 1, 1, tzinfo=datetime.UTC).timestamp()
+        midnight = datetime.datetime(2026, 12, 8, tzinfo=datetime.UTC).timestamp()
+        # Each sample reads the clock twice: for its time, then for the sleep.
+        times = iter(value for at in (noon, ahead, noon + 10, midnight + 5) for value in (at, at))
+        slept: list[float] = []
+        reports = io.StringIO()
+
+        def sleep(seconds: float) -> None:
+            slept.append(seconds)
+            if len(slept) == 4:
+                raise Stop
+
+        original = collector.scrape
+        collector.scrape = lambda: (True, "ci-small", {})
+        self.addCleanup(setattr, collector, "scrape", original)
+        old = self.write("2026-09-09.csv.gz")  # 90 days before the last sample
+        with self.assertRaises(Stop), contextlib.redirect_stderr(reports):
+            collector.run(str(self.directory), clock=lambda: next(times), sleep=sleep)
+        self.assertEqual(reports.getvalue(), "")
+        self.assertTrue(old.exists())
+        self.assertEqual(self.names(), ["2026-09-09.csv.gz", "2026-12-07.csv.gz", "2026-12-08.csv", "2036-01-01.csv"])
+        day = gzip.decompress((self.directory / "2026-12-07.csv.gz").read_bytes()).decode().splitlines()
+        self.assertEqual(day[0], ",".join(collector.COLUMNS))
+        self.assertEqual([row.split(",")[0] for row in day[1:]], [str(int(noon)), str(int(noon + 10))])
 
     def test_run_samples_on_the_interval_and_rotates_when_the_day_changes(self) -> None:
         midnight = datetime.datetime(2026, 12, 7, tzinfo=datetime.UTC).timestamp()

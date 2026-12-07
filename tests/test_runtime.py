@@ -315,6 +315,37 @@ class InitAndListingTests(unittest.TestCase):
                 runtime.prepare_metrics_directory(self.settings(**{key: str(self.scratch.root / "data")}))
             self.assertFalse(path.exists())
 
+    def test_a_data_link_must_not_lead_the_metrics_directory_where_agents_mount_projects(self) -> None:
+        data = self.scratch.root / "data"
+        roots = self.scratch.tmp / "roots"
+        outside = self.scratch.tmp / "outside"
+        for target in (self.scratch.home / "src" / "data", roots / "data", outside):
+            target.mkdir(parents=True)
+        cases = (
+            (self.scratch.home / "src" / "data", {}, str(self.scratch.home)),
+            (roots / "data", {"LLM_PROJECT_ROOTS": f"relative:{roots}"}, str(roots)),
+            # A metrics directory that holds the home directory.
+            (self.scratch.tmp, {"HOME": str(self.scratch.tmp / "metrics" / "home")}, "below which agents"),
+        )
+        for target, overrides, named in cases:
+            if "HOME" in overrides:
+                Path(overrides["HOME"]).mkdir(parents=True)
+            data.symlink_to(target)
+            with self.subTest(target=target), self.assertRaisesRegex(TokenCrateError, named):
+                runtime.prepare_metrics_directory(self.settings(**overrides))
+            self.assertEqual((target / "metrics").exists(), "HOME" in overrides)
+            data.unlink()
+        # Outside every project root, a data link is followed.
+        data.symlink_to(outside)
+        path = runtime.prepare_metrics_directory(self.settings(LLM_PROJECT_ROOTS=str(roots)))
+        self.assertTrue((outside / "metrics").is_dir())
+        self.assertEqual(path, Path(os.path.realpath(self.scratch.root)) / "data" / "metrics")
+        data.unlink()
+        # A checkout below the home directory keeps its own data/metrics:
+        # no project may contain or lie inside the checkout.
+        settings = self.settings(HOME=str(self.scratch.tmp))
+        self.assertTrue(runtime.prepare_metrics_directory(settings).is_dir())
+
     def test_status_prints_one_line_per_model(self) -> None:
         settings = self.settings()
         engine = mock.MagicMock()
