@@ -31,7 +31,7 @@ provider.
 | `pins check` | api.github.com and ghcr.io (llama.cpp releases and images), registry.npmjs.org, hub.docker.com | Only when you run it |
 | The runtime image build | ghcr.io (the llama.cpp server image of each [device](configuration.md#devices) in use) | At `up`, when the image is missing or its inputs changed |
 | An agent image build | docker.io (the Node base image), the Debian and npm mirrors, and the `url` of every asset and Git checkout in the selected [features](features.md) and UI, with the hosts those URLs redirect to | At the first `agent`, `smoke --agent`, or `ui <name>` with that selection |
-| The session proxy's image build | The Debian mirrors (the Squid package), and docker.io when the Node base image is missing | At the first `agent`, `ui`, or `smoke --agent` start with an allowlist, `report`, or `--no-peers`, and after a `NODE_TAG` or `SQUID_VERSION` change |
+| The session proxy's image build | The Debian mirrors (the Squid package), and docker.io when the Node base image is missing | At the first `agent` or `smoke --agent` start, the first `ui` start with an allowlist or `report`, and after a `NODE_TAG` or `SQUID_VERSION` change |
 | The forwarders' base image pull | docker.io (the Node image) | At the first `up`, `ui <name>`, or `--publish` |
 | `--egress` and `--cloud` sessions and browser UIs | With `report`, every public host that the agent, the UI, or your commands contact on ports 443 and 80; with an allowlist, its hosts ([Egress](#egress)) | Only when you ask for it |
 | The `search` feature's tools | `web_search`: Exa's keyless endpoint (`mcp.exa.ai`), or Exa, Brave, Tavily, or Jina with a key from the keys file; `fetch_content`: the page's host, or Firecrawl or Crawl4AI when the keys file sets one up | When the model calls them in a session whose `--egress` or `--cloud` value reaches that host |
@@ -126,16 +126,15 @@ and sends no diagram. The UI daemon listens only on the container's
 
 ### Published ports
 
-`--publish` ([`agent`](cli.md#agent), [`ui`](cli.md#ui)) starts one
-port forwarder for the session or UI. It sits on the `port-publish`
-network, which only port forwarders join, and on one network of its
-target ([Networks](#networks) names it for each start), never
-`filtered`, and it routes nothing (`net.ipv4.ip_forward=0`). It forwards
-plain TCP to that one container, makes no other connection, and carries
-no keys. The containers on the network it joins reach it too, but
-nothing through it that they do not reach directly: a server on
-`0.0.0.0` answers every container on its network. No session reaches
-the `port-publish` side.
+`--publish` ([`agent`](cli.md#agent), [`ui`](cli.md#ui)) starts one port
+forwarder for the session or UI. It sits on the `port-publish` network,
+which only port forwarders join, and on one network of its target
+([Networks](#networks) names it for each start), and it routes nothing
+(`net.ipv4.ip_forward=0`). It forwards plain TCP to that one container,
+makes no other connection, and carries no keys. The containers on the
+network it joins reach it too, but nothing through it that they do not
+reach directly: a server on `0.0.0.0` answers every container on its
+network. No session reaches the `port-publish` side.
 
 Plain TCP means no `Host` check: a published app answers every process
 on the host and a web page in your browser whose name resolves to
@@ -170,27 +169,28 @@ connection. While the service is down, the engine passes that lookup on
 to the host's resolvers, which see the bare name (`llama` or `judge`)
 once per connection.
 
-Offline terminal sessions share the internal `agents` network with each
-other and the model, so sessions of different projects reach each
-other's listeners. Terminal sessions started with an allowlist or
-`report` share the internal `filtered` network the same way, without the
-model; `--no-peers` keeps a terminal session off both ([Session
-proxy](#session-proxy)). All browser UIs, their forwarders, and the
-model share the internal `ui` network. No terminal session reaches a UI.
-A UI started with `--egress` or `--cloud` has a route out through its
-session proxy, so while it runs every other running UI, of any project,
-has a transitive route out through the shared `ui` network (a [settled
-decision](../CONTRIBUTING.md#settled-decisions)). Browser UIs are not
-isolated from each other: treat them as trusted peers with access to
-their mounted projects.
+Each terminal session runs on an internal network of its own, which it
+shares only with its [session proxy](#session-proxy) and, with
+`--publish`, its port forwarder. It reaches no other session, no UI,
+and no model service directly: its proxy relays the model and the
+judge. The proxy of an offline session sits on the internal `agents`
+network with the model, the judge, and the other offline sessions'
+proxies; no agent joins `agents`.
+
+All browser UIs, their forwarders, and the model share the internal
+`ui` network. A UI started with `--egress` or `--cloud` has a route out
+through its session proxy, so while it runs every other running UI, of
+any project, has a transitive route out through the shared `ui` network
+(a [settled decision](../CONTRIBUTING.md#settled-decisions)). Browser
+UIs are not isolated from each other: treat them as trusted peers with
+access to their mounted projects.
 
 The networks of each start, besides `port-publish` for a port forwarder:
 
 | Start | Agent container's networks | [Port forwarder](#published-ports)'s target network | [Session proxy](#session-proxy)'s networks |
 | --- | --- | --- | --- |
-| Offline terminal session | `agents` | `agents` | No proxy |
-| Terminal session with an allowlist or `report` | The session network, and `filtered` unless `--no-peers` | The session network | The default network and the session network |
-| Offline terminal session with `--no-peers` | The session network | The session network | `agents` and the session network |
+| Offline terminal session | The session network | The session network | `agents` and the session network |
+| Terminal session with an allowlist or `report` | The session network | The session network | The default network and the session network |
 | Browser UI, offline | `ui` | `ui` | No proxy |
 | Browser UI with an allowlist or `report` | `ui` and the session network | The session network | The default network and the session network |
 
@@ -200,19 +200,19 @@ address `llama-forward` had at the session's start. When `up` recreates
 default network, which then receives the session's conversation; `up`
 names each running session proxy that holds another address than the
 forwarder's: end its session and start it again.
-An offline `--no-peers` session's proxy reaches llama by name on
-`agents`, and reaches a recreated llama after up to a minute of failed
-model requests.
+An offline session's proxy reaches llama by name on `agents`, and
+reaches a recreated llama after up to a minute of failed model
+requests.
 
-The judge service (`judge`) is on `model`, `agents`, and `ui`,
-publishes no port, and calls out to nothing. A filtered or `report`
-terminal session reaches the judge through its session proxy, which got
-`judge-forward`'s address at start.
-When `judge-forward` is recreated, that address can pass to another
-container on the default network, so the `judge` feature checks before
-every question that the server serves `kev-4b`, and never asks again one that
-does not. A container there that impersonates the judge still receives
-the request and the edits.
+The judge service (`judge`) is on `model`, `agents`, and `ui`, publishes
+no port, and calls out to nothing. A terminal session reaches the judge
+through its session proxy: offline by name on `agents`, otherwise at the
+address `judge-forward` had at the session's start. When `judge-forward`
+is recreated, that address can pass to another container on the default
+network, so the `judge` feature checks before every question that the
+server serves `kev-4b`, and never asks again one that does not. A
+container there that impersonates the judge still receives the request
+and the edits.
 
 ### Services
 
@@ -224,13 +224,13 @@ profile on both engines and have a memory limit
 
 ### Internal networks
 
-The internal `model`, `agents`, `ui`, and `filtered`
-networks have no route out and no gateway through which
-agents reach host services. Compose keeps an existing network's options,
-so `up` and every agent or UI start refuse a network of that name that
-is not internal, that this Compose project did not create, or that fails
-the engine check below; each refusal names its fix. A session network is
-internal too, and its start refuses it when it fails the engine check.
+The internal `model`, `agents`, and `ui` networks have no route out and
+no gateway through which agents reach host services. Compose keeps an
+existing network's options, so `up` and every agent or UI start refuse a
+network of that name that is not internal, that this Compose project did
+not create, or that fails the engine check below; each refusal names its
+fix. A session network is internal too, and its start refuses it when it
+fails the engine check.
 
 ### Rootless Podman
 
@@ -261,12 +261,14 @@ do](agents.md#what-the-container-can-and-cannot-do) states the limits.
 ### Egress
 
 [`agent`](cli.md#agent) gives the values of `--egress` and `--cloud`.
-Every route out of a session or UI goes through its [session
-proxy](#session-proxy), on ports 443 and 80. With `report`, the widest
-value, the session reaches every public host name, and the proxy logs
-each request and refuses only what it refuses for every session: the
-session is unfiltered while it runs and can send the mounted project to
-any host.
+Every route out goes through a [session proxy](#session-proxy), on ports
+443 and 80: a terminal session's own, and for a browser UI its own or,
+through the shared `ui` network, another running UI's
+([Networks](#networks)); a UI start says so with its allowlist. With
+`report`, the widest value, the session reaches every public host name,
+and the proxy logs each request and refuses only what it refuses for
+every session: the session is unfiltered while it runs and can send the
+mounted project to any host.
 
 No value reaches an SSH Git remote, another port, UDP, an address on
 the local network, or a service on the host. Do that work on the host:
@@ -278,13 +280,6 @@ proxy](#session-proxy) of its own, and the proxy's log shows each host
 the session asked for, allowed or refused. The proxy connects on ports
 443 and 80 only; DNS lookups, UDP, and any program that ignores the
 proxy settings fail.
-
-A filtered session is only as filtered as the least filtered peer
-running: a process in it can use a peer's listeners and, through them,
-that peer's route out. A terminal session's peers are the sessions on
-`filtered` ([Networks](#networks)); a browser UI's are the other UIs.
-The start names them in its `peers:` line, or in `report` mode's
-warning.
 
 The proxy decides by host name and port alone and never decrypts a
 connection, so the allowlist limits where the session connects, not
@@ -313,15 +308,15 @@ names `llama` and `judge`.
 
 ### Session proxy
 
-A start with an allowlist, with `report`, or with `--no-peers` runs
-beside a session proxy: a Squid container on a network of the session's
-own that the start creates ([Networks](#networks) gives both for each
-start). The proxy forwards no packets (`net.ipv4.ip_forward=0`). It
-accepts requests only from that network and answers every refusal with
-`403` and a short page. The proxy of a filtered or `report` start
-forwards to the allowed hosts; a terminal session's also relays the
-model and the judge, which a browser UI reaches on `ui`, and an offline
-`--no-peers` session's only relays the model and the judge, by name.
+Every terminal session, and a browser UI started with an allowlist or
+`report`, runs beside a session proxy: a Squid container on a network
+of the session's own that the start creates ([Networks](#networks)
+gives both for each start). The proxy forwards no packets
+(`net.ipv4.ip_forward=0`). It accepts requests only from that network
+and answers every refusal with `403` and a short page. A terminal
+session's proxy relays the model and the judge, which a browser UI
+reaches on `ui`; the proxy of a start with an allowlist or `report`
+also forwards to the allowed hosts.
 
 The proxy goes when its session ends; one that a killed wrapper left
 goes at the next start or `up` ([`agent`](cli.md#agent)).
@@ -411,7 +406,7 @@ as equivalent to full egress)` for it.
 ## Check the boundaries
 
 ```bash
-bash bin/tokencrate smoke --agent pi                  # no route out, no UI peer or port forwarder (run it while a UI and a published session run)
+bash bin/tokencrate smoke --agent pi                  # no route out, no other session, UI, or port forwarder (run it while a UI and a published session run)
 bash bin/tokencrate smoke --agent pi --egress npm     # the session proxy as the only route out
 bash bin/tokencrate smoke --agent pi --publish 5173   # the host reaches 5173, published on 127.0.0.1 alone
 podman network inspect tokencrate_model tokencrate_agents tokencrate_ui --format '{{.Internal}}'   # true, true, true

@@ -290,26 +290,31 @@ against its reason.
 - **The browser UI is agegr's pi-web.** It has the largest community of
   the pi UIs; its exact pi pin holds back `PI_VERSION`. Reconsider if
   pi-web lags pi releases by weeks or pi ships its own browser UI.
-- **Shared networks, and a network of its own only beside a session
-  proxy.** Offline sessions share `agents`, UIs share `ui`, and filtered
-  and `report` terminal sessions share `filtered`. A session proxy
-  shares a network with its one session, and with that session's port
-  forwarder when it publishes ports, so it needs no token; `--no-peers`
-  leaves the shared network for that one. Reconsider if a session
-  network fails on either engine, or if allowlists pooled through
-  `filtered` cost more than sessions seeing each other is worth.
+- **Every terminal session on a network of its own, beside a session
+  proxy of its own; browser UIs share `ui`.** No terminal session
+  reaches another, so none uses another's listeners or route out, and
+  the proxy relays the model and the judge, so none shares a network
+  with them. The proxy shares its network with its one session and that
+  session's port forwarder, so it needs no token. A session costs one
+  more container, which held about 90 MB of memory in a long session.
+  UIs share `ui` with their forwarders, the model, and the judge, so a
+  UI with a route out gives every other running UI one
+  ([Networks](docs/privacy.md#networks)). Reconsider if a session
+  network fails on either engine, if a proxy per session costs more
+  memory than the sessions run at once can spare, or if UIs must be
+  isolated from each other.
 - **A published port goes through a plain TCP forwarder of its own.**
   Docker publishes no port of a container that sits only on internal
   networks, and one forwarder serves both engines. Plain TCP carries any
   protocol, at the price of no `Host` check ([Published
   ports](docs/privacy.md#published-ports)). The forwarder joins one
-  network of its target, the session network when there is one, and
-  routes nothing: that network then holds one more container with a
-  route out. It listens on all its addresses, because rootless Podman
-  6.2 delivers a published connection to either of them. Reconsider if
-  Docker publishes ports from internal networks, if a published app
-  needs a `Host` check, or if a session must not share its network with
-  a container that has a route out.
+  network of its target, the session network, or `ui` for an offline
+  browser UI, and routes nothing: that network then holds one more
+  container with a route out. It listens on all its addresses, because
+  rootless Podman 6.2 delivers a published connection to either of them.
+  Reconsider if Docker publishes ports from internal networks, if a
+  published app needs a `Host` check, or if a session must not share its
+  network with a container that has a route out.
 - **The model services sit on internal networks alone, each behind a
   forwarder.** llama-server downloads an image URL that a chat request
   names, and no option turns that off, so the containers that receive
@@ -397,20 +402,23 @@ against its reason.
   TLS: interception needs a CA per session that every toolchain in the
   image trusts, and breaks tools that pin certificates, so everything
   that needs it is a non-goal ([Egress](docs/privacy.md#egress)). The
-  same proxy relays the model and the judge, so a proxied session needs
-  no network shared with them. No value bypasses the proxy: `report` is
-  the widest, and SSH remotes, other ports, UDP, the LAN, and host
-  services stay on the host. A container with a route of its own would
-  sit on the default network, whose gateway on Docker is the host, would
-  need the model and the judge pinned by address, and on rootless Podman
-  could send UDP into every internal network (netavark 2.1.0 adds no
-  isolation rule for an internal bridge). Squid has the largest
-  community of the forward proxies considered; its image is Debian's
-  package on the agent's base image, because a default rootless Podman
-  cannot pull the prebuilt one. Reconsider when a credential forwarder
-  is needed, when Squid loses a behavior `squid.conf` relies on, when the relay slows
-  or breaks long requests, or when work the host does now (an SSH
-  remote, UDP, the LAN) must run in a session.
+  same proxy relays the model and the judge to every terminal session,
+  offline ones included, so none shares a network with them; a
+  session of nearly two hours that reached 144K tokens of context ran
+  through the relay with no request error and no measurable added delay.
+  No value bypasses the proxy: `report` is the widest, and SSH remotes,
+  other ports, UDP, the LAN, and host services stay on the host. A
+  container with a route of its own would sit on the default network,
+  whose gateway on Docker is the host, would need the model and the
+  judge pinned by address, and on rootless Podman could send UDP into
+  every internal network (netavark 2.1.0 adds no isolation rule for an
+  internal bridge). Squid has the largest community of the forward
+  proxies considered; its image is Debian's package on the agent's base
+  image, because a default rootless Podman cannot pull the prebuilt one.
+  Reconsider when a credential forwarder is needed, when Squid loses a
+  behavior `squid.conf` relies on, when the relay slows or breaks long
+  requests, or when work the host does now (an SSH remote, UDP, the LAN)
+  must run in a session.
 - **`--cloud` takes an `--egress` value and has no default.** A bare
   `--cloud` is refused: an allowlist limits where the session connects
   while the keys file stays mounted whole ([Cloud

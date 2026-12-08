@@ -23,10 +23,10 @@ General rules:
   profile.
 - With `LLM_MODEL_SERVER=false` ([Without a local
   model](agents.md#without-a-local-model)), `up`, `logs`, `smoke`,
-  `bench`, `--profile`, and an offline `--no-peers` start are refused,
-  `agent pi` and `ui` need [`--cloud`](#agent), `smoke --agent pi`
-  probes no model endpoint, and `doctor` skips the GPU and port checks
-  of the model server.
+  `bench`, and `--profile` are refused, `agent pi` and `ui` need
+  [`--cloud`](#agent), `smoke --agent pi` needs `--egress` and probes no
+  model endpoint, and `doctor` skips the GPU and port checks of the
+  model server.
 - Every flag that takes a value is refused when given twice, except
   `--publish`, whose entries add up. A list (`--features`, `--skills`,
   `--skill-sets`, `--weights`, `--profiles`) is comma-separated and
@@ -181,34 +181,33 @@ that a tiny model can still check the transport and template.
 [`agent`](#agent) does, against a scratch project and home in a
 temporary directory, and needs what `agent` needs. It checks from inside
 the container that there is no route out, no name resolution, no
-reachable browser UI or port forwarder, and on Docker no gateway
-address, plus the user, home, project, skills, and read-only root
-filesystem ([`agent-check.sh`](../services/agents/agent-check.sh)
-defines the checks). With the model server, it also checks that the
-llama and judge containers sit on internal networks alone and resolve no
-public name ([What leaves the
-machine](privacy.md#what-leaves-the-machine)). It saves no report, and
-it proves that the routes are absent, not what the reachable model does.
+reachable browser UI, port forwarder, or agent or session proxy of
+another session, and on Docker no gateway address, plus the user, home,
+project, skills, and read-only root filesystem
+([`agent-check.sh`](../services/agents/agent-check.sh) defines the
+checks). With the model server, it also checks that the model answers
+through the session proxy's relay, and that the llama and judge
+containers sit on internal networks alone and resolve no public name
+([What leaves the machine](privacy.md#what-leaves-the-machine)). It
+saves no report, and it proves that the routes are absent, not what the
+reachable model does.
 For pi, `--features` overrides `LLM_FEATURES`, and each selected
 feature's `check` lines ([Write a feature](features.md#write-a-feature))
 add one line per feature. `--ui <name>` builds that
 [UI](features.md#uis) into the checked image too, so its `check` lines
 run; the container is still a terminal agent's. `--skills`,
 `--skill-sets`, and `--stack` select as for [`agent`](#agent). A browser
-UI or a port forwarder is probed only while it runs.
+UI, a port forwarder, or another session is probed only while it runs;
+with no other session running, the check says so in a warning.
 
-`--egress`, `--no-peers`, and `--publish` place the container as they
-place an [`agent`](#agent) session, and the check never carries a
-provider key:
+`--egress` and `--publish` place the container as they place an
+[`agent`](#agent) session, and the check never carries a provider key:
 
 - An allowlist or `report`: a connection that ignores the [session
   proxy](privacy.md#session-proxy) must fail, the proxy must answer
   `403` for an address, the model by name, port 22, and, with an
-  allowlist, an unlisted name, and the model must answer through the
-  relay. Which listed host answers is not probed.
-- `--no-peers`: no TCP connection to the agents and session proxies of
-  other running sessions; with no other session running, the check says
-  so in a warning.
+  allowlist, an unlisted name. Which listed host answers is not
+  probed.
 - `--publish`: the host must reach each port through the session's port
   forwarder, published on `127.0.0.1` alone.
 
@@ -216,7 +215,7 @@ provider key:
 bash bin/tokencrate smoke
 bash bin/tokencrate smoke --agent pi
 bash bin/tokencrate smoke --agent pi --egress report
-bash bin/tokencrate smoke --agent pi --egress npm --no-peers
+bash bin/tokencrate smoke --agent pi --egress npm --publish 5173
 ```
 
 ## bench
@@ -393,11 +392,6 @@ storage directory, `config/`, `local/features/`, `services/`, or
 entrypoint then refuses a line it cannot use, naming it;
 [Cloud providers](agents.md#cloud-providers) states the line rule.
 `--egress` alone hands the container no key.
-
-`--no-peers` puts the session on a network of its own beside its session
-proxy, so no other session connects to it: an offline session reaches
-the model through the proxy, and a filtered or `report` session leaves
-`filtered`.
 
 `--memory project|global` needs the `memory` feature ([Memory between
 sessions](agents.md#memory-between-sessions)) and works with any

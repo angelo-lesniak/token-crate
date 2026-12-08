@@ -181,9 +181,9 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
   The transcript holds the first failure as a `custom` entry with
   `"customType":"judge"`, such as `TypeError: EAI_AGAIN`.
 - No status: the feature is not in the session's selection, or a
-  terminal session with a session proxy got no judge address. The
-  wrapper passes the address at the start, and only when
-  `LLM_JUDGE_SERVER` is true and the judge service runs.
+  terminal session got no judge address. The wrapper passes the address
+  at the start, and only when `LLM_JUDGE_SERVER` is true and the judge
+  service runs.
 
 ## Ask for help
 

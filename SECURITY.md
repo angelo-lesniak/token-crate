@@ -61,14 +61,18 @@ gives the practice and how to bring the agent's work over.
 
 ### Routes out
 
-- Every route out of a session goes through a proxy of its own, on
-  ports 443 and 80: to the hosts of its allowlists, or with `report` to
-  every public host. The proxy decides by host name and port and never
-  decrypts a connection, so it limits where the session connects, not
-  what it sends. No session reaches an SSH Git remote, UDP, the local
-  network, or a service on the host; that work stays on the host.
-  [Egress](docs/privacy.md#egress) gives the limits of each `--egress`
-  and `--cloud` value.
+- A session started with `--egress` or `--cloud` reaches the outside
+  through a proxy of its own, on ports 443 and 80: the hosts of its
+  allowlists, or with `report` every public host. The proxy decides by
+  host name and port and never decrypts a connection, so it limits where
+  the session connects, not what it sends. No session reaches an SSH Git
+  remote, UDP, the local network, or a service on the host; that work
+  stays on the host. [Egress](docs/privacy.md#egress) gives the limits
+  of each `--egress` and `--cloud` value.
+- Each terminal session runs on a network of its own and reaches no
+  other session. Browser UIs share one network, so while one UI has a
+  route out, every other running UI reaches the outside through it
+  ([Networks](docs/privacy.md#networks)).
 - Every process in a `--cloud` session can read every key in the cloud
   keys file and send it to any host that the session reaches ([Cloud
   providers](docs/agents.md#cloud-providers)).
@@ -83,8 +87,8 @@ gives the practice and how to bring the agent's work over.
 Every session and browser UI uses the same llama-server. The
 `timings.cache_n` value of a response is the number of prompt tokens
 that the server took from its cache, so a session can test whether a
-guessed text matches a prompt that another session sent, in another
-project or with `--no-peers` too. This is an accepted risk; only a
+guessed text matches a prompt that another session sent, in any project
+and from a network of its own too. This is an accepted risk; only a
 separate model server per project would close it. Sessions that run at
 the same time share the cache; before a session in a project you do not
 trust, run `down` and `up` if earlier sessions sent secrets.
