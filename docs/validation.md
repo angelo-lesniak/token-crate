@@ -9,19 +9,19 @@ on the date.
 
 | Procedure | GPU host, rootless Podman | Virtual machine, rootless Podman | Virtual machine, Docker Engine |
 | --- | --- | --- | --- |
-| [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-12-04 in strict mode | does not apply |
-| [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia` | 2026-12-04 | 2026-12-04, Engine 29.10.0 with Docker Compose 5.8.0 |
+| [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-12-08 in strict mode | does not apply |
+| [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia` | 2026-12-08 | 2026-12-04, Engine 29.10.0 with Docker Compose 5.8.0 |
 | [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-29 (driver 620.73.04, Podman 6.1.4): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, and `gpt-oss-20b-mxfp4` weights and the commit check; for every Qwen3.8-27B profile but `qwen3.8-27b-q3-32k`, an image request (refused by `qwen3.8-27b-q4-mtp-3x56k`) and `bench --long` with the GPU memory after each, also beside the judge service for the profiles sized for it, and a prompt that fills the default profile's slot; 2026-11-09 the built-in chat UI and the sessions across `down` and `up` | does not apply | does not apply |
 | [AMD iGPU (Vulkan)](#amd-device-check) | 2026-11-27 on a Radeon 610M (gfx1036): `doctor`, `up`, `smoke`, and `bench --long` for `gpt-oss-20b-igpu-32k`, and the judge service on `amd` beside the Qwen3.8-27B Q4 weights in one 128K slot on `nvidia`; also those on the 610M, with MTP drafts accepted and a correct answer to an image request | does not apply | does not apply |
 | [ROCm: build and start without a device](#amd-device-check) | 2026-11-27, with `doctor` and `up` refusing `LLM_AMD_BACKEND=rocm` on the Radeon 610M | does not apply (no room for the image) | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | not run: offline, with `--egress npm --publish 47001` and with `--egress report`, and for `judge` offline and with `--egress npm` through the judge relay; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view` | not run: offline, with `--egress npm` and `--egress report`, and for `judge` (a stand-in model) offline and with `--egress npm`; 2026-11-22 for `coding,guard,judge,roles,todo`; 2026-11-18 for `coding`, `coding,metrics`, `coding,debug,odin`, and `coding,guard,judge,todo,mcp,search` | not run: offline, with `--egress npm` and `--egress report`, and for `judge` (a stand-in model) offline and with `--egress npm`; 2026-11-09 for `coding`, `coding,metrics`, and `coding,debug,odin` |
-| [Agent home check](#agent-home-check) | 2026-11-23 | 2026-11-22 | 2026-11-09 |
-| [Cross-project containment check](#cross-project-containment-check) | not run | not run | not run |
-| [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-11-22 | 2026-11-09 |
-| [Cloud check](#cloud-check) | not run | not run | not run |
-| [Cloud-only check](#cloud-only-check) | not run | not run | not run |
-| [Filtered egress check](#filtered-egress-check) | not run | not run | not run |
-| [Stats check](#stats-check) | not run | not run | not run |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | not run: offline, with `--egress npm --publish 47001` and with `--egress report`, and for `judge` offline and with `--egress npm` through the judge relay; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view` | 2026-12-08 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py`; 2026-11-22 for `coding,guard,judge,roles,todo` | not run: offline, with `--egress npm` and `--egress report`, and for `judge` (a stand-in model) offline and with `--egress npm`; 2026-11-09 for `coding`, `coding,metrics`, and `coding,debug,odin` |
+| [Agent home check](#agent-home-check) | 2026-11-23 | 2026-12-08 | 2026-11-09 |
+| [Cross-project containment check](#cross-project-containment-check) | not run | 2026-12-08 | not run |
+| [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-12-08 | 2026-11-09 |
+| [Cloud check](#cloud-check) | not run | 2026-12-08, steps 1 to 3 and 5; step 4 not run (no real key) | not run |
+| [Cloud-only check](#cloud-only-check) | not run | 2026-12-08 | not run |
+| [Filtered egress check](#filtered-egress-check) | not run | 2026-12-08, without `--dns-log` and without the `CLOUD` check (no keys file) | not run |
+| [Stats check](#stats-check) | not run | 2026-12-08 on `cpu` | not run |
 
 Each run used the pins of its date.
 
@@ -352,8 +352,9 @@ log format, with `LLM_DASHBOARD=true`:
    "/tmp/$day.csv" data/metrics/`.
 5. `bash bin/tokencrate down`: 30 to 40 seconds after the last sample,
    the header reads **Model server stopped** and History keeps the
-   samples; `up` brings the Now band's numbers back. Stop `stats --serve` with Ctrl-C: the open page
-   reads **Stats page stopped**.
+   samples; `up` brings the Now band's numbers back. Stop
+   `stats --serve` with Ctrl-C: the open page reads **Stats page
+   stopped**.
 6. Set `LLM_DASHBOARD=false`, run `down` and `up`, and start
    `stats --serve` again: the header reads **Metrics collector off**.
 7. After a session started with `--egress report`, the Usage band's

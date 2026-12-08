@@ -261,8 +261,9 @@ against its reason.
   a no-op on the others; one build number keeps a profile and the router
   observations true on every device. The metrics collector needs
   `python3`, which an image has only as another package's dependency, so
-  the build imports the collector and fails on an image without it. Reconsider if a backend's
-  image needs a step the others cannot run, or drops `python3`.
+  the build imports the collector and fails on an image without it.
+  Reconsider if a backend's image needs a step the others cannot run, or
+  drops `python3`.
 - **AMD runs Vulkan and ROCm, and `auto` prefers ROCm where it runs.**
   ROCm is built for a list of discrete and recent integrated GPUs only,
   Vulkan runs on all of them; `auto` picks ROCm for a listed gfx target

@@ -5,10 +5,10 @@ request to `LLM_AGENTS_DIR/egress/<project>-<hash>/<session>.jsonl`
 (services/egress/squid.conf, `logformat tokencrate`). `read_log` sums one
 log: the hosts the proxy forwarded to, the hosts it refused, and the bytes
 each way; `read_logs` does so for every log below the agents directory.
-The stats page's Usage band shows them; a session's end can print its
-own. Squid writes the file, but the hosts in it are whatever the session
-asked for, so a line is taken only when it holds exactly the format's
-fields, each a string of the shape Squid prints; any other line is
+The Usage band of the stats page (`stats` and `stats --serve`) shows
+them. Squid writes the file, but the hosts in it are whatever the
+session asked for, so a line is taken only when it holds exactly the
+format's fields, each a string of the shape Squid prints; any other line is
 counted as skipped. Each file is opened through
 `stats.transcripts.open_transcript` (a regular file below the agents
 directory, nothing followed).
