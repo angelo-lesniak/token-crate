@@ -16,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import TokenCrateError, allowlists, features, profiles, publish, stale
+from . import allowlists, features, profiles, publish, stale
 from .engine import SERVICE_LABEL, Engine, addresses
 from .env import Settings
 from .session import RELAY_PORTS, SkillRequest, plan, resolve_project_directory
@@ -47,7 +47,6 @@ def run_agent(
     arguments: list[str],
     feature_names: str | None = None,
     cloud: bool = False,
-    no_peers: bool = False,
     memory: str = "",
     skill_request: SkillRequest | None = None,
     ports: tuple[publish.Port, ...] = (),
@@ -72,7 +71,6 @@ def run_agent(
         feature_names=feature_names,
         egress=egress,
         cloud=cloud,
-        no_peers=no_peers,
         memory=memory,
         skill_request=skill_request,
     )
@@ -154,15 +152,15 @@ def agent_check(
     ui_targets: str,
     feature_names: str | None = None,
     egress: str = "",
-    no_peers: bool = False,
     skill_request: SkillRequest | None = None,
     ui_name: str = "",
     ports: tuple[publish.Port, ...] = (),
 ) -> int:
     """Prove from inside an agent container that the model is reachable and
-    that there is no route out, no browser-UI peer, and on Docker no gateway
-    address on the agents network. The scratch project and agent home live
-    in a temporary directory, removed after the container is stopped. The
+    that there is no route out, no browser-UI peer, no other session, and on
+    Docker no gateway address on its session network. The scratch project
+    and agent home live in a temporary directory, removed after the
+    container is stopped. The
     engine name, the start's access, the session proxy's address, the
     gateway of the network the agent sits on, the UI peers
     (`uis.peer_targets`), and the other sessions (`peer_targets`) go in
@@ -171,11 +169,11 @@ def agent_check(
     The check holds the stack lock while it runs: it is short, and a
     `down` meanwhile would turn into a finding.
 
-    With `egress` (an allowlist or `report`) the same container starts as
-    `agent --egress` would place it: on its session network, where the
-    forward proxy is the only route out. `no_peers` places it as `agent
-    --no-peers` does. What still must not be reachable is a browser UI.
-    No provider key is passed either way, so the check never carries a
+    The container starts as `agent` would place it: on its session
+    network, beside its session proxy, which relays the model services and,
+    with `egress` (an allowlist or `report`), is the only route out. What
+    still must not be reachable is a browser UI or another session.
+    No provider key is passed, so the check never carries a
     credential.
 
     `ui_name` builds that UI into the checked image, so its `check` lines
@@ -204,32 +202,18 @@ def agent_check(
             scratch / "project",
             feature_names=feature_names,
             egress=egress,
-            no_peers=no_peers,
             home=scratch / "home",
             skill_request=skill_request,
             checked_ui=features.load_ui(settings.root, ui_name) if ui_name else None,
         )
         launch.build(engine)
         with engine.lock("smoke --agent"):
-            offline = launch.access == "offline" and not no_peers
-            if offline and engine.network_document("agents", missing_ok=True) is None:
-                # With no llama service (LLM_MODEL_SERVER=false) nothing has
-                # created the network yet; a first container does, so the
-                # check gets the gateway the network is created with.
-                created = launch.run(
-                    engine, f"tokencrate-agent-check-{secrets.token_hex(6)}", command=("true",), no_deps=True
-                )
-                if created.returncode:
-                    raise TokenCrateError(
-                        f"the container that creates the agents network failed (status {created.returncode})"
-                    )
             name = f"tokencrate-agent-check-{secrets.token_hex(6)}"
             with (
                 launch.session(engine, name) as proxy,
                 publish.forwarder(engine, launch, name, ports) as options,
                 publish.host_probe(ports) as reached,
             ):
-                gateway = proxy.gateway if proxy is not None else engine.network_gateway("agents")
                 result = launch.run(
                     engine,
                     name,
@@ -238,11 +222,10 @@ def agent_check(
                     f"TOKENCRATE_ENGINE={engine.name}",
                     "-e",
                     f"TOKENCRATE_CHECK_ACCESS={launch.access}",
-                    *(("-e", "TOKENCRATE_CHECK_NO_PEERS=1") if no_peers else ()),
                     "-e",
                     f"TOKENCRATE_SESSION_PROXY={proxy.address if proxy else ''}",
                     "-e",
-                    f"TOKENCRATE_AGENTS_GATEWAY={gateway}",
+                    f"TOKENCRATE_AGENTS_GATEWAY={proxy.gateway if proxy else ''}",
                     "-e",
                     f"TOKENCRATE_UI_TARGETS={ui_targets}",
                     "-e",

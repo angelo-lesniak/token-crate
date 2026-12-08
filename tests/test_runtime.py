@@ -344,7 +344,7 @@ class InitAndListingTests(unittest.TestCase):
         # A dangling link, as data or as data/metrics, is refused, not followed.
         missing = self.scratch.tmp / "missing"
         data.symlink_to(missing)
-        with self.assertRaisesRegex(TokenCrateError, "cannot create the metrics directory"):
+        with self.assertRaisesRegex(TokenCrateError, f"cannot create the metrics directory .*\\({data} is a link"):
             runtime.prepare_metrics_directory(self.settings(LLM_PROJECT_ROOTS=str(roots)))
         self.assertFalse(missing.exists())
         data.unlink()
@@ -721,7 +721,7 @@ class IsolatedNetworkTests(unittest.TestCase):
         engine.network_document.return_value = None
         runtime.require_isolated_networks(engine)
         asked = [call.args[0] for call in engine.network_document.call_args_list]
-        self.assertEqual(sorted(asked), ["agents", "filtered", "model", "ui"])
+        self.assertEqual(sorted(asked), ["agents", "model", "ui"])
 
     def test_a_bridge_with_forwarding_off_passes_silently(self) -> None:
         with mock.patch.object(runtime, "warn") as warn:

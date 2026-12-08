@@ -153,15 +153,14 @@ COMPOSE_FILES = (
     "compose/agent-render-group.yaml",
     "compose/agent-session.yaml",
     "compose/agent-filtered.yaml",
-    "compose/agent-peers.yaml",
     "compose/session-proxy.yaml",
     "compose/session-proxy-offline.yaml",
 )
-# The internal networks: agents and the model; the browser UI, the model, and
-# the forwarder; the filtered sessions that keep their peers; the model
-# services and their forwarders. ui-publish carries the forwarder's
-# published port alone.
-INTERNAL_NETWORKS = ("agents", "ui", "filtered", "model")
+# The internal networks: the model services and the offline sessions'
+# relays; the browser UIs, the model, and the forwarder; the model services
+# and their forwarders. ui-publish carries the forwarder's published port
+# alone.
+INTERNAL_NETWORKS = ("agents", "ui", "model")
 # The variables one agent or UI start sets, and the labels `up` and a
 # session proxy's start set: the only ones a Compose file may give a fallback, because both parsers
 # interpolate every service on every call (compose.yaml, the interpolation
@@ -533,13 +532,15 @@ class ProjectContractTests(unittest.TestCase):
         # target's network at run time, which makes it, on `agents`, a
         # container with a route out: it connects only to the one address
         # it is given, and no session reaches its `port-publish` side
-        # (`smoke --agent`); a terminal agent reaches the model and the
-        # other offline sessions; a browser UI reaches the model and its
-        # forwarder; every published port binds the loopback address.
+        # (`smoke --agent`); a terminal agent as compose.yaml alone places
+        # it (the wrapper always moves it to its session network,
+        # compose/agent-session.yaml) reaches the model services alone; a
+        # browser UI reaches the model and its forwarder; every published
+        # port binds the loopback address.
         compose = load_yaml("compose.yaml")
         networks = compose.get("networks") or {}
         internal = {name for name, network in networks.items() if (network or {}).get("internal")}
-        self.assertEqual(internal, set(INTERNAL_NETWORKS), "the internal networks are agents, ui, filtered, model")
+        self.assertEqual(internal, set(INTERNAL_NETWORKS), "the internal networks are agents, ui, model")
         publish = {name for name in networks if name.endswith("-publish")}
         self.assertEqual(
             set(networks) - internal, {"default", *publish}, "every other network is default or a publisher's"
@@ -604,12 +605,12 @@ class ProjectContractTests(unittest.TestCase):
             self.assertEqual(
                 neighbours(name),
                 {"llama", JUDGE_SERVICE, *AGENT_SERVICES} - {name},
-                f"a terminal agent ({name}) reaches the model, the judge server, and the other offline sessions",
+                f"a terminal agent ({name}) reaches the model and the judge server",
             )
         self.assertEqual(
             neighbours(JUDGE_SERVICE),
             {"llama", *AGENT_SERVICES, *UI_SERVICES, *MODEL_FORWARDERS},
-            "the judge server shares the offline sessions' and the browser UIs' networks, and the model's",
+            "the judge server shares the offline relays' and the browser UIs' networks, and the model's",
         )
         # Its session network comes from compose/session-proxy.yaml; no
         # agent shares the default network with it.

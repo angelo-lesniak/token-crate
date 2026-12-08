@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Runs inside an agent container: proves that the model endpoint, when there
 # is one, is reachable and that the routes out are absent (one network, no
-# route through a gateway, no name resolution, no browser-UI peer, and on
-# Docker no gateway address on the agents network, through which host services would be reachable). It proves the
-# absence of those routes, nothing about what the reachable model does.
-# A session with a session proxy (TOKENCRATE_SESSION_PROXY) reaches the
-# model through its relay by address; a filtered or report session reaches
+# route through a gateway, no name resolution, no browser-UI peer, no other
+# session, and on Docker no gateway address on the session network, through
+# which host services would be reachable). It proves the absence of those
+# routes, nothing about what the reachable model does.
+# The session reaches the model through its session proxy's relay
+# (TOKENCRATE_SESSION_PROXY) by address; a filtered or report session reaches
 # everything else through its forward proxy (TOKENCRATE_EGRESS_PROXY) or
 # not at all, and the check asks that proxy for what it must refuse.
 # Used by `bin/tokencrate smoke --agent`, which passes the engine name, the
-# start's access (TOKENCRATE_CHECK_ACCESS, TOKENCRATE_CHECK_NO_PEERS), the
-# session proxy's address, the gateway of the network the agent sits on,
+# start's access (TOKENCRATE_CHECK_ACCESS), the session proxy's address,
+# the gateway of the network the agent sits on,
 # and the browser UIs and other sessions it must not reach.
 set -uo pipefail
 
@@ -65,7 +66,6 @@ access=${TOKENCRATE_CHECK_ACCESS:-offline}
 filtered=false
 [[ "$access" != filtered && "$access" != report ]] || filtered=true
 relay=${TOKENCRATE_SESSION_PROXY:-}
-no_peers=${TOKENCRATE_CHECK_NO_PEERS:-}
 forward=${TOKENCRATE_EGRESS_PROXY:-}
 
 case "$access" in
@@ -73,7 +73,6 @@ case "$access" in
   report) mode=', --egress report' ;;
   *) mode= ;;
 esac
-[[ -z "$no_peers" ]] || mode+=', --no-peers'
 printf '== TokenCrate agent container check (%s%s) ==\n' "${TOKENCRATE_AGENT:-unknown}" "$mode"
 report info "running as $(id -u):$(id -g) with HOME=$HOME"
 
@@ -151,19 +150,17 @@ if ((${#publish_ports[@]})); then
 fi
 
 # Containment is proven by routes, not names. The container sits on exactly
-# one network, so it cannot relay between two. An offline session has no
-# route through a gateway (IPv4 or IPv6; a route to the model's network is
-# on-link) and resolves no public name. A filtered or report session has
-# no route either: its way out is the proxy.
+# one network, its session's, so it cannot relay between two. It has no
+# route through a gateway (IPv4 or IPv6; the route to the session network
+# is on-link) and resolves no public name: a filtered or report session's
+# way out is the proxy.
 # Ethernet devices only (type 1): a kernel with tunnel modules loaded puts
 # fallback tunnel devices into every network namespace.
 interfaces=0
 for device in /sys/class/net/*; do
   [[ "$(cat "$device/type" 2>/dev/null)" == 1 ]] && interfaces=$((interfaces + 1))
 done
-if [[ "$filtered" == true ]]; then
-  report info "the container has $interfaces network interfaces (the session network, and the peers network when the start joins it)"
-elif ((interfaces == 1)); then
+if ((interfaces == 1)); then
   report ok 'the container has one network interface'
 else
   report fail "the container has $interfaces network interfaces instead of one"
@@ -314,18 +311,13 @@ for target in ${TOKENCRATE_PUBLISH_PEERS:-}; do
 done
 
 # Other sessions' agents and proxies (TOKENCRATE_PEER_TARGETS; a proxy's
-# carries the prefix `proxy:`). With --no-peers nothing of them may be
-# reachable; a refused connection counts, since the packet arrived. Without
-# it, other agents may answer. An offline relay sits on `agents`, so an
-# offline session there shares it with them and only the proxy's client
-# rule keeps it out: such a proxy must refuse it (403); from anywhere else
-# it must be unreachable.
+# carries the prefix `proxy:`). The session shares its network with its
+# own proxy alone, so nothing of them may be reachable; a refused
+# connection counts, since the packet arrived.
 peer_targets=${TOKENCRATE_PEER_TARGETS:-}
-if [[ -n "$no_peers" && -z "$peer_targets" ]]; then
-  report warn 'no other session running; --no-peers isolation not tested'
+if [[ -z "$peer_targets" ]]; then
+  report warn 'no other session running; session isolation not tested'
 fi
-shared=false
-[[ -n "$no_peers" || "$filtered" == true ]] || shared=true
 for target in $peer_targets; do
   kind=agent
   if [[ "$target" == proxy:* ]]; then
@@ -338,51 +330,31 @@ for target in $peer_targets; do
   reach=$(tcp_probe "$peer" "$port")
   if [[ "$reach" == closed ]]; then
     report ok "the $kind of another session is not reachable: $target"
-  elif [[ "$kind" == proxy && "$shared" == true && "$reach" == refused ]]; then
-    report ok "another session's proxy shares a network with this session; nothing listens on $target"
-  elif [[ "$kind" == proxy && "$shared" == true ]]; then
-    status=$(proxy_status "http://$peer:$port" "$LLAMA_URL/health")
-    if [[ "$status" == 403 ]]; then
-      report ok "another session's proxy shares a network with this session and refuses it (403): $target"
-    else
-      report fail "another session's proxy serves this session ($status): $target"
-    fi
-  elif [[ "$kind" == proxy ]]; then
-    report fail "the container reached another session's proxy ($reach): $target"
-  elif [[ -n "$no_peers" ]]; then
-    report fail "the container reached another session's agent ($reach) although it was started with --no-peers: $target"
   else
-    report info "another session's agent answers ($reach; peers are allowed without --no-peers): $target"
+    report fail "the container reached another session's $kind ($reach): $target"
   fi
 done
 
 # On Docker an internal bridge normally keeps a host address (the gateway),
-# through which host services bound to all interfaces are reachable;
-# compose/docker.yaml removes it, so on Docker any gateway at all is a
-# failure (a network created without the overlay, or an old Engine). The
+# through which host services bound to all interfaces are reachable; the
+# wrapper creates the session network without it (gateway mode isolated),
+# so on Docker any gateway at all is a failure (an old Engine). The
 # wrapper passes the gateway the engine reports, because from inside the
 # container the first address of the subnet can belong to a peer. The probe
 # says whether the address answers (a closed port that refuses is an
 # answer); on Podman that is the user's network namespace, not the host.
-# With a session proxy the agent sits on its session network, created the
-# same way, and the gateway is that network's.
+# The gateway is the session network's.
 gateway=${TOKENCRATE_AGENTS_GATEWAY:-}
-network=agents
-remedy=' (run bash bin/tokencrate down, then up)'
-if [[ -n "$relay" ]]; then
-  network=session
-  remedy=
-fi
 if [[ -z "$gateway" ]]; then
-  report ok "the $network network has no gateway address"
+  report ok "the session network has no gateway address"
 else
   answers=true
   [[ "$(tcp_probe "$gateway" 1)" != closed ]] || answers=false
   if [[ "${TOKENCRATE_ENGINE:-}" == docker ]]; then
     if [[ "$answers" == true ]]; then
-      report fail "the bridge gateway $gateway answers; host services bound to all interfaces are reachable$remedy"
+      report fail "the bridge gateway $gateway answers; host services bound to all interfaces are reachable"
     else
-      report fail "the $network network has a gateway address ($gateway) although Docker should create it without one$remedy"
+      report fail "the session network has a gateway address ($gateway) although Docker should create it without one"
     fi
   elif [[ "$answers" == true ]]; then
     report ok "the gateway $gateway answers from the user's network namespace (rootless Podman), which holds no host service"
@@ -391,9 +363,7 @@ else
   fi
 fi
 
-# Offline, the judge feature's own check expects the name, which resolves
-# on the internal networks only. With a session proxy the judge is the
-# relay's second port.
+# The judge is the relay's second port.
 judge_url=${TOKENCRATE_JUDGE_URL:-}
 if [[ -n "$relay" ]]; then
   if [[ -z "$judge_url" ]]; then

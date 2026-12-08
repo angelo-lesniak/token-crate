@@ -327,7 +327,7 @@ class AllowlistTests(unittest.TestCase):
                 allowlists.Grant("named hosts", "", ("api.example.com",)),
             ),
         )
-        lines, warnings = allowlists.start_lines(policy, log, "others share the filtered network")
+        lines, warnings = allowlists.start_lines(policy, log, "other UIs share the ui network")
         self.assertEqual(
             lines,
             [
@@ -337,7 +337,7 @@ class AllowlistTests(unittest.TestCase):
                 "  github: github.com - equivalent to full egress",
                 "  named hosts: api.example.com - unclassified (treat as equivalent to full egress)",
                 "  denied: gist.github.com",
-                "  peers: others share the filtered network",
+                "  peers: other UIs share the ui network",
             ],
         )
         # Named hosts say what they are on their own line; a list of class

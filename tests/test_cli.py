@@ -756,11 +756,13 @@ class CliTests(unittest.TestCase):
             "smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-160k", FAKE_ENGINE_LLAMA_RUNNING="true"
         )
         self.assertIn("tokencrate-agent-check", check)
-        # The gateway of the agents network, as the engine reports it, goes
-        # into the check; the fake reports none (Docker's isolated mode).
+        # The check runs on its session network beside its relay; that
+        # network's gateway, as the engine reports it, goes into the check;
+        # the fake reports none (Docker's isolated mode).
+        self.assertIn("--file compose/agent-session.yaml --file compose/agent-llama.yaml --profile agent-pi", check)
         self.assertRegex(
             check,
-            r"-e TOKENCRATE_ENGINE=docker -e TOKENCRATE_CHECK_ACCESS=offline -e TOKENCRATE_SESSION_PROXY= "
+            r"-e TOKENCRATE_ENGINE=docker -e TOKENCRATE_CHECK_ACCESS=offline -e TOKENCRATE_SESSION_PROXY=10\.90\.0\.2 "
             r"-e TOKENCRATE_AGENTS_GATEWAY= -e TOKENCRATE_UI_TARGETS= -e TOKENCRATE_PEER_TARGETS= "
             r"-e TOKENCRATE_PUBLISH_PEERS= "
             r"-e 'TOKENCRATE_HOST_FINDINGS=ok\|llama sits on internal networks alone "
@@ -864,12 +866,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads((pi_lists / "models-cloud-only.json").read_text()), {"providers": {}})
         self.assertEqual((pi_lists / "models.json").read_text(), local)
         self.assertEqual(profiles.rendered_model_ids(self.scratch.root / "build"), {"qwen3.8-27b-q4-mtp-2x128k"})
-        # The containment check needs no model and no key.
-        check = self.succeed("smoke", "--agent", "pi", **off)
+        # The containment check needs no model and no key, but a route out:
+        # offline its relay would have nothing to reach.
+        self.expect_failure("an offline session reaches only the local model", "smoke", "--agent", "pi", **off)
+        check = self.succeed("smoke", "--agent", "pi", "--egress", "report", **off)
         self.assertIn("profile= ", check)
         self.assertIn("model_list=models-cloud-only.json ", check)
         self.assertIn("key_file= ", check)
-        self.assertNotIn("compose/agent-filtered.yaml", check)
+        self.assertIn("compose/agent-filtered.yaml", check)
         # A local start mounts the local list again, with no `up` in between.
         local_session = self.succeed(
             "agent",
@@ -1106,7 +1110,6 @@ class CommandTableTests(unittest.TestCase):
             (["pi", "--cloud"], {"--cloud": True}),
             (["pi", "--cloud", "report"], {"--cloud": "report"}),
             (["pi", "--cloud", "a,b", "--egress", "c"], {"--cloud": "a,b", "--egress": "c"}),
-            (["pi", "--no-peers", "--egress", "report"], {"--no-peers": True, "--egress": "report"}),
         ):
             with self.subTest(arguments=arguments):
                 options, _ = cli.parse(agent, arguments)
@@ -1139,9 +1142,8 @@ class CommandTableTests(unittest.TestCase):
                 "--egress requires report (every host, logged) or a comma-separated list of allowlists, features, "
                 "and hosts",
             )
-        self.assertEqual(
-            cli.refusal(cli.BY_NAME["ui"], "--no-peers"), "--no-peers is only valid with smoke --agent or agent"
-        )
+        for name in ("agent", "smoke --agent", "ui"):
+            self.assertEqual(cli.refusal(cli.BY_NAME[name], "--no-peers"), f"unknown option for {name}: --no-peers")
 
     def test_the_refusals_the_documentation_quotes_are_generated_unchanged(self) -> None:
         by_name = cli.BY_NAME

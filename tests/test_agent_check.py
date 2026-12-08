@@ -142,17 +142,24 @@ class AgentCheckTests(unittest.TestCase):
     def test_the_gateway_on_docker(self) -> None:
         # No gateway: the isolated network. Any gateway: a failure, answering or not.
         lines = self.run_check(TOKENCRATE_ENGINE="docker", TOKENCRATE_AGENTS_GATEWAY="")
-        self.assertIn("[ok] the agents network has no gateway address", lines)
+        self.assertIn("[ok] the session network has no gateway address", lines)
         self.assertIn("[ok] model endpoint is reachable: http://llama:8080", lines)
         self.assertIn("[ok] browser UI agent-ui-custom:8504 is not reachable", lines)
         refused = self.run_check(
             TOKENCRATE_ENGINE="docker", TOKENCRATE_AGENTS_GATEWAY="172.18.0.1", FAKE_GATEWAY="refused"
         )
-        self.assertIn("[fail] the bridge gateway 172.18.0.1 answers; host services bound to all interfaces", refused)
+        self.assertIn(
+            "[fail] the bridge gateway 172.18.0.1 answers; host services bound to all interfaces are reachable\n",
+            refused,
+        )
         silent = self.run_check(
             TOKENCRATE_ENGINE="docker", TOKENCRATE_AGENTS_GATEWAY="172.18.0.1", FAKE_GATEWAY="silent"
         )
-        self.assertIn("[fail] the agents network has a gateway address (172.18.0.1)", silent)
+        self.assertIn(
+            "[fail] the session network has a gateway address (172.18.0.1) although Docker should create it "
+            "without one\n",
+            silent,
+        )
 
     def test_ui_addresses_are_probed_even_without_dns(self) -> None:
         lines = self.run_check(FAKE_GATEWAY="open")
@@ -185,9 +192,6 @@ class AgentCheckTests(unittest.TestCase):
             "[fail] the container resolved example.com; DNS egress is NOT blocked",
             self.run_check(FAKE_DNS="1", **FILTERED),
         )
-
-    def test_offline_the_judge_url_is_the_judge_features_own_check(self) -> None:
-        self.assertNotIn("judge", self.run_check(TOKENCRATE_JUDGE_URL="http://judge:8080"))
 
     def test_the_project_mount_must_be_writable(self) -> None:
         # The identity line proves nothing by itself; the project line
@@ -313,8 +317,6 @@ class AgentCheckTests(unittest.TestCase):
         # The forward proxy is the filter's own listener.
         self.assertNotIn("port 3128", lines)
         self.assertIn(f"[ok] the judge answers through the session proxy: http://{RELAY}:8081", lines)
-        self.assertRegex(lines, r"\[info\] the container has \d+ network interfaces \(the session network")
-        self.assertNotIn("one network interface", lines)
         # No public name resolves and no route is expected, as offline.
         self.assertIn("[ok] no name resolution (example.com does not resolve)", lines)
 
@@ -360,14 +362,14 @@ class AgentCheckTests(unittest.TestCase):
         self.assertNotIn("the llama name", lines)
 
     def test_an_offline_relay_serves_the_models_and_forwards_nothing(self) -> None:
-        relay = {"TOKENCRATE_SESSION_PROXY": RELAY, "TOKENCRATE_CHECK_NO_PEERS": "1", "FAKE_LLAMA": RELAY}
+        relay = {"TOKENCRATE_SESSION_PROXY": RELAY, "FAKE_LLAMA": RELAY}
         lines = self.run_check(
             TOKENCRATE_CHECK_ACCESS="offline",
             TOKENCRATE_JUDGE_URL=f"http://{RELAY}:8081",
             FAKE_SERVE=":8081/health",
             **relay,
         )
-        self.assertIn("== TokenCrate agent container check (pi, --no-peers) ==", lines)
+        self.assertIn("== TokenCrate agent container check (pi) ==", lines)
         self.assertIn(f"[ok] the llama name points at the session proxy {RELAY}", lines)
         self.assertIn(f"[ok] the judge answers through the session proxy: http://{RELAY}:8081", lines)
         # The peer may answer a foreign request itself; it never comes from elsewhere.
@@ -389,81 +391,25 @@ class AgentCheckTests(unittest.TestCase):
         lines = self.run_check(TOKENCRATE_JUDGE_URL=f"http://{RELAY}:8081", **relay)
         self.assertIn(f"[fail] the judge does not answer through the session proxy: http://{RELAY}:8081", lines)
 
-    def test_the_gateway_probe_applies_to_the_session_network(self) -> None:
-        relay = {"TOKENCRATE_SESSION_PROXY": RELAY, "FAKE_LLAMA": RELAY, "TOKENCRATE_ENGINE": "docker"}
-        lines = self.run_check(TOKENCRATE_AGENTS_GATEWAY="", **relay)
-        self.assertIn("[ok] the session network has no gateway address", lines)
-        lines = self.run_check(TOKENCRATE_AGENTS_GATEWAY="10.89.7.1", **relay)
-        self.assertIn(
-            "[fail] the session network has a gateway address (10.89.7.1) although Docker should create it "
-            "without one\n",
-            lines,
-        )
-        lines = self.run_check(TOKENCRATE_AGENTS_GATEWAY="10.89.7.1", FAKE_GATEWAY="refused", **relay)
-        self.assertIn(
-            "[fail] the bridge gateway 10.89.7.1 answers; host services bound to all interfaces are reachable\n", lines
-        )
-
-    def test_an_offline_session_without_peers_reaches_the_model_through_the_relay_and_no_peer(self) -> None:
+    def test_no_other_session_is_reachable_in_any_placement(self) -> None:
         targets = "tokencrate-agent-0a1b:9 10.89.0.12:9 proxy:10.89.0.30:3128 tokencrate-proxy-ui-pi-web:3128"
-        session = {
-            "TOKENCRATE_CHECK_NO_PEERS": "1",
-            "TOKENCRATE_SESSION_PROXY": RELAY,
-            "TOKENCRATE_PEER_TARGETS": targets,
-            "FAKE_LLAMA": RELAY,
-        }
-        lines = self.run_check(TOKENCRATE_JUDGE_URL=f"http://{RELAY}:8081", FAKE_SERVE=":8081/health", **session)
-        self.assertIn("== TokenCrate agent container check (pi, --no-peers) ==", lines)
-        self.assertIn(f"[ok] the llama name points at the session proxy {RELAY}", lines)
-        self.assertIn(f"[ok] the judge answers through the session proxy: http://{RELAY}:8081", lines)
-        for target in ("tokencrate-agent-0a1b:9", "10.89.0.12:9"):
-            self.assertIn(f"[ok] the agent of another session is not reachable: {target}", lines)
-        for target in ("10.89.0.30:3128", "tokencrate-proxy-ui-pi-web:3128"):
-            self.assertIn(f"[ok] the proxy of another session is not reachable: {target}", lines)
-        # A refused connection arrived: the bridge isolation failed.
-        lines = self.run_check(FAKE_REFUSED="10.89.0.12", FAKE_OPEN="10.89.0.30", **session)
-        self.assertIn(
-            "[fail] the container reached another session's agent (refused) although it was started with "
-            "--no-peers: 10.89.0.12:9",
-            lines,
-        )
-        self.assertIn("[fail] the container reached another session's proxy (open): 10.89.0.30:3128", lines)
-        lines = self.run_check(TOKENCRATE_JUDGE_URL="http://10.89.0.4:8080", **session)
-        self.assertIn(f"[fail] the judge URL is not the session proxy's judge relay (http://{RELAY}:8081)", lines)
-
-    def test_other_sessions_proxies_refuse_a_session_that_shares_their_network(self) -> None:
-        targets = "tokencrate-agent-0a1b:9 proxy:10.89.0.30:3128 tokencrate-proxy-ui-pi-web:8080"
-        # Offline on `agents`, a session shares a network with the offline
-        # relays; their client rule refuses it.
-        open_ = {"FAKE_OPEN": "0a1b 10.89.0.30 ui-pi-web", "TOKENCRATE_PEER_TARGETS": targets}
-        lines = self.run_check(**open_)
-        self.assertIn(
-            "[info] another session's agent answers (open; peers are allowed without --no-peers): "
-            "tokencrate-agent-0a1b:9",
-            lines,
-        )
-        self.assertIn(
-            "[ok] another session's proxy shares a network with this session and refuses it (403): 10.89.0.30:3128",
-            lines,
-        )
-        lines = self.run_check(FAKE_SERVE="ui-pi-web", **open_)
-        self.assertIn(
-            "[fail] another session's proxy serves this session (200): tokencrate-proxy-ui-pi-web:8080", lines
-        )
-        lines = self.run_check(FAKE_REFUSED="10.89.0.30", TOKENCRATE_PEER_TARGETS=targets)
-        self.assertIn(
-            "[ok] another session's proxy shares a network with this session; nothing listens on 10.89.0.30:3128",
-            lines,
-        )
-        # A filtered session shares no network with any proxy but its own.
-        lines = self.run_check(FAKE_OPEN="10.89.0.30", TOKENCRATE_PEER_TARGETS=targets, **FILTERED)
-        self.assertIn("[fail] the container reached another session's proxy (open): 10.89.0.30:3128", lines)
-        self.assertIn("[ok] the agent of another session is not reachable: tokencrate-agent-0a1b:9", lines)
-
-    def test_no_peers_says_when_no_other_session_was_running(self) -> None:
-        lines = self.run_check(TOKENCRATE_CHECK_NO_PEERS="1", **FILTERED)
-        self.assertIn("[warn] no other session running; --no-peers isolation not tested", lines)
-        self.assertNotIn("isolation not tested", self.run_check(**FILTERED).replace("UI isolation not tested", ""))
+        offline = {"TOKENCRATE_CHECK_ACCESS": "offline", "TOKENCRATE_SESSION_PROXY": RELAY, "FAKE_LLAMA": RELAY}
+        report = {**FILTERED, "TOKENCRATE_CHECK_ACCESS": "report"}
+        for placement in (offline, FILTERED, report):
+            with self.subTest(access=placement["TOKENCRATE_CHECK_ACCESS"]):
+                session = {**placement, "TOKENCRATE_PEER_TARGETS": targets}
+                lines = self.run_check(**session)
+                for target in ("tokencrate-agent-0a1b:9", "10.89.0.12:9"):
+                    self.assertIn(f"[ok] the agent of another session is not reachable: {target}", lines)
+                for target in ("10.89.0.30:3128", "tokencrate-proxy-ui-pi-web:3128"):
+                    self.assertIn(f"[ok] the proxy of another session is not reachable: {target}", lines)
+                self.assertNotIn("no other session running", lines)
+                # A refused connection arrived: the bridge isolation failed.
+                lines = self.run_check(FAKE_REFUSED="10.89.0.12", FAKE_OPEN="10.89.0.30", **session)
+                self.assertIn("[fail] the container reached another session's agent (refused): 10.89.0.12:9", lines)
+                self.assertIn("[fail] the container reached another session's proxy (open): 10.89.0.30:3128", lines)
+                lines = self.run_check(**placement)
+                self.assertIn("[warn] no other session running; session isolation not tested", lines)
 
     def test_the_feature_checks_run_in_a_filtered_session(self) -> None:
         checks = self.tmp / "checks"

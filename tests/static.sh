@@ -229,7 +229,6 @@ for name in ("agent-pi", "agent-ui"):
     export TOKENCRATE_LLAMA_ADDRESS=10.90.0.2
     base=(--file compose.yaml --file compose/docker.yaml)
     filtered=("${base[@]}" --file compose/agent-session.yaml --file compose/agent-filtered.yaml)
-    placed agent-pi 'filtered session' "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-pi
     placed agent-pi 'session' "${filtered[@]}" --profile agent-pi
     placed agent-ui 'session ui' "${filtered[@]}" --profile ui
     placed agent-pi 'session' "${base[@]}" --file compose/agent-session.yaml --file compose/agent-llama.yaml \

@@ -214,7 +214,9 @@ def prepare_metrics_directory(settings: Settings) -> Path:
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError as error:
         # A dangling `data` link, for one: mkdir cannot create its target.
-        raise TokenCrateError(f"cannot create the metrics directory {real}: {error.strerror}") from error
+        link = next((parent for parent in path.parents if parent.is_symlink() and not parent.exists()), None)
+        named = f" ({link} is a link to a missing directory)" if link else ""
+        raise TokenCrateError(f"cannot create the metrics directory {real}: {error.strerror}{named}") from error
     if path.is_symlink() or not path.is_dir():
         raise TokenCrateError(f"the metrics directory must be a directory, not a link: {path}")
     return path
@@ -303,7 +305,7 @@ def require_isolated_networks(engine: Engine) -> None:
     itself, which creates the network again."""
     again = "up" if engine.settings.model_server else "start the session again"
     rebuild = f"Run: bash bin/tokencrate down, then {again}"
-    for network in ("agents", "ui", "filtered", "model"):
+    for network in ("agents", "ui", "model"):
         document = engine.network_document(network, missing_ok=True)
         if document is None:
             continue

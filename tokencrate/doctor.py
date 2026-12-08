@@ -48,8 +48,9 @@ DOCKER_MIN_MAJOR = 28
 # (netavark 2), so an older one is a warning, not a failure: neither
 # Podman nor Docker documents what `internal` means for traffic from another
 # network, so no version implies that a session holding a second network
-# cannot reach an internal peer. `smoke --agent pi --egress report` is what
-# proves that on a given host.
+# cannot reach an internal peer. Every start checks that boundary on the
+# host: it refuses an internal network whose bridge forwards
+# (`runtime.require_isolated_bridge`).
 PODMAN_MIN_MAJOR = 6
 PODMAN_CDI_BROKEN = "6.2.0"
 # Where nvidia-ctk writes CDI specifications; a spec names the driver's libcuda.
@@ -429,10 +430,10 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
         findings.append(
             _check(
                 major is not None and major >= DOCKER_MIN_MAJOR,
-                f"Docker Engine {engine.server_version} keeps host services off the agents network "
+                f"Docker Engine {engine.server_version} keeps host services off the internal networks "
                 f"(gateway mode isolated needs {DOCKER_MIN_MAJOR} or newer)",
                 f"Docker Engine {engine.server_version or 'unknown'} is older than {DOCKER_MIN_MAJOR}; "
-                "the agents network cannot hide the host (compose/docker.yaml needs gateway mode isolated)",
+                "the internal networks cannot hide the host (compose/docker.yaml needs gateway mode isolated)",
             )
         )
         return findings
@@ -442,8 +443,8 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
             major is not None and major >= PODMAN_MIN_MAJOR,
             f"Podman {major} meets the validated minimum ({PODMAN_MIN_MAJOR})",
             f"Podman {engine.version_line} is older than {PODMAN_MIN_MAJOR}, "
-            "which is the oldest version TokenCrate is validated on; run bash bin/tokencrate smoke --agent pi "
-            "--egress report while a browser UI runs to check the network boundary",
+            "which is the oldest version TokenCrate is validated on; each start still refuses an internal network "
+            "whose bridge forwards",
             level="warn",
         )
     )

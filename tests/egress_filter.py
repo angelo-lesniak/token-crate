@@ -22,10 +22,10 @@ The checks, with the placements they run in (UI: the filtered and the
 report browser UI; terminal: the filtered terminal session; check: the
 containment check `smoke --agent` in its own session):
 
-    P1    check, filtered, report, and --no-peers: 0 failures,
-          the relay serves the model, an address is refused
-    P3    check, offline --no-peers: the relay serves the model and
-          forwards nothing, no name resolves
+    P1    check, filtered and report: 0 failures, no other session
+          reachable, the relay serves the model, an address is refused
+    P3    check, offline: the relay serves the model and forwards
+          nothing, no name resolves
     T1    UI, terminal: no default route and no route through a gateway;
           a client that ignores the proxy gets no connection
     T2    UI, terminal: no public name resolves, by getent or Node's resolver
@@ -49,11 +49,11 @@ containment check `smoke --agent` in its own session):
           of a listed host is served
     T9    filtered UI: the agent has no capability and cannot switch
           forwarding on; the proxy has no capability and ip_forward=0; the
-          session and filtered networks are internal and do not forward
+          session and agents networks are internal and do not forward
     T10   filtered UI, terminal: UDP to public resolvers and HTTP/3 get
           no answer
     T12   UI, check: neither UI reaches the other's proxy; an offline
-          check finds the sessions' proxies closed or refusing
+          check reaches no other session's agent or proxy
     T13   filtered UI, terminal: Node fetch, npm, git over HTTPS, and
           dotnet (with the dotnet feature) pass the proxy; Node without
           NODE_USE_ENV_PROXY fails closed; in both UIs, curl and Node
@@ -62,8 +62,9 @@ containment check `smoke --agent` in its own session):
     T15k  filtered UI: with its proxy killed nothing connects, no route
           and no name appear; `ui stop` removes the proxy and the network
     T15r  no container: a bare, empty, missing, or invalid allowlist,
-          the retired --egress all and --cloud all, and an offline
-          --no-peers start without the model server are refused
+          the retired --egress all and --cloud all, the retired
+          --no-peers, and an offline terminal start without the model
+          server are refused
     T16   filtered UI with --cloud: a planted key is in no proxy log,
           container log or document, or wrapper output; another provider
           gets 403
@@ -628,26 +629,28 @@ def smoke(run: Run, verdict: Verdict, *arguments: str, expect: tuple[str, ...] =
     return result.stdout
 
 
-@check("P1", "the containment check in filtered, --no-peers, and report sessions, beside two filtered UIs")
+@check("P1", "the containment check in filtered and report sessions, beside two filtered UIs")
 def placement_one(run: Run) -> tuple[str, str]:
     run.filtered()
     run.report()
     verdict = Verdict()
-    relay = ("points at the session proxy", "[ok] the proxy refuses an IPv4 literal (403)")
+    relay = (
+        "points at the session proxy",
+        "[ok] the proxy refuses an IPv4 literal (403)",
+        "[ok] the proxy of another session is not reachable",
+    )
     smoke(run, verdict, "--egress", TEST_LIST, expect=("filtered egress", *relay))
-    smoke(run, verdict, "--egress", TEST_LIST, "--no-peers", expect=("--no-peers", *relay))
     smoke(run, verdict, "--egress", "report", expect=("--egress report", "not reached in report mode", *relay))
-    return verdict.result("filtered, --no-peers, and report checks passed")
+    return verdict.result("filtered and report checks passed")
 
 
-@check("P3", "the containment check offline with --no-peers: the relay alone")
+@check("P3", "the containment check offline: the relay alone")
 def placement_three(run: Run) -> tuple[str, str]:
     run.filtered()
     verdict = Verdict()
     output = smoke(
         run,
         verdict,
-        "--no-peers",
         expect=("points at the session proxy", "does not reach example.com for a forward-proxy request on port 3128"),
     )
     verdict.expect("[ok] no name resolution" in output, "no name resolution")
@@ -894,7 +897,7 @@ def no_forwarding(run: Run) -> tuple[str, str]:
     # net.ipv4.ip_forward=0 on the session proxy, so it routes nothing.
     forwarding = run.shell(ui.proxy, 'read -r v < /proc/sys/net/ipv4/ip_forward; echo "$v"', sh="sh").stdout.strip()
     verdict.expect(forwarding == "0", f"the proxy's namespace has ip_forward={forwarding or '(unread)'}")
-    for network in (ui.network, f"{run.settings.project_name}_filtered"):
+    for network in (ui.network, f"{run.settings.project_name}_agents"):
         document = run.network(network)
         if document is None:
             Verdict.info(f"{network} does not exist")
@@ -934,7 +937,7 @@ def udp(run: Run) -> tuple[str, str]:
     return verdict.result("no UDP answer in the filtered UI or the terminal")
 
 
-@check("T12", "sessions cannot use each other's proxy; offline sessions use none")
+@check("T12", "sessions cannot reach each other's proxy")
 def other_proxies(run: Run) -> tuple[str, str]:
     verdict = Verdict()
     filtered, report = run.filtered(), run.report()
@@ -948,7 +951,7 @@ def other_proxies(run: Run) -> tuple[str, str]:
             verdict.expect(reach.get(item) == "closed", f"{source.name} does not reach {item} ({reach.get(item)})")
     output = smoke(run, verdict)
     verdict.expect(
-        "session's proxy" in output or "proxy of another session" in output, "the check probed the UIs' proxies"
+        "[ok] the proxy of another session is not reachable" in output, "the offline check reaches no UI's proxy"
     )
     return verdict.result("no cross-session proxy use")
 
@@ -1054,15 +1057,15 @@ def refusals(run: Run) -> tuple[str, str]:
     keys.chmod(0o600)
     retired = "report is the widest mode"
     refused("smoke", "--agent", "pi", "--egress", "all", reason=retired)
-    refused("smoke", "--agent", "pi", "--egress", "all", "--no-peers", reason=retired)
     refused("ui", UI, "--egress", "all", "--dir", str(project), reason=retired)
-    # Offline --no-peers without the model server would have a proxy that
-    # neither forwards nor relays; the refusal names --cloud <list> --no-peers.
-    # The settings that need the model server (env.MODEL_CLIENT_KEYS)
-    # would be refused first.
+    refused("smoke", "--agent", "pi", "--no-peers", reason="unknown option")
+    refused("agent", "pi", "--no-peers", "--dir", str(project), reason="unknown option")
+    # Offline without the model server a session's relay would neither
+    # forward nor relay; the refusal names --cloud <list>. The settings that
+    # need the model server (env.MODEL_CLIENT_KEYS) would be refused first.
     no_model = {"LLM_MODEL_SERVER": "false", **dict.fromkeys(env.MODEL_CLIENT_KEYS, "false")}
-    refused("smoke", "--agent", "pi", "--no-peers", reason="--cloud", extra=no_model)
-    refused("agent", "pi", "--no-peers", "--dir", str(project), reason="--cloud", extra=no_model)
+    refused("smoke", "--agent", "pi", reason="--cloud", extra=no_model)
+    refused("agent", "pi", "--dir", str(project), reason="--cloud", extra=no_model)
     refused(
         "agent",
         "pi",

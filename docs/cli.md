@@ -167,7 +167,7 @@ process's port), until interrupted.
 
 ```text
 bin/tokencrate smoke [--profile id] [--basic]
-bin/tokencrate smoke --agent pi [--profile id] [--stack name] [--features names] [--ui name] [--skills names] [--skill-sets names] [--egress report|<allowlists,features,hosts>] [--no-peers] [--publish ports]
+bin/tokencrate smoke --agent pi [--profile id] [--stack name] [--features names] [--ui name] [--skills names] [--skill-sets names] [--egress report|<allowlists,features,hosts>] [--publish ports]
 ```
 
 **Model checks:** without `--agent`, runs the API probes of
@@ -321,7 +321,7 @@ bash bin/tokencrate transcripts --follow --since 30m
 ## agent
 
 ```text
-bin/tokencrate agent pi [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress report|<allowlists,features,hosts>] [--cloud [report|<allowlists,features,hosts>]] [--no-peers] [--memory project|global] [--publish ports] [-- args]
+bin/tokencrate agent pi [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] [--egress report|<allowlists,features,hosts>] [--cloud [report|<allowlists,features,hosts>]] [--memory project|global] [--publish ports] [-- args]
 ```
 
 Opens pi in a container with the project directory mounted read-write

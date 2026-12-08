@@ -12,6 +12,5 @@ x-isolated: &isolated
 
 networks:
   agents: *isolated
-  filtered: *isolated
   ui: *isolated
   model: *isolated

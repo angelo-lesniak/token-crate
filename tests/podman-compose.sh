@@ -101,7 +101,7 @@ render --file compose.yaml --file compose/podman.yaml --profile ui
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-agent-x:3128 \
   TOKENCRATE_PROXY_ADDRESS=10.90.0.2 TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
   render --file compose.yaml --file compose/podman.yaml --file compose/agent-session.yaml \
-  --file compose/agent-filtered.yaml --file compose/agent-peers.yaml --file compose/agent-llama.yaml \
+  --file compose/agent-filtered.yaml --file compose/agent-llama.yaml \
   --profile agent-pi --profile ui
 TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 \
   render --file compose.yaml --file compose/podman.yaml \
@@ -230,20 +230,17 @@ lacks() {
   if grep -Eq -- "$2" "$network_log"; then printf 'podman-compose compatibility: %s\n' "$1" >&2; exit 1; fi
 }
 filtered=(--file compose/agent-session.yaml --file compose/agent-filtered.yaml)
-# A filtered or report terminal session: its session network, the peers'
-# network, nothing with a route out; the proxy variables and the relay's
-# address for llama.
-run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --file compose/agent-peers.yaml \
-  --file compose/agent-llama.yaml --profile agent-pi
-networks agent-pi session-agent-x filtered
+# A filtered or report terminal session: its session network alone,
+# nothing with a route out; the proxy variables and the relay's address
+# for llama.
+run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --file compose/agent-llama.yaml --profile agent-pi
+networks agent-pi session-agent-x
 has 'a filtered session has no forward proxy' '(-e|--env)[ =]https_proxy=http://tokencrate-proxy-agent-x:3128'
 # The log quotes each argument (`printf %q`), a comma as `\,`.
 has 'a filtered session sends the relay to the forward proxy' \
   '(-e|--env)[ =]NO_PROXY=localhost\\,127\.0\.0\.1\\,::1\\,llama\\,judge\\,10\.90\.0\.2( |$)'
 has 'a filtered session has no hosts entry for the relay' '--add-host[= ]llama:10\.90\.0\.2'
 has 'a filtered session kept the judge name' '(-e|--env)[ =]TOKENCRATE_JUDGE_URL=( |$)'
-run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --file compose/agent-peers.yaml --profile agent-pi
-networks agent-pi session-agent-x filtered
 run_logged agent-pi "${podman_files[@]}" "${filtered[@]}" --profile agent-pi
 networks agent-pi session-agent-x
 # A filtered browser UI keeps `ui`, where its forwarder, the model, and the
@@ -253,8 +250,8 @@ networks agent-ui ui session-agent-x
 has 'a filtered UI has no forward proxy' '(-e|--env)[ =]HTTPS_PROXY=http://tokencrate-proxy-agent-x:3128'
 has 'a filtered UI lost the judge name' '(-e|--env)[ =]TOKENCRATE_JUDGE_URL=http://judge:8080'
 has 'a filtered UI cannot tell its session interface' '(-e|--env)[ =]TOKENCRATE_SESSION_PROXY=10\.90\.0\.2( |$)'
-# An offline session with --no-peers: its session network alone, the
-# model through the relay.
+# An offline session: its session network alone, the model through the
+# relay.
 run_logged agent-pi "${podman_files[@]}" --file compose/agent-session.yaml \
   --file compose/agent-llama.yaml --profile agent-pi
 networks agent-pi session-agent-x

@@ -44,9 +44,10 @@ x-port-forward: &port-forward
       read_only: true
   command: ["node", "/etc/tokencrate/port-forward.js"]
 
-# Shared settings of the interactive coding-agent containers. Agents reach only
-# the model through the internal `agents` network; compose/agent-session.yaml
-# moves one session to a network of its own beside its session proxy instead.
+# Shared settings of the interactive coding-agent containers. A terminal
+# session never stays on the internal `agents` network named here:
+# compose/agent-session.yaml moves it to a network of its own beside its
+# session proxy, which relays the model to it.
 # A browser UI has its own internal network (`ui`), so a terminal agent of any
 # project can neither resolve nor reach a running UI.
 x-agent-common: &agent-common
@@ -262,9 +263,9 @@ services:
   # profile. As written here it runs on the CPU; for a GPU the wrapper adds
   # the overlay of LLM_JUDGE_DEVICE's backend (compose/judge-<backend>.yaml)
   # as it does for llama. Like llama it sits on internal networks alone:
-  # `agents` and `ui`, the networks of the offline sessions and the browser
-  # UIs, and `model`, where judge-forward reaches it for the session
-  # proxies. It keeps no state, holds no secret, and calls out to nothing.
+  # `agents` and `ui`, the networks of the offline session proxies and the
+  # browser UIs, and `model`, where judge-forward reaches it for the
+  # session proxies. It keeps no state, holds no secret, and calls out to nothing.
   judge:
     image: "tokencrate/llama:${LLAMA_CPP_CPU_TAG:?pin it in pins.env}"
     build:
@@ -464,12 +465,9 @@ networks:
   # host. On Docker the bridge gateway would stay reachable, so host services
   # bound to all interfaces would be visible to an agent; compose/docker.yaml
   # removes the gateway address from every internal network.
+  # The model services and the offline sessions' proxies, which relay them;
+  # no agent.
   agents:
-    internal: true
-  # Filtered terminal sessions, which see each other here unless started
-  # with --no-peers (compose/agent-peers.yaml); no proxy and no model
-  # service joins it, so it has no route out.
-  filtered:
     internal: true
   # All browser UIs, the model, and their forwarders; no terminal agent.
   ui:

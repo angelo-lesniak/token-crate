@@ -477,7 +477,6 @@ def cmd_agent_check(context: Context, options: Options, _names: list[str]) -> in
         ui_targets=uis.peer_targets(engine),
         feature_names=options.get("--features"),
         egress=options.get("--egress", ""),
-        no_peers="--no-peers" in options,
         skill_request=skill_request(options),
         ui_name=options.get("--ui", ""),
         ports=ports,
@@ -540,7 +539,6 @@ def cmd_agent(context: Context, options: Options, names: list[str]) -> int:
         arguments=options.get("--", []),
         feature_names=options.get("--features"),
         cloud="--cloud" in options,
-        no_peers="--no-peers" in options,
         memory=options.get("--memory", ""),
         skill_request=skill_request(options),
         ports=ports,
@@ -757,7 +755,7 @@ COMMANDS = (
     Command(
         "smoke --agent",
         "pi [--profile id] [--stack name] [--features names] [--ui name] "
-        "[--skills names] [--skill-sets names] [--egress report|<allowlists,features,hosts>] [--no-peers] "
+        "[--skills names] [--skill-sets names] [--egress report|<allowlists,features,hosts>] "
         "[--publish ports]",
         "Prove from inside an agent container what is reachable: only the model, or with --egress also the routes out "
         "it names; --publish also proves the host reaches those ports on 127.0.0.1 alone.",
@@ -770,7 +768,6 @@ COMMANDS = (
             "--skills": SKILLS,
             "--skill-sets": SKILL_SETS,
             "--egress": EGRESS,
-            "--no-peers": SWITCH,
             "--publish": PUBLISH,
         },
         cmd_agent_check,
@@ -808,10 +805,10 @@ COMMANDS = (
         "agent",
         "pi [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] "
         "[--dir path] [--egress report|<allowlists,features,hosts>] "
-        "[--cloud [report|<allowlists,features,hosts>]] [--no-peers] [--memory project|global] "
+        "[--cloud [report|<allowlists,features,hosts>]] [--memory project|global] "
         "[--publish ports] [-- args]",
         "Open a coding agent in the current (or named) project directory; --egress names the hosts it reaches; "
-        "--cloud mounts LLM_CLOUD_KEYS_FILE; --no-peers leaves the network of the other sessions; "
+        "--cloud mounts LLM_CLOUD_KEYS_FILE; "
         "--memory keeps the memory feature's store for the project or for all projects; "
         "--publish publishes ports of the session on 127.0.0.1.",
         {
@@ -823,7 +820,6 @@ COMMANDS = (
             "--dir": DIRECTORY,
             "--egress": EGRESS,
             "--cloud": CLOUD,
-            "--no-peers": SWITCH,
             "--memory": MEMORY,
             "--publish": PUBLISH,
             "--": SWITCH,

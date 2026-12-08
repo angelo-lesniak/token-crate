@@ -10,11 +10,11 @@ mounts, renders the image, and warns once, and returns a `Launch` whose
 names its container, stops it on any unwind, and carries the Compose profiles,
 the access, the keys mount (`run_arguments`), and the GPU render node a
 feature asks for (`render_node`) of the plan; a caller chooses only the
-command, whether to detach, and the terminal. A start
-with an allowlist (`--egress <lists>`, `--egress report`) or `--no-peers`
+command, whether to detach, and the terminal. Every terminal start, and
+a browser UI's with an allowlist (`--egress <lists>`, `--egress report`),
 runs inside `Launch.session`: its own network, shared only with its
-session proxy and port forwarder; the proxy relays the model services
-and forwards to the allowed hosts (`allowlists`). The cloud keys file is
+session proxy and port forwarder; the proxy relays the model services to
+a terminal session and forwards to the allowed hosts (`allowlists`). The cloud keys file is
 checked by `cloud_keys_file` and never read by the wrapper.
 """
 
@@ -67,21 +67,18 @@ FORWARDING = ("filtered", "report")
 PROXY_START_TIMEOUT = 20
 # Squid's line for each listener it opened (cache_log on stderr).
 ACCEPTING_RE = re.compile(r"Accepting (?:reverse-proxy )?HTTP Socket connections at \S+ local=\S*:(\d+)")
-# Who else a filtered or report start shares a network with, a line of
-# its allowlist block (`allowlists.start_lines`).
+# Who else a filtered or report UI shares a network with, a line of its
+# allowlist block (`allowlists.start_lines`). A terminal session shares
+# its network with its own proxy alone.
 FILTERED_UI = (
     "the other browser UIs share the ui network, and a process in this UI can reach their daemons: it is only "
     "as filtered as the least filtered UI beside it"
 )
-FILTERED_PEERS = (
-    "other filtered and report sessions share the filtered network (--no-peers leaves it), and a process "
-    "in this session can reach theirs: it is only as filtered as the least filtered session beside it"
-)
-# An offline --no-peers session reaches only its relay; with nothing to
+# An offline terminal session reaches only its relay; with nothing to
 # relay it would reach nothing.
-NO_PEERS_NEEDS_MODEL_SERVER = (
-    f"--no-peers without a route out reaches the local model through its relay, and {NO_MODEL_SERVER}: name the "
-    "provider's allowlist (--cloud <allowlist> --no-peers; smoke --agent: --egress <allowlist> --no-peers)"
+OFFLINE_NEEDS_MODEL_SERVER = (
+    f"an offline session reaches only the local model, through its relay, and {NO_MODEL_SERVER}: name the "
+    "provider's allowlist (agent: --cloud <allowlist>; smoke --agent: --egress <allowlist>)"
 )
 
 
@@ -546,14 +543,13 @@ class Launch:
     render_node: str = ""
     # A filtered or report start's hosts.
     policy: allowlists.Policy | None = None
-    no_peers: bool = False
     # Whether the start runs on a session network of its own
-    # (`Launch.session`): filtered, report, or --no-peers.
+    # (`Launch.session`): every terminal start, and a filtered or report UI.
     proxied: bool = False
     # What the session proxy relays to a terminal session.
     relays: tuple[allowlists.Relay, ...] = ()
-    # Who else a filtered or report start shares a network with
-    # (FILTERED_UI, FILTERED_PEERS), printed with its allowlist.
+    # Who else a filtered or report UI shares a network with
+    # (FILTERED_UI), printed with its allowlist.
     peers: str = ""
     # The build directory (`session_names`) and the start's directory of
     # proxy logs.
@@ -572,13 +568,12 @@ class Launch:
 
     def network(self, name: str) -> str:
         """The network a port forwarder joins to reach the container `name`
-        of this start (`publish.start`): its session network when it has
-        one, otherwise `ui` for a browser UI and `agents` for a terminal
-        session. The forwarder has a route out, so it joins no other: never
-        `filtered`."""
+        of this start (`publish.start`): its session network, which every
+        terminal session has, otherwise `ui` for an offline browser UI. The
+        forwarder has a route out, so it joins no other."""
         if self.proxied:
             return session_names(self.build_dir, name).network
-        return "ui" if self.service == "agent-ui" else "agents"
+        return "ui"
 
     def build(self, engine: Engine) -> None:
         """The image, from the rendered Dockerfile, and the session proxy's
@@ -735,9 +730,9 @@ class Launch:
     def placement(self, proxy: SessionProxy | None) -> tuple[tuple[str, ...], dict[str, str], tuple[str, ...]]:
         """The agent overlays in order, the variables, and the `run`
         arguments of the start's networks: the session network
-        (agent-session) with the proxy variables (agent-filtered) and the
-        peers' network (agent-peers), and the model services on the relay
-        (agent-llama, the judge's URL) when there is one."""
+        (agent-session) with the proxy variables (agent-filtered), and the
+        model services on the relay (agent-llama, the judge's URL) when
+        there is one."""
         if self.proxied and proxy is None:
             raise TokenCrateError("a start with a session proxy runs inside Launch.session")
         overlays: list[str] = []
@@ -751,8 +746,6 @@ class Launch:
                 overlays.append("agent-filtered")
                 variables["TOKENCRATE_EGRESS_PROXY"] = f"http://{proxy.container}:{allowlists.FORWARD_PORT}"
                 variables["TOKENCRATE_PROXY_ADDRESS"] = proxy.address
-                if not self.no_peers and self.service != "agent-ui":
-                    overlays.append("agent-peers")
             if self.access == "report":
                 arguments += ("-e", "TOKENCRATE_EGRESS_REPORT=1")
             relayed = {relay.name for relay in self.relays}
@@ -812,7 +805,6 @@ def plan(
     ui: features.Feature | None = None,
     egress: str = "",
     cloud: bool = False,
-    no_peers: bool = False,
     home: Path | None = None,
     memory: str = "",
     skill_request: SkillRequest | None = None,
@@ -823,20 +815,20 @@ def plan(
     directory the wrapper made). `egress` is the value of `--egress` with
     `--cloud`'s joined to it (`allowlists.resolve`; empty: offline). With
     `cloud` the start gets the keys file, which needs a route out;
-    `egress` alone mounts no keys. `no_peers` puts a terminal start on a
-    network of its own beside a relay (`Launch.session`). `skill_request` holds `--skills` and
+    `egress` alone mounts no keys. A terminal start runs on a network of
+    its own beside its session proxy (`Launch.session`), which relays the
+    model services to it. `skill_request` holds `--skills` and
     `--skill-sets` (`SkillRequest`). `checked_ui` adds a UI to the image
     of a terminal start (the containment check of `smoke --agent --ui`).
     `feature_names` is the pi selection (`--features`, else LLM_FEATURES),
     to which the browser UI `ui` is added. The home is the per-project one unless the caller has one
     of its own (the containment check uses a scratch home). `memory` is
     the scope of `--memory` (`project` or `global`), which needs the memory
-    feature. A terminal start with a session proxy reaches the model
-    services through its relay. A selection that
+    feature. A selection that
     asks for a GPU render node gets it (`render_node`), with a warning when
     a model service runs on that GPU. With LLM_MODEL_SERVER false the
     start has no profile, so `--profile` and an
-    offline `no_peers` start, whose relay would have nothing to reach,
+    offline terminal start, whose relay would have nothing to reach,
     are refused. The keys file is checked first, before the profile and the pre-flight, which all cost
     something, and the render node before the pre-flight."""
     if cloud and not egress:
@@ -844,8 +836,8 @@ def plan(
     keys = cloud_keys_file(settings, project) if cloud else None
     policy = allowlists.resolve(settings.root, egress) if egress else None
     access = policy.mode if policy else "offline"
-    if no_peers and access == "offline" and not settings.model_server:
-        raise TokenCrateError(NO_PEERS_NEEDS_MODEL_SERVER)
+    if access == "offline" and ui is None and not settings.model_server:
+        raise TokenCrateError(OFFLINE_NEEDS_MODEL_SERVER)
     if settings.model_server:
         profile = chosen_profile(settings, profile)
     elif profile:
@@ -868,10 +860,10 @@ def plan(
     variables = prepare(
         settings, engine, configuration, agent, profile, project, home, selected=selected, ui=ui, request=skill_request
     )
-    proxied = access in FORWARDING or no_peers
+    proxied = access in FORWARDING or ui is None
     relays: list[allowlists.Relay] = []
-    if proxied and ui is None:
-        # The relay sits where the services are. On the default network,
+    if ui is None:
+        # A terminal session's relay sits where the services are. On the default network,
         # beside a route out, it sends to their forwarders' addresses
         # (`model_address`), since a name there could reach a resolver
         # outside; offline, on `agents`, it
@@ -888,11 +880,7 @@ def plan(
             )
     arguments = memory_arguments(settings, home, memory) if memory else ()
     warn_about(access, keys, memory)
-    peers = ""
-    if ui is not None and proxied:
-        peers = FILTERED_UI
-    elif access in FORWARDING and not no_peers:
-        peers = FILTERED_PEERS
+    peers = FILTERED_UI if ui is not None and proxied else ""
     if keys and not settings.model_server:
         print(
             f"No local model ({NO_MODEL_SERVER}): pi starts on its default model of the first provider "
@@ -916,7 +904,6 @@ def plan(
         arguments,
         node,
         policy,
-        no_peers,
         proxied,
         tuple(relays),
         peers,

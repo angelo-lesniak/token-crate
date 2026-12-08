@@ -254,7 +254,7 @@ class EvaluateTests(unittest.TestCase):
         self.assertIn("[ok] docker engine is reachable", lines)
         self.assertIn("[ok] Docker Compose version v2.40.0-fake", lines)
         self.assertIn(
-            "[ok] Docker Engine 29.0.0 keeps host services off the agents network "
+            "[ok] Docker Engine 29.0.0 keeps host services off the internal networks "
             "(gateway mode isolated needs 28 or newer)",
             lines,
         )
@@ -266,7 +266,7 @@ class EvaluateTests(unittest.TestCase):
             self.assertEqual(
                 failures(lines),
                 [
-                    f"[fail] Docker Engine {version or 'unknown'} is older than 28; the agents network cannot hide "
+                    f"[fail] Docker Engine {version or 'unknown'} is older than 28; the internal networks cannot hide "
                     "the host (compose/docker.yaml needs gateway mode isolated)"
                 ],
             )
@@ -578,8 +578,7 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(failures(lines), [])
         self.assertIn(
             "[warn] Podman podman version 5.4.2 is older than 6, which is the oldest version TokenCrate is validated "
-            "on; run bash bin/tokencrate smoke --agent pi --egress report while a browser UI runs to check the network "
-            "boundary",
+            "on; each start still refuses an internal network whose bridge forwards",
             lines,
         )
 
