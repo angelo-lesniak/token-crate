@@ -301,6 +301,18 @@ class HistoryTests(unittest.TestCase):
             write(self.directory, TODAY, header + line(MIDNIGHT + 5), packed=False)
             self.assertIsNone(history.History(self.directory).answer("range=24h", NOW)["newest_t"], header)
 
+    def test_a_line_of_names_that_is_no_header_is_skipped_alone(self) -> None:
+        t0 = MIDNIGHT + 60
+        for junk in ("abc\n", "time,up\n", "time,up,profile,nonsense\n"):
+            body = line(t0) + line(t0 + 5) + junk + line(t0 + 10) + line(t0 + 15)
+            write(self.directory, TODAY, HEADER + body, packed=False)
+            answer = history.History(self.directory).answer(f"from={t0}&to={t0 + 15}", NOW)
+            self.assertEqual(answer["series"]["up"], [1, 1, 1, 1], junk)
+        # A collector with other columns after a torn line: its samples count.
+        write(self.directory, TODAY, "time,up,profile\n" + f"{t0},1,m\n17", packed=False)
+        collector.append(str(self.directory), TODAY, line(t0 + 5), check=True)
+        self.assertEqual(history.History(self.directory).answer("range=24h", NOW)["newest_t"], t0 + 5)
+
     def test_only_regular_day_files_are_read_and_never_through_a_link(self) -> None:
         outside = self.directory.parent / "outside.csv"
         outside.write_text(HEADER + line(MIDNIGHT + 5), encoding="utf-8")

@@ -193,6 +193,13 @@ class DayFileTests(unittest.TestCase):
             gzip.decompress(packed.read_bytes()).decode().splitlines(), ["time,up,profile", "1,1,a", header, "5,1,a"]
         )
 
+    def test_a_new_header_after_a_torn_line_starts_its_own_line(self) -> None:
+        # A full disk left half a line of a collector with other columns.
+        path = self.write("2026-12-07.csv", "time,up,profile\n1,1,a\n17")
+        collector.append(str(self.directory), self.today, "2,1,a\n", check=True)
+        header = ",".join(collector.COLUMNS)
+        self.assertEqual(path.read_text().splitlines(), ["time,up,profile", "1,1,a", "17", header, "2,1,a"])
+
     def test_append_never_follows_a_link(self) -> None:
         target = self.write("elsewhere")
         (self.directory / "2026-12-07.csv").symlink_to(target)

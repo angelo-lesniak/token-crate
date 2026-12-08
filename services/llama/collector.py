@@ -228,13 +228,16 @@ def last_header(content: bytes) -> bytes:
 
 def append(directory: str, day: datetime.date, record: str, check: bool = False) -> None:
     """Append one line to the day's file, the header first in a new file and,
-    with `check`, in a file whose last header is not COLUMNS; one write, so
-    a reader never sees half a line it could misread."""
+    with `check`, in a file whose last header is not COLUMNS, after a line
+    break when the file ends in a torn line; one write, so a reader never
+    sees half a line it could misread."""
     path = os.path.join(directory, f"{day.isoformat()}.csv")
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | FILE_FLAGS, 0o600)
     try:
-        header = os.fstat(descriptor).st_size == 0 or (check and last_header(read(path)) != HEADER)
-        os.write(descriptor, (HEADER if header else b"") + record.encode("ascii"))
+        content = read(path) if check else b""
+        header = os.fstat(descriptor).st_size == 0 or (check and last_header(content) != HEADER)
+        torn = b"\n" if content and not content.endswith(b"\n") else b""
+        os.write(descriptor, (torn + HEADER if header else b"") + record.encode("ascii"))
     finally:
         os.close(descriptor)
 

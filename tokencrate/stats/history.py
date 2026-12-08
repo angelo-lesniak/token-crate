@@ -34,13 +34,13 @@ rollups, read again when its gzip file's inode, mtime, or size changes or
 its CSV file is replaced; a CSV file being written is read on from its
 last offset. The raw samples are kept for the newest RAW_DAYS days only;
 a zoom into an older day reads its files again. Reads never follow a
-link and take regular files only. A file's first line and every later
-line of names alone is a header, and the samples below it are mapped by
-its names; a sample is
-used only when every field it is read for or CHECKED is a plain number,
-`0`/`1`, or a profile name, its time lies in its file's day, and the
-header above it names every column of COLUMNS; anything else is skipped,
-never echoed.
+link and take regular files only. A file's first line is a header, and
+so is every later line of names alone that line_pattern takes (any other
+is skipped alone); the samples below a header are mapped by its names. A
+sample is used only when every field it is read for or CHECKED is a plain
+number, `0`/`1`, or a profile name, its time lies in its file's day, and
+the header above it names every column of COLUMNS; anything else is
+skipped, never echoed.
 """
 
 from __future__ import annotations
@@ -186,15 +186,16 @@ class Day:
 
     def feed(self, data: bytes, kind: str) -> None:
         """Take complete lines of one file: its first line is a header, and
-        every later header maps the samples below it."""
+        every later valid header maps the samples below it."""
         if not data:
             return
         for index, piece in enumerate(HEADER_LINE_RE.split(data.decode("latin-1"))):
             if not piece:
                 continue
             if index or kind not in self.patterns:
+                # A later line of names that is no header is skipped alone.
                 header, _, piece = piece.partition("\n")
-                self.patterns[kind] = line_pattern(header) or False
+                self.patterns[kind] = line_pattern(header) or self.patterns.get(kind, False)
             if self.patterns[kind]:
                 self.take(piece, *self.patterns[kind])
 
