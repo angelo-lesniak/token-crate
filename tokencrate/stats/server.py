@@ -1,6 +1,6 @@
 """The loopback server of `stats --serve`.
 
-`serve` re-reads the transcripts per request on a loopback-only server
+`serve` re-reads the transcripts and the session proxies' logs per request on a loopback-only server
 that answers only its own `Host` names, serves the page, and answers
 `/history` from the metrics collector's day files (`history.History`).
 """
@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .. import TokenCrateError
+from ..egresslog import Cached, read_logs
 from ..env import Settings
 from ..names import PROFILE_NAME_RE
 from ..profiles import CONFIG_FILE_NAME, rendered_slots
@@ -81,11 +82,14 @@ def stats_server(
     """The page on 127.0.0.1:`port`, re-reading the transcripts (through
     `selection`) and the rendered profiles on every request, and
     `/history`, the model server's history from the metrics collector's
-    day files. Only the server's own loopback `Host` names are answered, so
-    a page on another site cannot use the browser's name resolution to
-    reach it; without CORS headers the response body stays unreadable
-    cross-origin either way."""
+    day files. The session proxies' logs are read again only where they
+    changed (`egresslog.read_logs` with this server's cache). Only the
+    server's own loopback `Host` names are answered, so a page on another
+    site cannot use the browser's name resolution to reach it; without
+    CORS headers the response body stays unreadable cross-origin either
+    way."""
     history = history or History(settings.metrics_dir)
+    egress_cache: dict[Path, Cached] = {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_arguments) -> None:
@@ -120,6 +124,7 @@ def stats_server(
                 return self.refuse(404, "the stats page is at /")
             try:
                 loaded, down = loaded_profile(settings, history, time.time())
+                since = selection.since.timestamp() if selection and selection.since else None
                 page = html(
                     read_sessions(settings.agents_dir, selection),
                     selection=selection,
@@ -132,6 +137,7 @@ def stats_server(
                         settings.device,
                         mtp_profiles(settings.build_dir),
                     ),
+                    egress=read_logs(settings.agents_dir, since, egress_cache),
                 )
             except TokenCrateError as error:
                 return self.refuse(503, str(error))

@@ -18,7 +18,9 @@ zoom: the server's takeaway, the profile band, five charts on one time
 axis, and the profiles of the range), and Usage. Its script reads
 `/history` and fetches the page again every 60 s to replace the Usage band
 and the verdict in place; the band's key tells it whether anything but the
-read time changed.
+read time changed. The Usage band ends with the session proxies' logs
+(`egresslog`) when the caller read them: one row per session in the
+`--since` scope.
 """
 
 from __future__ import annotations
@@ -36,8 +38,9 @@ from importlib.resources import files
 from string import Template
 
 from .. import TokenCrateError
+from ..egresslog import Summary
 from .history import DEFAULT_RANGE, RANGES, bucket_for
-from .report import RECENT_HOURS, counts_text, since_text
+from .report import RECENT_HOURS, counts_text, plural, since_text
 from .tables import DEFINITIONS, build_tables, fit_verdict, percentile, share
 from .transcripts import Filter, Request, Session
 
@@ -63,6 +66,34 @@ PROFILE_COLUMNS = (
     ("Queued", True),
     ("GPU memory, highest (GiB)", True),
     ("Draft acceptance", True),
+)
+
+
+# The Egress table: the hosts a cell names before the rest fold away, and
+# the most it names at all (a report session can reach thousands).
+EGRESS_HOSTS = 5
+EGRESS_HOST_LIMIT = 100
+EGRESS_DEFINITIONS = (
+    (
+        "Hosts reached",
+        "the hosts a session's proxy forwarded a request to, whether or not the host answered, the most bytes first.",
+    ),
+    (
+        "Hosts refused",
+        "the hosts the proxy refused: unlisted or denied names, names that do not resolve or resolve to a private "
+        "address, addresses, and ports it does not serve; the most refusals first.",
+    ),
+    (
+        "Sent, Received",
+        "the bytes a session sent through its proxy, request headers included, and the bytes it got back, refusal "
+        "pages included; a CONNECT tunnel counts every byte each way. The proxy's log holds no path, query, user, "
+        "or header.",
+    ),
+    (
+        "Egress scope",
+        "one row per session proxy log. With `--since`, only the requests at or after the cutoff count, while the "
+        "tables above count a session whole.",
+    ),
 )
 
 
@@ -363,14 +394,96 @@ def history_band(range_name: str, gpu: bool) -> str:
     )
 
 
+def size_text(count: int) -> str:
+    """A byte count in decimal units: `512 B`, `12.3 kB`, `4.1 MB`."""
+    if count < 1000:
+        return f"{count:,} B"
+    value, unit = count / 1000, "kB"
+    for larger in ("MB", "GB"):
+        # Compared as printed: 999.95 kB prints as 1.0 MB, not 1,000.0 kB.
+        if round(value, 1) < 1000:
+            break
+        value, unit = value / 1000, larger
+    return f"{value:,.1f} {unit}"
+
+
+def hosts_cell(hosts: list[str], key: str) -> str:
+    """A hosts cell: the count, the first EGRESS_HOSTS names, and the rest
+    up to EGRESS_HOST_LIMIT folded into a native disclosure, which `key`
+    names so a refresh of the band can keep it open; it sorts by the
+    count."""
+    if not hosts:
+        return '<td class="hosts" data-sort="0">0</td>'
+    shown = html_text.escape(", ".join(hosts[:EGRESS_HOSTS]))
+    rest = hosts[EGRESS_HOSTS:EGRESS_HOST_LIMIT]
+    unnamed = len(hosts) - EGRESS_HOST_LIMIT
+    tail = f", and {unnamed:,} more in the log" if unnamed > 0 else ""
+    folded = (
+        f', <details data-key="{html_text.escape(key)}"><summary>{len(hosts) - EGRESS_HOSTS:,} more</summary>'
+        f"{html_text.escape(', '.join(rest))}{tail}</details>"
+        if rest
+        else ""
+    )
+    return (
+        f'<td class="hosts" data-sort="{len(hosts)}"><b>{len(hosts):,}</b> '
+        f'<span class="names">{shown}{folded}</span></td>'
+    )
+
+
+def egress_section(summaries: list[Summary]) -> list[str]:
+    """The Usage band's Egress section: a line with the totals, then one
+    row per session log, newest first, or a note when no session in the
+    scope went through a proxy. Every log-supplied string is escaped."""
+    lines = ['<h3 id="egress">Egress</h3>']
+    if not summaries:
+        lines.append(
+            "<p>No session proxy logs in this scope: a session started with <code>--egress</code> or "
+            "<code>--cloud</code> logs each request its proxy forwards or refuses.</p>"
+        )
+        return lines
+    reached = {host for summary in summaries for host in summary.reached}
+    refused = {host for summary in summaries for host in summary.refused}
+    sent, received = sum(summary.sent for summary in summaries), sum(summary.received for summary in summaries)
+    lines.append(
+        f"<p>From the session proxies' logs: {plural(len(summaries), 'session')} reached "
+        f"{plural(len(reached), 'host')}, {len(refused):,} refused; {size_text(sent)} sent, "
+        f"{size_text(received)} received.</p>"
+    )
+    header = ("Session", "Project", "Last request", "Hosts reached", "Hosts refused", "Sent", "Received")
+    lines.append('<div class="scroll" role="region" tabindex="0" aria-label="Egress">')
+    lines.append("<table>")
+    lines.append("<thead><tr>" + "".join(tags("th", header, (False,) * 5 + (True,) * 2)) + "</tr></thead>")
+    lines.append("<tbody>")
+    for summary in summaries:
+        last = time.strftime("%Y-%m-%d %H:%M", time.localtime(summary.last_at or 0))
+        row = f"{summary.project}/{summary.session}"
+        lines.append(
+            f'<tr><td class="mono nowrap">{html_text.escape(summary.session)}</td>'
+            f'<td class="nowrap">{html_text.escape(summary.project)}</td>'
+            f'<td class="nowrap" data-sort="{summary.last_at or 0:.0f}">{last}</td>'
+            + hosts_cell([host for host, _ in summary.reached.most_common()], f"{row}/reached")
+            + hosts_cell([host for host, _ in summary.refused.most_common()], f"{row}/refused")
+            + f'<td class="n nowrap" data-sort="{summary.sent}">{size_text(summary.sent)}</td>'
+            f'<td class="n nowrap" data-sort="{summary.received}">{size_text(summary.received)}</td></tr>'
+        )
+    lines += ["</tbody>", "</table>", "</div>"]
+    return lines
+
+
 def usage_band(
-    sessions: list[Session], selection: Filter | None, slots: dict[str, int], loaded: str | None, served: bool
+    sessions: list[Session],
+    selection: Filter | None,
+    slots: dict[str, int],
+    loaded: str | None,
+    served: bool,
+    egress: list[Summary] | None = None,
 ) -> tuple[str, list[tuple[str, str]]]:
     """The Usage band and the links to its sections: a heading naming the
-    `--since` scope, three figures, the context chart, the tables, and the
-    definitions. On the served page the band also carries the links at its
-    top, for narrow windows, where the header drops them, and a key of its
-    content without the read time."""
+    `--since` scope, three figures, the context chart, the tables, the
+    Egress section when `egress` was read, and the definitions. On the
+    served page the band also carries the links at its top, for narrow
+    windows, where the header drops them, and a key of its content without
+    the read time."""
     tables = build_tables(sessions, slots)
     requests = next(table for table in tables if table.title == "Requests")
     totals = dict(zip(requests.header, requests.rows[0], strict=True)) if requests.rows else {}
@@ -400,6 +513,11 @@ def usage_band(
         sections.append("</tbody>")
         sections.append("</table>")
         sections.append("</div>")
+    definitions = DEFINITIONS
+    if egress is not None:
+        links.append(("Egress", "egress"))
+        sections += egress_section(egress)
+        definitions += EGRESS_DEFINITIONS
     links.append(("Definitions", "definitions"))
     scope = html_text.escape(f"from the agent transcripts · {counts_text(sessions)} · {since_text(selection)}")
 
@@ -422,7 +540,7 @@ def usage_band(
         + "\n"
         + "\n".join(sections)
         + '\n<h3 id="definitions">Definitions</h3>\n<ul class="definitions">\n'
-        + "\n".join(f"<li><b>{html_text.escape(term)}</b>: {prose(text)}</li>" for term, text in DEFINITIONS)
+        + "\n".join(f"<li><b>{html_text.escape(term)}</b>: {prose(text)}</li>" for term, text in definitions)
         + "\n</ul>\n"
     )
     if not served:
@@ -454,12 +572,14 @@ def html(
     selection: Filter | None = None,
     slots: dict[str, int] | None = None,
     served: Served | None = None,
+    egress: list[Summary] | None = None,
 ) -> str:
     """The stats report as one self-contained HTML page; `selection` names
     the `--since` scope the Usage heading reports, `slots` are the rendered
-    profiles' contexts per slot, and `served` makes it the served page."""
+    profiles' contexts per slot, `served` makes it the served page, and
+    `egress` holds the session proxies' logs in the same scope."""
     slots = slots or {}
-    usage, links = usage_band(sessions, selection, slots, served.loaded if served else None, served is not None)
+    usage, links = usage_band(sessions, selection, slots, served.loaded if served else None, served is not None, egress)
     if served:
         verdict_html = verdict(sessions, slots, served.loaded, served.down)
         gpu = served.device == "nvidia"

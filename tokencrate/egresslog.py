@@ -1,0 +1,216 @@
+"""Read the session proxies' logs into one summary per session.
+
+A filtered or report session's proxy appends one JSON object per forward
+request to `LLM_AGENTS_DIR/egress/<project>-<hash>/<session>.jsonl`
+(services/egress/squid.conf, `logformat tokencrate`). `read_log` sums one
+log: the hosts the proxy forwarded to, the hosts it refused, and the bytes
+each way; `read_logs` does so for every log below the agents directory.
+The stats page's Usage band shows them; a session's end can print its
+own. Squid writes the file, but the hosts in it are whatever the session
+asked for, so a line is taken only when it holds exactly the format's
+fields, each a string of the shape Squid prints; any other line is
+counted as skipped. Each file is opened through
+`stats.transcripts.open_transcript` (a regular file below the agents
+directory, nothing followed).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections import Counter
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from .stats.transcripts import open_transcript
+
+# The fields of squid.conf's `logformat tokencrate`, all quoted strings.
+# `sent` is %>st (what the session sent: the request with its headers and,
+# for a CONNECT, every byte the session sent through the tunnel); `received`
+# is %<st (what the proxy sent back: the reply or the refusal page and, for
+# a CONNECT, every byte the tunnel delivered). Squid 6.13 counts a tunnel's
+# bytes into both (tunnel.cc, TunnelStateData::Connection::dataSent).
+FIELDS = ("time", "method", "host", "port", "status", "result", "sent", "received")
+# A log line is far shorter: no field holds a path, a query, or a header.
+LINE_LIMIT = 4096
+# Squid prints an empty value as `-`.
+SHAPES = {
+    "time": re.compile(r"[0-9]{1,12}\.[0-9]{3}"),
+    "method": re.compile(r"[A-Z]{1,20}|-"),
+    # A name, or an IPv4 or IPv6 literal (refused ones), kept lowercase.
+    "host": re.compile(r"[A-Za-z0-9_.:\[\]-]{1,255}"),
+    "port": re.compile(r"[0-9]{1,5}|-"),
+    "status": re.compile(r"[0-9]{3}|-"),
+    "result": re.compile(r"[A-Z_]{1,40}|-"),
+    "sent": re.compile(r"[0-9]{1,15}|-"),
+    "received": re.compile(r"[0-9]{1,15}|-"),
+}
+# A project's directory below `egress`: agenthome.agent_home_name.
+PROJECT_RE = re.compile(r"(.+)-[0-9a-f]{12}")
+# A log's name: the session container's name without `tokencrate-`.
+SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One forward request: when, which host, whether the proxy refused it,
+    and the bytes each way."""
+
+    time: float
+    host: str
+    refused: bool
+    sent: int
+    received: int
+
+
+@dataclass
+class Summary:
+    """One session's log: its project and name, its first and last request
+    (epoch seconds), the bytes through the proxy per host it forwarded to,
+    the refused requests per host, the totals, and the lines skipped."""
+
+    project: str
+    session: str
+    first_at: float | None = None
+    last_at: float | None = None
+    reached: Counter[str] = field(default_factory=Counter)
+    refused: Counter[str] = field(default_factory=Counter)
+    sent: int = 0
+    received: int = 0
+    requests: int = 0
+    skipped: int = 0
+
+    def add(self, entry: Entry) -> None:
+        self.requests += 1
+        self.first_at = entry.time if self.first_at is None else min(self.first_at, entry.time)
+        self.last_at = entry.time if self.last_at is None else max(self.last_at, entry.time)
+        if entry.refused:
+            self.refused[entry.host] += 1
+        else:
+            self.reached[entry.host] += entry.sent + entry.received
+        self.sent += entry.sent
+        self.received += entry.received
+
+
+def parse_line(line: str) -> Entry | None:
+    """One log line as an entry; None for anything but one JSON object with
+    exactly the format's fields in the shapes Squid prints. A request is
+    refused when Squid's result says so (TCP_DENIED: a rule refused it);
+    an answer the host gave, a 403 included, is a reached host's."""
+    if len(line) > LINE_LIMIT:
+        return None
+    try:
+        value = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(value, dict) or set(value) != set(FIELDS):
+        return None
+    if not all(isinstance(value[name], str) and SHAPES[name].fullmatch(value[name]) for name in FIELDS):
+        return None
+    if value["host"] == "-":
+        return None
+    return Entry(
+        time=float(value["time"]),
+        host=value["host"].lower(),
+        refused="DENIED" in value["result"],
+        sent=0 if value["sent"] == "-" else int(value["sent"]),
+        received=0 if value["received"] == "-" else int(value["received"]),
+    )
+
+
+def read_log(path: Path, root: Path, since: float | None = None) -> Summary | None:
+    """The summary of the log at `path`, counting requests at or after
+    `since`; None for a file `open_transcript` refuses (not a regular file
+    below `root`, the resolved agents directory) and for a path that is not
+    `<project>-<hash>/<session>.jsonl`. A last line without its newline is
+    one Squid is still writing and is left out."""
+    read = read_from(path, root, since)
+    return read[0] if read else None
+
+
+def read_from(
+    path: Path, root: Path, since: float | None, previous: tuple[Summary, int] | None = None
+) -> tuple[Summary, int] | None:
+    """`read_log` from where an earlier read of the same file stopped:
+    `previous` is that read's summary and the byte offset after its last
+    whole line, and neither is changed. Returns the summary and the new
+    offset. A line longer than LINE_LIMIT is skipped whole."""
+    project, session = PROJECT_RE.fullmatch(path.parent.name), path.name.removesuffix(".jsonl")
+    if not project or not path.name.endswith(".jsonl") or not SESSION_RE.fullmatch(session):
+        return None
+    if previous:
+        summary = replace(previous[0], reached=Counter(previous[0].reached), refused=Counter(previous[0].refused))
+        offset = previous[1]
+    else:
+        summary, offset = Summary(project.group(1), session), 0
+    try:
+        with open_transcript(path, root) as handle:
+            stream = handle.buffer
+            stream.seek(offset)
+            while raw := stream.readline(LINE_LIMIT + 2):
+                length = len(raw)
+                while not raw.endswith(b"\n") and length > LINE_LIMIT + 1:
+                    # An overlong line: its rest is part of it, not a line.
+                    raw = stream.readline(LINE_LIMIT + 2)
+                    length += len(raw)
+                    if not raw:
+                        break
+                if not raw.endswith(b"\n"):
+                    break
+                offset += length
+                entry = (
+                    parse_line(raw.decode("utf-8", errors="replace").rstrip("\n")) if length <= LINE_LIMIT + 1 else None
+                )
+                if entry is None:
+                    summary.skipped += bool(raw.strip()) or length > LINE_LIMIT + 1
+                elif since is None or entry.time >= since:
+                    summary.add(entry)
+    except OSError:
+        return None
+    return summary, offset
+
+
+@dataclass
+class Cached:
+    """What `read_logs` keeps of one log between calls: the file's identity
+    and the scope it was read for, its size and change time then, and the
+    read."""
+
+    identity: tuple[int, int, float | None]
+    size: int
+    mtime_ns: int
+    read: tuple[Summary, int]
+
+
+def read_logs(agents_dir: Path, since: float | None = None, cache: dict[Path, Cached] | None = None) -> list[Summary]:
+    """The summary of every session log below `agents_dir/egress` with a
+    request at or after `since`, the newest first; a log whose file was
+    last written before `since` is not opened. With `cache` (one dict per
+    caller, kept between calls), a log whose inode, size, and change time
+    are unchanged is not opened again, and one that grew is read from
+    where the last read stopped: the logs are append-only."""
+    root = Path(os.path.realpath(agents_dir))
+    summaries = []
+    for path in (agents_dir / "egress").glob("*/*.jsonl"):
+        try:
+            info = path.lstat()
+        except OSError:
+            continue
+        if since is not None and info.st_mtime < since:
+            continue
+        identity = (info.st_dev, info.st_ino, since)
+        known = cache.get(path) if cache is not None else None
+        if known and known.identity == identity and (known.size, known.mtime_ns) == (info.st_size, info.st_mtime_ns):
+            read: tuple[Summary, int] | None = known.read
+        else:
+            grew = known and known.identity == identity and info.st_size >= known.read[1]
+            read = read_from(path, root, since, known.read if grew else None)
+            if cache is not None:
+                if read:
+                    cache[path] = Cached(identity, info.st_size, info.st_mtime_ns, read)
+                else:
+                    cache.pop(path, None)
+        if read and read[0].requests:
+            summaries.append(read[0])
+    return sorted(summaries, key=lambda summary: (-(summary.last_at or 0), summary.project, summary.session))

@@ -16,8 +16,9 @@ from pathlib import Path
 from string import Template
 from tempfile import TemporaryDirectory
 
+from tests.test_egresslog import REFUSED, TUNNEL
 from tests.test_stats import write_transcripts
-from tokencrate import TokenCrateError, env, stats
+from tokencrate import TokenCrateError, egresslog, env, stats
 from tokencrate.stats import history
 from tokencrate.stats import page as statspage
 from tokencrate.stats import server as statsserver
@@ -303,6 +304,71 @@ class StatsPageTests(unittest.TestCase):
         self.assertEqual(key(first), key(later))
         self.assertNotEqual(key(first), key(statspage.html(sessions[:1], served=served)))
 
+    def test_the_usage_band_ends_with_one_egress_row_per_session_log(self) -> None:
+        sessions = stats.read_sessions(self.agents_dir)
+        # Read only when the caller read the logs; none read is a note.
+        self.assertNotIn('id="egress"', statspage.html(sessions))
+        empty = statspage.html(sessions, egress=[])
+        self.assertIn('<h3 id="egress">Egress</h3>\n<p>No session proxy logs in this scope:', empty)
+        self.assertIn('<a class="sub" href="#egress">Egress</a><a class="sub" href="#definitions">', empty)
+        self.assertIn("<li><b>Sent, Received</b>:", empty)
+        many = egresslog.Summary("PROJECT<b>", "agent-0123456789ab")
+        for index in range(7):
+            many.add(
+                egresslog.Entry(1796766298.0 + index, f"h{index}.example.com", False, 100 * (7 - index), 2_500_000)
+            )
+        many.add(egresslog.Entry(1796766310.0, "<script>x</script>", True, 57, 3380))
+        quiet = egresslog.Summary("other", "pi-web")
+        quiet.add(egresslog.parse_line(TUNNEL))
+        page = statspage.html(sessions, egress=[many, quiet])
+        self.assertIn(
+            "<p>From the session proxies' logs: 2 sessions reached 8 hosts, 1 refused; 5.9 kB sent, "
+            "17.5 MB received.</p>",
+            page,
+        )
+        self.assertIn('<div class="scroll" role="region" tabindex="0" aria-label="Egress">', page)
+        self.assertIn('<th scope="col"><button type="button">Hosts reached</button></th>', page)
+        self.assertIn('<th class="n" scope="col"><button type="button">Sent</button></th>', page)
+        # The hosts the most bytes went to come first, five shown, the rest
+        # folded; every log string is escaped; sizes sort by their bytes.
+        self.assertIn(
+            '<td class="hosts" data-sort="7"><b>7</b> <span class="names">h0.example.com, h1.example.com, '
+            "h2.example.com, h3.example.com, h4.example.com, "
+            '<details data-key="PROJECT&lt;b&gt;/agent-0123456789ab/reached">'
+            "<summary>2 more</summary>h5.example.com, "
+            "h6.example.com</details></span></td>",
+            page,
+        )
+        refused = '<td class="hosts" data-sort="1"><b>1</b> <span class="names">&lt;script&gt;x&lt;/script&gt;</span>'
+        self.assertIn(refused, page)
+        self.assertIn('<td class="nowrap">PROJECT&lt;b&gt;</td>', page)
+        self.assertNotIn("<script>x", page)
+        self.assertIn(
+            '<td class="n nowrap" data-sort="2857">2.9 kB</td><td class="n nowrap" data-sort="17503380">17.5 MB</td>',
+            page,
+        )
+        self.assertIn(
+            '<tr><td class="mono nowrap">pi-web</td><td class="nowrap">other</td>'
+            '<td class="nowrap" data-sort="1796766298">',
+            page,
+        )
+        self.assertIn('<td class="hosts" data-sort="0">0</td>', page)
+        self.assertEqual(
+            [
+                statspage.size_text(count)
+                for count in (0, 999, 1000, 999_949, 999_950, 12_345_678, 999_999_999, 4_000_000_000_000)
+            ],
+            ["0 B", "999 B", "1.0 kB", "999.9 kB", "1.0 MB", "12.3 MB", "1.0 GB", "4,000.0 GB"],
+        )
+        # A cell names at most EGRESS_HOST_LIMIT hosts and counts the rest.
+        crowded = egresslog.Summary("p", "agent-0123456789ab")
+        for index in range(20_000):
+            crowded.add(egresslog.Entry(1796766298.0, f"h{index:05}.example.com", False, 20_000 - index, 0))
+        cell = statspage.hosts_cell([host for host, _ in crowded.reached.most_common()], "p/x/reached")
+        self.assertEqual(cell.count(".example.com"), statspage.EGRESS_HOST_LIMIT)
+        self.assertIn("<summary>19,995 more</summary>", cell)
+        self.assertTrue(cell.endswith("h00099.example.com, and 19,900 more in the log</details></span></td>"))
+
     def test_each_range_names_the_resolution_the_server_buckets_it_at(self) -> None:
         self.assertEqual(
             [statspage.points_text(name) for name in history.RANGES],
@@ -450,6 +516,16 @@ class StatsServeTests(unittest.TestCase):
             self.assertIn("loopback host names", body)
         for gone in ("/elsewhere", "/live"):
             self.assertEqual(self.fetch(gone)[0], 404, gone)
+
+    def test_the_usage_band_reads_the_session_proxies_logs_on_every_request(self) -> None:
+        self.assertIn("<p>No session proxy logs in this scope:", self.fetch("/")[1])
+        logs = self.agents_dir / "egress" / "PROJECTSECRET-0123456789ab"
+        logs.mkdir(parents=True)
+        (logs / "agent-0123456789ab.jsonl").write_text(f"{TUNNEL}\n{REFUSED}\n", encoding="utf-8")
+        body = self.fetch("/")[1]
+        self.assertIn('<tr><td class="mono nowrap">agent-0123456789ab</td><td class="nowrap">PROJECTSECRET</td>', body)
+        self.assertIn('<td class="hosts" data-sort="1"><b>1</b> <span class="names">iana.org</span></td>', body)
+        self.assertNotIn(str(logs), body)
 
     def test_the_verdict_takes_the_profile_of_a_fresh_sample_else_asks_the_router(self) -> None:
         now = int(time.time())

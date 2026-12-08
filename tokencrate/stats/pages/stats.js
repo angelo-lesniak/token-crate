@@ -7,8 +7,11 @@
   // needs no rebinding.
   var root = document.documentElement;
 
-  // A session length reads `38s`, `4m 30s`, or `1h 12m`: seconds.
+  // A cell whose text is not its value (a byte size, a time, a host
+  // list) carries the number in data-sort. A session length reads `38s`,
+  // `4m 30s`, or `1h 12m`: seconds.
   function sortValue(cell) {
+    if (cell.hasAttribute("data-sort")) { return Number(cell.getAttribute("data-sort")); }
     var text = cell.textContent.trim();
     if (cell.classList.contains("n")) {
       var length = /^(?:(\d+)h)?\s*(?:(\d+)m)?\s*(?:(\d+)s)?$/.exec(text);

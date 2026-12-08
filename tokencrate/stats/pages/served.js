@@ -880,6 +880,14 @@
     });
     var stops = "a[href], button, [tabindex]";
     var focused = Array.prototype.indexOf.call(band.querySelectorAll(stops), document.activeElement);
+    // A disclosure ("N more") is found again by its key, not its place:
+    // the rows may sort differently once the new band is in.
+    var opened = Array.prototype.map.call(band.querySelectorAll("details[open][data-key]"), function (details) {
+      return details.getAttribute("data-key");
+    });
+    var active = document.activeElement;
+    var summaryKey = active && active.matches("details[data-key] > summary") && band.contains(active) ?
+      active.parentNode.getAttribute("data-key") : null;
     band.innerHTML = next.innerHTML;
     window.TokenCrateStats.mount();
     Array.prototype.forEach.call(band.querySelectorAll(".scroll"), function (region) {
@@ -890,6 +898,11 @@
       if (scrolls[name]) { region.scrollLeft = scrolls[name]; }
     });
     var again = focused >= 0 ? band.querySelectorAll(stops)[focused] : null;
+    Array.prototype.forEach.call(band.querySelectorAll("details[data-key]"), function (details) {
+      var name = details.getAttribute("data-key");
+      if (opened.indexOf(name) >= 0) { details.open = true; }
+      if (name === summaryKey) { again = details.querySelector("summary"); }
+    });
     if (again) { again.focus({ preventScroll: true }); }
   }
 

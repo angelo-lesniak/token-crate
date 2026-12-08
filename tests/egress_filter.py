@@ -31,8 +31,9 @@ containment check `smoke --agent` in its own session):
     T2    UI, terminal: no public name resolves, by getent or Node's resolver
     T3    filtered UI, report UI: a listed host answers, an unlisted or
           denied host gets 403, report mode allows, each request is logged
-          to a private JSON-lines file; filtered UI, terminal: a refusal
-          carries the denial page and its X-Squid-Error header
+          to a private JSON-lines file that tokencrate.egresslog reads
+          whole, with the bytes to a listed host; filtered UI, terminal: a
+          refusal carries the denial page and its X-Squid-Error header
     T4    UI, terminal: IPv4, IPv6, hex, decimal, loopback, and metadata
           literals get 403
     T5    UI, terminal: public names of private addresses, the host's
@@ -108,7 +109,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tokencrate import agenthome, env, session  # noqa: E402
+from tokencrate import agenthome, egresslog, env, session  # noqa: E402
 from tokencrate import engine as engines  # noqa: E402
 
 PASS, FAIL, SKIP, MANUAL = "PASS", "FAIL", "SKIP", "MANUAL"
@@ -709,6 +710,15 @@ def allowed_and_denied(run: Run) -> tuple[str, str]:
         for path in files:
             verdict.expect(path.stat().st_mode & 0o077 == 0, f"{path} is readable by its owner alone")
             verdict.expect(path.parent.stat().st_mode & 0o077 == 0, f"{path.parent} is private to its owner")
+            summary = egresslog.read_log(path, Path(os.path.realpath(run.agents_dir)))
+            verdict.expect(
+                summary is not None and summary.skipped == 0, f"{path.name}: tokencrate.egresslog reads every line"
+            )
+            if owner is ui and summary is not None:
+                verdict.expect(
+                    summary.reached.get("example.com", 0) > 0 and summary.sent > 0,
+                    f"{path.name}: the summary counts the bytes to example.com ({summary.reached})",
+                )
     # The page a refusal carries, which the tools note tells the model about.
     for found in (ui, run.terminal()):
         answer = run.shell(found.container, PROXY_ANSWER, "http://iana.org/").stdout

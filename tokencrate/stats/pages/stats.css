@@ -180,6 +180,16 @@ thead th[aria-sort="ascending"] button::after { content: " \2191"; }
 th.n, td.n { text-align: right; font-variant-numeric: tabular-nums; }
 tbody tr:hover td { background: color-mix(in srgb, var(--ink) 6%, var(--surface)); }
 td.mono { font-family: ui-monospace, monospace; font-size: var(--t-note); }
+td.nowrap { white-space: nowrap; }
+/* The Egress table's host lists: the count, then the names, wrapping in a
+   column wide enough for a few; the rest folds into "<n> more", whose
+   target is 24 px high. */
+td.hosts { min-width: 18ch; max-width: 56ch; overflow-wrap: anywhere; }
+td.hosts b { margin-right: var(--s1); font-variant-numeric: tabular-nums; }
+td.hosts .names { font-family: ui-monospace, monospace; font-size: var(--t-note); }
+td.hosts details { display: inline; }
+td.hosts summary { display: inline-block; padding: 4px 2px; line-height: 16px; color: var(--ink-2);
+  text-decoration: underline; cursor: pointer; }
 /* A share's meter: a 4 px bar under the percentage, in the series-1 hue. */
 td.share { position: relative; padding-bottom: 9px; }
 td.share::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 3px; height: 4px;
@@ -217,7 +227,10 @@ ul.definitions b { color: var(--ink); font-weight: 600; }
   figure, .scroll, .tablebox, .charts, .now, .now .cell, .notice, .segments, .meter { border: 1px solid CanvasText; }
   .range .custom { border: 1px solid ButtonText; }
   .dot, .verdict .dot { border: 1px solid CanvasText; forced-color-adjust: none; }
-  .segments label:has(input:checked) { outline: 2px solid Highlight; outline-offset: -4px; }
+  /* The system colours, named: the forced scheme drops the checked fill,
+     and the outline marks the checked range instead. */
+  .segments label:has(input:checked) { background: Canvas; color: CanvasText; outline: 2px solid Highlight;
+    outline-offset: -4px; }
   td.share::after { display: none; }
   td.share { padding-bottom: 5px; }
   /* A canvas keeps its own colors; the Requests table carries the numbers. */

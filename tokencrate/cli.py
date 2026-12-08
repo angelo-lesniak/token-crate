@@ -30,6 +30,7 @@ from . import (
     checkpins,
     display,
     doctor,
+    egresslog,
     env,
     features,
     models,
@@ -499,7 +500,9 @@ def cmd_stats(context: Context, options: Options, _names: list[str]) -> None:
     path = save_report(settings, "stats", text)
     print(f"Saved stats report to {path}")
     page = path.with_suffix(".html")
-    page.write_text(statspage.html(sessions, selection=selection, slots=slots), encoding="utf-8")
+    since = selection.since.timestamp() if selection.since else None
+    egress = egresslog.read_logs(settings.agents_dir, since)
+    page.write_text(statspage.html(sessions, selection=selection, slots=slots, egress=egress), encoding="utf-8")
     print(f"Saved stats page to {page}")
 
 
