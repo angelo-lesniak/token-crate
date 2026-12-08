@@ -16,9 +16,10 @@ above three bands: Now (the last 60 s of the metrics collector's samples
 and the verdict on the loaded profile), History (the selected range or a
 zoom: the server's takeaway, the profile band, five charts on one time
 axis, and the profiles of the range), and Usage. Its script reads
-`/history` and fetches the page again every 60 s to replace the Usage band
-and the verdict in place; the band's key tells it whether anything but the
-read time changed. The Usage band ends with the session proxies' logs
+`/history` and fetches the page again every 60 s, and at once when the Now
+band sees another profile than the verdict judged, to replace the Usage
+band and the verdict in place; the band's key tells it whether anything
+but the read time changed. The Usage band ends with the session proxies' logs
 (`egresslog`) when the caller read them: one row per session in the
 `--since` scope.
 """
@@ -248,7 +249,9 @@ def ecdf_chart(sessions: list[Session], slot: tuple[str, int] | None = None) -> 
 def verdict(sessions: list[Session], slots: dict[str, int], loaded: str | None, down: bool = False) -> str:
     """The Now band's last line: whether the loaded profile's slot fits the
     report's requests, in words, with a status mark beside them; `down`
-    says the model server did not answer."""
+    says the model server did not answer. `data-loaded` names the profile
+    it judged, so the script can tell when the Now band has moved on."""
+    judged = f' data-loaded="{html_text.escape(loaded or "")}"'
     if loaded not in slots:
         if down:
             text = "Model server not reachable; "
@@ -257,7 +260,7 @@ def verdict(sessions: list[Session], slots: dict[str, int], loaded: str | None, 
         else:
             text = "No profile loaded; "
         return (
-            '<p class="verdict" id="verdict" data-status="none"><span class="dot" aria-hidden="true"></span>'
+            f'<p class="verdict" id="verdict" data-status="none"{judged}><span class="dot" aria-hidden="true"></span>'
             f"{text}the Profile fit table judges every rendered profile.</p>"
         )
     over, _, fits = fit_verdict(sessions, slots[loaded])
@@ -271,7 +274,8 @@ def verdict(sessions: list[Session], slots: dict[str, int], loaded: str | None, 
             f"{over:,} of {total:,} requests in the usage report ({share(over, total)}) would not fit",
         )
     return (
-        f'<p class="verdict" id="verdict" data-status="{status}"><span class="dot" aria-hidden="true">{glyph}</span>'
+        f'<p class="verdict" id="verdict" data-status="{status}"{judged}>'
+        f'<span class="dot" aria-hidden="true">{glyph}</span>'
         f"<span><b>{html_text.escape(loaded)}</b> (slot {slots[loaded]:,} tokens, loaded): {text}.</span></p>"
     )
 

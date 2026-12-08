@@ -302,6 +302,22 @@
     if (lastHistory) { historyLine(lastHistory.data, lastHistory.scope); }
   }
 
+  // The verdict is the server's, read with the Usage band. When the Now
+  // band sees another profile than the one the verdict judged (an `up`, a
+  // switch, a `down`), the page is read again at once, not at the next
+  // Usage read; once per change, so a server that keeps disagreeing is
+  // not asked every 5 s.
+  var askedFor = null;
+  function judgeAgain(kind, profile) {
+    var seen = kind === "normal" || kind === "first" ? profile :
+      kind === "idle" || kind === "down" || kind === "stopped" ? "" : null;
+    var verdict = byId("verdict");
+    if (seen === null || !verdict || seen === verdict.getAttribute("data-loaded")) { askedFor = null; return; }
+    if (seen === askedFor) { return; }
+    askedFor = seen;
+    usageLoop.now();
+  }
+
   var UP = ["code", "bash bin/tokencrate up"];
   function renderNow(data) {
     noteGpu(data);
@@ -362,6 +378,7 @@
         "The first numbers appear after two samples (10 s); history fills as samples arrive."
       ]);
     }
+    judgeAgain(kind, profile);
   }
 
   var nowLoop = loop("now", function () {

@@ -133,6 +133,8 @@ class StatsPageTests(unittest.TestCase):
 
     def test_the_saved_page_is_the_usage_band_with_its_chart_and_tables(self) -> None:
         page = statspage.html(stats.read_sessions(self.agents_dir))
+        # An inline icon: no request for /favicon.ico, saved or served.
+        self.assertIn('<title>TokenCrate stats</title>\n<link rel="icon" href="data:,">\n', page)
         self.assertIn("<title>TokenCrate stats</title>", page)
         # The saved page never reloads or polls: no meta refresh, no served
         # script, no Now or History band.
@@ -423,21 +425,31 @@ class StatsPageTests(unittest.TestCase):
         served = statspage.html(sessions, slots=slots, served=statspage.Served("ci-small"))
         self.assertEqual(island(served)["marks"][1]["label"], "ci-small slot (loaded)")
         self.assertIn(
-            '<p class="verdict" id="verdict" data-status="critical"><span class="dot" aria-hidden="true">\u2715</span>'
+            '<p class="verdict" id="verdict" data-status="critical" data-loaded="ci-small"><span class="dot" '
+            'aria-hidden="true">\u2715</span>'
             "<span><b>ci-small</b> (slot 16,384 tokens, loaded): 3 of 6 requests in the usage report (50%) "
             "would not fit.</span></p>\n</section>",
             served,
         )
         served = statspage.html(sessions, slots={"ci-big": 32768}, served=statspage.Served("ci-big"))
-        self.assertIn('data-status="good"><span class="dot" aria-hidden="true">\u2713</span><span><b>ci-big', served)
+        self.assertIn(
+            'data-status="good" data-loaded="ci-big"><span class="dot" aria-hidden="true">\u2713</span><span><b>ci-big',
+            served,
+        )
         self.assertIn("(slot 32,768 tokens, loaded): every request in the usage report fits.</span></p>", served)
         served = statspage.html(sessions, slots={"ci-big": 32768}, served=statspage.Served())
-        self.assertIn('data-status="none"', served)
+        self.assertIn('data-status="none" data-loaded="">', served)
         self.assertIn("No profile loaded; the Profile fit table judges every rendered profile.", served)
         served = statspage.html(sessions, slots={"ci-big": 32768}, served=statspage.Served(down=True))
+        self.assertIn('data-status="none" data-loaded="">', served)
         self.assertIn("Model server not reachable; the Profile fit table judges", served)
         served = statspage.html(sessions, served=statspage.Served("ci-big"))
+        self.assertIn('data-status="none" data-loaded="ci-big">', served)
         self.assertIn("<b>ci-big</b> is loaded but not in the rendered model list; the Profile fit table", served)
+        # The script reads the page again when the Now band sees another
+        # profile than the one the verdict judged.
+        self.assertIn('seen === verdict.getAttribute("data-loaded")', served)
+        self.assertIn("    judgeAgain(kind, profile);\n  }", served)
 
     def test_the_vendored_chart_library_is_the_pinned_artifact(self) -> None:
         for name, expected in VENDOR_HASHES.items():
@@ -499,6 +511,7 @@ class StatsServeTests(unittest.TestCase):
         # The served page carries its script and never reloads itself.
         self.assertIn('<script id="served-script" data-collector="1" data-device="nvidia"', body)
         self.assertNotIn("http-equiv", body)
+        self.assertIn('<link rel="icon" href="data:,">', body)
         # Without collector samples the verdict is about the profile one
         # `/models` call reports loaded, against the rendered slots; the fake
         # router loads ci-small, whose 16K slot would refuse three requests.
