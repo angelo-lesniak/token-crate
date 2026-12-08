@@ -13,14 +13,18 @@ share of buckets with samples, the newest sample's time and profile,
 whether the range has GPU readings, the loaded profiles as `[start, end,
 name]` spans whose edges are the samples that saw a change, one row per
 profile of the range (`profile_table`), and the range's takeaway as one
-sentence of those numbers and names.
+sentence of those numbers and names. `draft_acceptance` is the share of
+drafted tokens the model accepted (MTP), null where nothing was drafted
+or the day files predate the draft counters.
 
 Speeds are llama.cpp's token counters over its own busy seconds
 (Δ`tokens_predicted_total` / Δ`tokens_predicted_seconds_total`): its speed
 gauges reset on every `/metrics` read, so a second reader would skew them.
 A profile's row is read from the 1-minute rollups of the minutes that saw
 that profile alone (a minute with a profile switch counts for neither);
-its speed percentiles weigh each minute by its busy seconds.
+its speed percentiles weigh each minute by its busy seconds. A range read
+from raw samples (bucket under a minute) rolls up only the samples inside
+it, so a range's edge minutes count for their part alone.
 
 Each day is read once, from its `.csv.gz` file and then its `.csv` file
 (a past day can have both until the collector's next maintenance); a
@@ -30,10 +34,13 @@ rollups, read again when its gzip file's inode, mtime, or size changes or
 its CSV file is replaced; a CSV file being written is read on from its
 last offset. The raw samples are kept for the newest RAW_DAYS days only;
 a zoom into an older day reads its files again. Reads never follow a
-link and take regular files only; a line is used only when every field it
-is read for is a plain number, `0`/`1`, or a profile name, its time lies
-in its file's day, and the header names every column; anything else is
-skipped, never echoed.
+link and take regular files only. A file's first line and every later
+line of names alone is a header, and the samples below it are mapped by
+its names; a sample is
+used only when every field it is read for or CHECKED is a plain number,
+`0`/`1`, or a profile name, its time lies in its file's day, and the
+header above it names every column of COLUMNS; anything else is skipped,
+never echoed.
 """
 
 from __future__ import annotations
@@ -71,7 +78,8 @@ MAX_FILE_BYTES = 64 * 1024 * 1024
 DAY_FILE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})\.csv(\.gz)?", re.ASCII)
 HEADER_RE = re.compile(r"[a-z_]{1,64}(?:,[a-z_]{1,64}){0,63}", re.ASCII)
 NUMBER = r"(?:\d{1,20}(?:\.\d{1,20})?(?:e[+-]?\d{1,2})?)?"
-# The columns read, in this order; every other column is matched as any
+# The columns read, in this order; DRAFTS are read when the header names
+# them; CHECKED must be numbers too; any other column is matched as any
 # short field and never parsed.
 COLUMNS = (
     "time",
@@ -87,18 +95,23 @@ COLUMNS = (
     "gpu_memory_total_mib",
     "gpu_power_w",
 )
+DRAFTS = ("spec_decode_num_draft_tokens_total", "spec_decode_num_accepted_tokens_total")
+CHECKED = ("prompt_tokens_seconds", "predicted_tokens_seconds")
+# Where a header line starts: a line of names only, never a sample's.
+HEADER_LINE_RE = re.compile(r"^(?=[a-z_]{1,64}(?:,[a-z_]{1,64}){0,63}$)", re.MULTILINE | re.ASCII)
 FIELDS = {"time": r"\d{1,11}", "up": "[01]", "profile": r"[^,\n]{0,128}"}
 QUERY_ERROR = "history takes range=15m|1h|6h|24h|7d|30d|90d, from=&to= (Unix seconds, at most 90 days apart), or since="
 
 # One bucket's sums and maxima, in a flat array of SLOTS floats per bucket:
 # samples, router down (max, so `up` is the bucket's minimum and a short
 # outage shows), samples with counter deltas, the four counter deltas, the
-# request gauges (max), samples with a queue, GPU memory (max), and power
-# (sum and count). A maximum of -1 is none: every value read is
-# non-negative.
+# request gauges (max), samples with a queue, GPU memory (max), power
+# (sum and count), and the draft counters' deltas (drafted, accepted). A
+# maximum of -1 is none: every value read is non-negative.
 (N, DOWN, COUNTED, PROMPT_TOKENS, PROMPT_SECONDS, GEN_TOKENS, GEN_SECONDS) = range(7)
 (RUNNING, QUEUED, QUEUED_N, GPU_MEMORY, GPU_TOTAL, POWER_SUM, POWER_N) = range(7, 14)
-SLOTS = 14
+(DRAFTED, ACCEPTED) = range(14, 16)
+SLOTS = 16
 MAXIMA = (DOWN, RUNNING, QUEUED, GPU_MEMORY, GPU_TOTAL)
 SUMS = tuple(slot for slot in range(SLOTS) if slot not in MAXIMA)
 EMPTY = tuple(-1.0 if slot in MAXIMA else 0.0 for slot in range(SLOTS))
@@ -117,17 +130,21 @@ def merge(target: array, at: int, source, offset: int) -> None:
             target[at + slot] = source[offset + slot]
 
 
-def line_pattern(header: str) -> re.Pattern | None:
-    """The pattern of a sample line under `header`, or None when the header
-    is not one: comma-separated lowercase names, each once, COLUMNS among
-    them."""
+def line_pattern(header: str) -> tuple[re.Pattern, tuple[str, ...]] | None:
+    """The pattern of a sample line under `header` and the columns it reads,
+    or None when the header is not one: comma-separated lowercase names,
+    each once, COLUMNS among them."""
     if not HEADER_RE.fullmatch(header):
         return None
     names = header.split(",")
     if len(set(names)) != len(names) or not set(COLUMNS) <= set(names):
         return None
-    fields = [f"(?P<{name}>{FIELDS.get(name, NUMBER)})" if name in COLUMNS else r"[^,\n]{0,64}" for name in names]
-    return re.compile("^" + ",".join(fields) + "$", re.MULTILINE | re.ASCII)
+    read = COLUMNS + DRAFTS if set(DRAFTS) <= set(names) else COLUMNS
+    fields = [
+        f"(?P<{name}>{FIELDS.get(name, NUMBER)})" if name in read else NUMBER if name in CHECKED else r"[^,\n]{0,64}"
+        for name in names
+    ]
+    return re.compile("^" + ",".join(fields) + "$", re.MULTILINE | re.ASCII), read
 
 
 class Day:
@@ -141,7 +158,7 @@ class Day:
         self.gz_key: tuple | None = None
         self.csv_inode: int | None = None
         self.offset = 0
-        self.patterns: dict[str, re.Pattern | bool] = {}
+        self.patterns: dict[str, tuple | bool] = {}
         self.seen = bytearray(DAY // 8)
         self.previous: tuple | None = None
         self.newest: int | None = None
@@ -153,6 +170,7 @@ class Day:
         self.tags = array("h", [NO_SAMPLE]) * (DAY // 60)
         self.times: array | None = array("q") if raw else None
         self.raw: array | None = array("d") if raw else None
+        self.raw_tags: array | None = array("h") if raw else None
         self.minutes = array("d", EMPTY * (DAY // 60))
         self.tens = array("d", EMPTY * (DAY // 600))
         self.spans: list[list] = []
@@ -167,20 +185,26 @@ class Day:
             self.feed(read[1], "csv")
 
     def feed(self, data: bytes, kind: str) -> None:
-        """Take complete lines of one file, its header first."""
+        """Take complete lines of one file: its first line is a header, and
+        every later header maps the samples below it."""
         if not data:
             return
-        text = data.decode("latin-1")
-        pattern = self.patterns.get(kind)
-        if pattern is None:
-            header, _, text = text.partition("\n")
-            pattern = self.patterns[kind] = line_pattern(header) or False
-        if not pattern:
-            return
+        for index, piece in enumerate(HEADER_LINE_RE.split(data.decode("latin-1"))):
+            if not piece:
+                continue
+            if index or kind not in self.patterns:
+                header, _, piece = piece.partition("\n")
+                self.patterns[kind] = line_pattern(header) or False
+            if self.patterns[kind]:
+                self.take(piece, *self.patterns[kind])
+
+    def take(self, text: str, pattern: re.Pattern, read: tuple[str, ...]) -> None:
+        """Add the samples of `text` that match `pattern`."""
+        missing = [None] * (len(COLUMNS) + len(DRAFTS) - len(read))
         checked = None
         seen = self.seen
         for match in pattern.finditer(text):
-            fields = match.group(*COLUMNS)
+            fields = match.group(*read)
             second = int(fields[0]) - self.start
             profile = fields[2] or None
             if not 0 <= second < DAY or seen[second >> 3] & (1 << (second & 7)):
@@ -190,11 +214,11 @@ class Day:
                     continue
                 checked = profile
             seen[second >> 3] |= 1 << (second & 7)
-            values = [float(field) if field else None for field in fields[3:]]
+            values = [float(field) if field else None for field in fields[3:]] + missing
             self.add(self.start + second, fields[1] == "1", profile, values)
 
     def add(self, t: int, up: bool, profile: str | None, values: list) -> None:
-        counters = values[:4]
+        counters, drafts = values[:4], values[9:11]
         slots = list(EMPTY)
         slots[N] = 1.0
         slots[DOWN] = 0.0 if up else 1.0
@@ -206,7 +230,12 @@ class Day:
             if min(deltas) >= 0:
                 slots[COUNTED] = 1.0
                 slots[PROMPT_TOKENS : GEN_SECONDS + 1] = deltas
-        self.previous = (t, profile, None if None in counters else counters)
+            # Drafted and accepted tokens, from the same two samples.
+            if previous[3] and None not in drafts:
+                deltas = [now - before for now, before in zip(drafts, previous[3], strict=True)]
+                if min(deltas) >= 0:
+                    slots[DRAFTED], slots[ACCEPTED] = deltas
+        self.previous = (t, profile, None if None in counters else counters, None if None in drafts else drafts)
         for slot, value in zip((RUNNING, QUEUED, GPU_MEMORY, GPU_TOTAL), values[4:8], strict=True):
             if value is not None:
                 slots[slot] = value
@@ -224,6 +253,7 @@ class Day:
         if self.raw is not None:
             self.times.append(t)
             self.raw.extend(slots)
+            self.raw_tags.append(tag)
         if self.newest is None or t >= self.newest:
             self.newest, self.newest_profile = t, profile
         # A profile span, [start, end, name, last sample], ends at the first
@@ -347,7 +377,7 @@ class History:
             del self.days[start]
         for start, day in self.days.items():
             if start not in recent:
-                day.times = day.raw = None
+                day.times = day.raw = day.raw_tags = None
         return dates, recent
 
     def load(self, start: int, end: int, raw: bool) -> list[Day]:
@@ -462,7 +492,7 @@ def aggregate(days: list[Day], start: int, end: int, bucket: int, newest: tuple[
     rows = [buckets[index * SLOTS : (index + 1) * SLOTS] for index in range(count)]
     filled = [row for row in rows if row[N]]
     profiles = spans(days, first, end)
-    table = profile_table(days, first, stop, profiles)
+    table = profile_table(days, first, stop, profiles, bucket < 60)
     return {
         "bucket_s": bucket,
         "from": first,
@@ -500,6 +530,7 @@ def series(rows: list) -> dict[str, list]:
         "gpu_memory_mib": [peak(row, GPU_MEMORY) for row in rows],
         "gpu_memory_total_mib": [peak(row, GPU_TOTAL) for row in rows],
         "gpu_power_w": [ratio(row, POWER_SUM, POWER_N) for row in rows],
+        "draft_acceptance": [ratio(row, ACCEPTED, DRAFTED, 3) for row in rows],
     }
 
 
@@ -536,26 +567,61 @@ def weighted_percentile(points: list[tuple[float, float]], share: float) -> floa
     return None
 
 
-def profile_table(days: list[Day], first: int, stop: int, profiles: list[list]) -> list[dict]:
+def minutes_in(day: Day, first: int, stop: int, raw: bool):
+    """Each minute of `day` in [first, stop) as (tag, rollup, offset): its
+    1-minute rollup, or with `raw` a rollup of its raw samples inside the
+    range alone, so an edge minute counts only its part."""
+    if not raw:
+        for index in range(max(0, (first - day.start) // 60), min(DAY // 60, (stop - day.start + 59) // 60)):
+            yield day.tags[index], day.minutes, index * SLOTS
+        return
+    if day.raw is None:
+        return
+    rolled: dict[int, list] = {}
+    for index, t in enumerate(day.times):
+        if first <= t < stop:
+            tag, minute = day.raw_tags[index], (t - day.start) // 60
+            entry = rolled.get(minute)
+            if entry is None:
+                entry = rolled[minute] = [tag, array("d", EMPTY)]
+            elif entry[0] != tag:
+                entry[0] = MIXED
+            merge(entry[1], 0, day.raw, index * SLOTS)
+    for minute in sorted(rolled):
+        yield rolled[minute][0], rolled[minute][1], 0
+
+
+def profile_table(days: list[Day], first: int, stop: int, profiles: list[list], raw: bool = False) -> list[dict]:
     """One row per profile loaded in [first, stop), the longest loaded
     first: time loaded (from the spans), tokens generated, generation speed
-    p50 and p90, prompt speed p50, the time requests queued, and the
-    highest GPU memory, from the minutes that saw that profile alone."""
+    p50 and p90, prompt speed p50, the time requests queued, the highest
+    GPU memory, and the draft acceptance, from the minutes that saw that
+    profile alone (`minutes_in`)."""
     rows: dict[str, dict] = {}
     for start, end, name in profiles:
         row = rows.setdefault(
-            name, {"name": name, "loaded_s": 0, "tokens": 0, "gen": [], "prompt": [], "queued": 0.0, "gpu": -1.0}
+            name,
+            {
+                "name": name,
+                "loaded_s": 0,
+                "tokens": 0,
+                "gen": [],
+                "prompt": [],
+                "queued": 0.0,
+                "gpu": -1.0,
+                "drafted": 0.0,
+                "accepted": 0.0,
+            },
         )
         row["loaded_s"] += end - start
     for day in days:
         if day.start >= stop or day.start + DAY <= first:
             continue
-        minutes, tags, names = day.minutes, day.tags, day.names
-        for index in range(max(0, (first - day.start) // 60), min(DAY // 60, (stop - day.start + 59) // 60)):
-            tag = tags[index]
+        names = day.names
+        for tag, minutes, at in minutes_in(day, first, stop, raw):
             if tag < 0 or names[tag] not in rows:
                 continue
-            row, at = rows[names[tag]], index * SLOTS
+            row = rows[names[tag]]
             if minutes[at + GEN_SECONDS] > 0:
                 row["gen"].append((minutes[at + GEN_TOKENS] / minutes[at + GEN_SECONDS], minutes[at + GEN_SECONDS]))
             if minutes[at + PROMPT_SECONDS] > 0:
@@ -565,6 +631,8 @@ def profile_table(days: list[Day], first: int, stop: int, profiles: list[list]) 
             row["tokens"] += minutes[at + GEN_TOKENS]
             row["queued"] += minutes[at + QUEUED_N]
             row["gpu"] = max(row["gpu"], minutes[at + GPU_MEMORY])
+            row["drafted"] += minutes[at + DRAFTED]
+            row["accepted"] += minutes[at + ACCEPTED]
     return [
         {
             "name": row["name"],
@@ -575,6 +643,7 @@ def profile_table(days: list[Day], first: int, stop: int, profiles: list[list]) 
             "prompt_p50": weighted_percentile(row["prompt"], 0.5),
             "queued_s": int(row["queued"]) * SAMPLE_INTERVAL,
             "gpu_memory_max_mib": int(row["gpu"]) if row["gpu"] >= 0 else None,
+            "draft_acceptance": round(row["accepted"] / row["drafted"], 3) if row["drafted"] > 0 else None,
         }
         for row in sorted(rows.values(), key=lambda row: -row["loaded_s"])
     ]

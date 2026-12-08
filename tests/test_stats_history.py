@@ -29,9 +29,17 @@ MIDNIGHT = calendar.timegm(TODAY.timetuple())
 NOW = MIDNIGHT + 12 * 3600
 
 
-def line(t: int, profile: str = "ci-small", counters=(0, 0, 0, 0), speeds=("", ""), gauges=("", ""), gpu=("", "", "")):
+def line(
+    t: int,
+    profile: str = "ci-small",
+    counters=(0, 0, 0, 0),
+    speeds=("", ""),
+    gauges=("", ""),
+    gpu=("", "", ""),
+    drafts=("", ""),
+):
     """One sample in the collector's column order."""
-    fields = [t, 1, profile, *speeds, *counters, *gauges, *gpu]
+    fields = [t, 1, profile, *speeds, *counters, *gauges, *drafts, *gpu]
     return ",".join(str(field) for field in fields) + "\n"
 
 
@@ -120,6 +128,8 @@ class HistoryTests(unittest.TestCase):
                 "gpu_memory_mib": 1500,
                 "gpu_memory_total_mib": 2000,
                 "gpu_power_w": 150.0,
+                # These day files have no draft counters.
+                "draft_acceptance": None,
             },
         )
         # The minute of the stopped router: up 0, and no counter or gauge
@@ -177,6 +187,7 @@ class HistoryTests(unittest.TestCase):
                     "prompt_p50": 2000.0,
                     "queued_s": 60,
                     "gpu_memory_max_mib": 20000,
+                    "draft_acceptance": None,
                 },
                 {
                     "name": "b",
@@ -187,6 +198,7 @@ class HistoryTests(unittest.TestCase):
                     "prompt_p50": 2000.0,
                     "queued_s": 0,
                     "gpu_memory_max_mib": 18000,
+                    "draft_acceptance": None,
                 },
             ],
         )
@@ -210,6 +222,46 @@ class HistoryTests(unittest.TestCase):
         answer = self.history.answer(f"from={MIDNIGHT - 60}&to={MIDNIGHT + 60}", NOW)
         self.assertEqual(
             answer["profiles"], [[MIDNIGHT - 10, MIDNIGHT + 5, "ci-small"], [MIDNIGHT + 10, MIDNIGHT + 20, "ci-small"]]
+        )
+
+    def test_draft_acceptance_reads_on_across_a_header_change_inside_a_day_file(self) -> None:
+        t0 = MIDNIGHT + 3600
+        old = ",".join(name for name in collector.COLUMNS if name not in history.DRAFTS) + "\n"
+        write(
+            self.directory,
+            TODAY,
+            # A collector before the draft counters, then one with them that
+            # writes its header again.
+            old
+            + line(t0, "m", (0, 0, 0, 0), drafts=())
+            + line(t0 + 5, "m", (0, 0, 10, 0.1), drafts=())
+            + HEADER
+            + line(t0 + 10, "m", (0, 0, 20, 0.2), drafts=(5, 5))
+            + line(t0 + 15, "m", (0, 0, 30, 0.3), drafts=(35, 32))
+            + line(t0 + 20, "m", (0, 0, 40, 0.4), drafts=(65, 55))
+            + line(t0 + 25, "m", (0, 0, 40, 0.4), drafts=(65, 55))
+            # A gauge column the reader does not use must still be a number.
+            + line(t0 + 30, "m", (0, 0, 50, 0.5), ("JUNK", ""), drafts=(70, 60)),
+            packed=False,
+        )
+        raw = self.history.answer(f"from={t0}&to={t0 + 30}", NOW)
+        self.assertEqual(raw["series"]["generated_tokens"], [None, 10, 10, 10, 10, 0, None])
+        self.assertEqual(raw["series"]["draft_acceptance"], [None, None, None, 0.9, 0.767, None, None])
+        self.assertEqual(raw["profile_table"][0]["draft_acceptance"], round(50 / 60, 3))
+        minute = self.history.answer("range=24h", NOW)
+        self.assertEqual([value for value in minute["series"]["draft_acceptance"] if value is not None], [0.833])
+        self.assertEqual(minute["profile_table"], raw["profile_table"])
+
+    def test_the_profiles_table_of_a_short_zoom_counts_only_its_samples(self) -> None:
+        t0 = MIDNIGHT + 3600
+        body = "".join(line(t, "m", (0, 0, (t - t0) * 2, (t - t0) / 10)) for t in range(t0, t0 + 300, 5))
+        write(self.directory, TODAY, HEADER + body, packed=False)
+        for start, end in ((t0 + 70, t0 + 130), (t0 + 3, t0 + 299)):
+            answer = self.history.answer(f"from={start}&to={end}", NOW)
+            tokens = sum(value or 0 for value in answer["series"]["generated_tokens"])
+            self.assertEqual(answer["profile_table"][0]["generated_tokens"], tokens, (start, end))
+        self.assertEqual(
+            self.history.answer(f"from={t0 + 70}&to={t0 + 130}", NOW)["profile_table"][0]["generated_tokens"], 130
         )
 
     def test_malformed_lines_are_skipped_and_never_echoed(self) -> None:

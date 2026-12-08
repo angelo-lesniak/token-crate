@@ -40,6 +40,9 @@ llamacpp:predicted_tokens_seconds 1e999
 llamacpp:requests_processing 1
 llamacpp:requests_deferred 0
 llamacpp:n_busy_slots_per_decode 1
+llamacpp:spec_decode_num_draft_tokens_total 90
+llamacpp:spec_decode_num_accepted_tokens_total 81
+llamacpp:spec_decode_num_accepted_tokens_per_pos_total{position="0"} 30
 llamacpp:requests_processing{position="0"} 7
 llamacpp:requests_deferred{slot="x"} 3
 other:requests_processing 9
@@ -63,6 +66,8 @@ class FilterTests(unittest.TestCase):
                 "llamacpp:prompt_tokens_seconds": 800.5,
                 "llamacpp:requests_processing": 1.0,
                 "llamacpp:requests_deferred": 0.0,
+                "llamacpp:spec_decode_num_draft_tokens_total": 90.0,
+                "llamacpp:spec_decode_num_accepted_tokens_total": 81.0,
             },
         )
         self.assertEqual(collector.keep("llamacpp:requests_processing two\n"), {})
@@ -171,6 +176,22 @@ class DayFileTests(unittest.TestCase):
         path = self.directory / "2026-12-07.csv"
         self.assertEqual(path.read_text().splitlines(), [",".join(collector.COLUMNS), "1,1,a", "2,1,a"])
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_a_collector_with_other_columns_writes_its_header_again(self) -> None:
+        path = self.write("2026-12-07.csv", "time,up,profile\n1,1,a\n")
+        collector.append(str(self.directory), self.today, "2,1,a\n", check=True)
+        collector.append(str(self.directory), self.today, "3,1,a\n", check=True)
+        collector.append(str(self.directory), self.today, "4,1,a\n")
+        header = ",".join(collector.COLUMNS)
+        self.assertEqual(path.read_text().splitlines(), ["time,up,profile", "1,1,a", header, "2,1,a", "3,1,a", "4,1,a"])
+        # A finished day joins a gzip file of the old columns with its header.
+        packed = self.directory / "2026-12-06.csv.gz"
+        packed.write_bytes(gzip.compress(b"time,up,profile\n1,1,a\n"))
+        self.write("2026-12-06.csv", header + "\n5,1,a\n")
+        collector.maintain(str(self.directory), self.today)
+        self.assertEqual(
+            gzip.decompress(packed.read_bytes()).decode().splitlines(), ["time,up,profile", "1,1,a", header, "5,1,a"]
+        )
 
     def test_append_never_follows_a_link(self) -> None:
         target = self.write("elsewhere")

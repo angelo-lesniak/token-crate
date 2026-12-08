@@ -24,8 +24,12 @@ The day files, as the stats page reads them:
   writes nothing else to the directory except a `YYYY-MM-DD.csv.gz.tmp`
   while it compresses.
 - The first line is the header, COLUMNS joined by commas; every other line
-  is one sample with exactly len(COLUMNS) fields, unquoted: no field can
-  hold a comma, a quote, or a line break.
+  is one sample with exactly as many fields as the header before it names,
+  unquoted: no field can hold a comma, a quote, or a line break. A header
+  line starts with a letter, a sample with a digit. A collector whose
+  COLUMNS differ from the file's last header (another version wrote it)
+  writes its header again before its first sample, so a day file can hold
+  several; a reader maps each sample by the header above it.
 - `time`: the Unix time the sample started, in whole seconds.
 - `up`: `1` when `GET /models` answered, else `0`.
 - `profile`: the loaded profile, a name matching PROFILE_RE; empty when the
@@ -37,7 +41,10 @@ The day files, as the stats page reads them:
   zero when it loads again); `prompt_tokens_seconds` and
   `predicted_tokens_seconds` are llama.cpp's speed gauges in tokens per
   second; `requests_processing` and `requests_deferred` are request counts
-  at the moment of the scrape.
+  at the moment of the scrape; `spec_decode_num_draft_tokens_total` and
+  `spec_decode_num_accepted_tokens_total` count the tokens a profile with
+  speculative decoding (MTP) drafted and the model accepted (0 without
+  it). Day files of a collector before these two columns lack them.
 - `gpu_memory_used_mib`, `gpu_memory_total_mib`, `gpu_power_w`: the first
   GPU's memory in use and installed (MiB) and its power draw (W) from
   `nvidia-smi`; empty when the image has no `nvidia-smi`, the query failed,
@@ -75,7 +82,7 @@ PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 # `position` label, and a plain number. Labelled lines are dropped too.
 LINE_RE = re.compile(r"^(llamacpp:[a-z_]+)(\{position=\"\d+\"\})? (-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)$")
 # What the stats page draws: the speed gauges, the token counters and the
-# seconds spent on them, and the request gauges.
+# seconds spent on them, the request gauges, and the draft counters.
 METRICS = (
     "llamacpp:prompt_tokens_seconds",
     "llamacpp:predicted_tokens_seconds",
@@ -85,9 +92,12 @@ METRICS = (
     "llamacpp:tokens_predicted_seconds_total",
     "llamacpp:requests_processing",
     "llamacpp:requests_deferred",
+    "llamacpp:spec_decode_num_draft_tokens_total",
+    "llamacpp:spec_decode_num_accepted_tokens_total",
 )
 GPU_COLUMNS = ("gpu_memory_used_mib", "gpu_memory_total_mib", "gpu_power_w")
 COLUMNS = ("time", "up", "profile", *(name.removeprefix("llamacpp:") for name in METRICS), *GPU_COLUMNS)
+HEADER = (",".join(COLUMNS) + "\n").encode("ascii")
 NVIDIA_SMI_QUERY = ("--query-gpu=memory.used,memory.total,power.draw", "--format=csv,noheader,nounits")
 DAY_FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.csv(\.gz(\.tmp)?)?$")
 FILE_FLAGS = os.O_NOFOLLOW | os.O_CLOEXEC
@@ -207,14 +217,24 @@ def day_of(at: float) -> datetime.date:
     return datetime.datetime.fromtimestamp(at, datetime.UTC).date()
 
 
-def append(directory: str, day: datetime.date, record: str) -> None:
-    """Append one line to the day's file, the header first in a new file;
-    one write, so a reader never sees half a line it could misread."""
+def last_header(content: bytes) -> bytes:
+    """The last header line of a day file's content, with its line break."""
+    at = content.rfind(b"\ntime,") + 1
+    if not at and not content.startswith(b"time,"):
+        return b""
+    end = content.find(b"\n", at)
+    return content[at : end + 1] if end >= 0 else content[at:]
+
+
+def append(directory: str, day: datetime.date, record: str, check: bool = False) -> None:
+    """Append one line to the day's file, the header first in a new file and,
+    with `check`, in a file whose last header is not COLUMNS; one write, so
+    a reader never sees half a line it could misread."""
     path = os.path.join(directory, f"{day.isoformat()}.csv")
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | FILE_FLAGS, 0o600)
     try:
-        header = ",".join(COLUMNS) + "\n" if os.fstat(descriptor).st_size == 0 else ""
-        os.write(descriptor, (header + record).encode("ascii"))
+        header = os.fstat(descriptor).st_size == 0 or (check and last_header(read(path)) != HEADER)
+        os.write(descriptor, (HEADER if header else b"") + record.encode("ascii"))
     finally:
         os.close(descriptor)
 
@@ -286,7 +306,8 @@ def compress(path: str) -> None:
     except FileNotFoundError:
         earlier = None
     if earlier is not None:
-        samples = content.removeprefix((",".join(COLUMNS) + "\n").encode("ascii"))
+        # The header goes only when the gzip file's last header is the same.
+        samples = content.removeprefix(HEADER) if last_header(earlier) == HEADER else content
         if earlier.endswith(samples):
             content = earlier
         else:
@@ -305,7 +326,7 @@ def run(directory: str, clock=time.time, sleep=time.sleep, gpu_command: list[str
     """Sample every SAMPLE_INTERVAL seconds, on its multiples, until stopped.
     An error is reported once until another takes its place, so a full
     disk does not fill the log as well."""
-    maintained = None
+    maintained = checked = None
     reported = ""
 
     def report(error: OSError) -> None:
@@ -327,7 +348,8 @@ def run(directory: str, clock=time.time, sleep=time.sleep, gpu_command: list[str
                 report(error)
         up, profile, metrics = scrape()
         try:
-            append(directory, day, line(at, up, profile, metrics, gpu_reading(gpu_command)))
+            append(directory, day, line(at, up, profile, metrics, gpu_reading(gpu_command)), day != checked)
+            checked = day
             reported = ""
         except OSError as error:
             report(error)

@@ -12,6 +12,9 @@
   var device = script.getAttribute("data-device") || "";
   var defaultRange = script.getAttribute("data-default-range");
   var USAGE_EVERY = Number(script.getAttribute("data-usage")) || 60000;
+  // The rendered profiles that draft with MTP: only they show the Now
+  // row's draft acceptance.
+  var MTP = (script.getAttribute("data-mtp") || "").split(" ").filter(Boolean);
   // The collector's pace (s), the Now row's window (s), how long without a
   // sample means the model server stopped (s), and the reading paces (ms).
   var SAMPLE = 5;
@@ -237,7 +240,10 @@
     if (meter) { meter.style.setProperty("--fill", (share || 0).toFixed(1) + "%"); }
   }
 
-  function renderCells(data, last) {
+  // The share of drafted tokens the model accepted, as a percentage.
+  function acceptanceText(value) { return value === null ? "–" : number(100 * value, 0) + " %"; }
+
+  function renderCells(data, last, profile) {
     var series = data.series;
     var generation = windowSpeed(series, "generation");
     setCell("generation", [generation === null ? "–" : number(generation, 1)],
@@ -257,6 +263,16 @@
     if (gpu) { setCell("gpu", gpu.parts, "in use", gpu.share); }
     else {
       setCell("gpu", ["–"], lastGpu !== null ? "GPU query failed since " + when(lastGpu) : "GPU query failed", 0);
+    }
+    var drafts = cells.querySelector('[data-cell="acceptance"]');
+    drafts.hidden = MTP.indexOf(profile) < 0;
+    if (!drafts.hidden) {
+      // The window's accepted over drafted tokens, as the server counted
+      // them for this profile.
+      var row = data.profile_table.filter(function (item) { return item.name === profile; })[0];
+      var accepted = row ? row.draft_acceptance : null;
+      setCell("acceptance", [acceptanceText(accepted)],
+        accepted === null ? "nothing drafted in the last 60 s" : "of drafted tokens, last 60 s");
     }
     cells.removeAttribute("aria-busy");
   }
@@ -308,7 +324,7 @@
     var since = newest === null ? "" : " · newest sample " + ago(age);
     if (kind === "normal") {
       setStatus("normal", [["b", profile], " loaded" + since]);
-      renderCells(data, last);
+      renderCells(data, last, profile);
     } else if (kind === "off") {
       setStatus("off", ["Metrics collector off · usage report only" + (newest === null ? "" : " · newest sample " + when(newest))]);
       notice(nowNotice, "Live numbers and history are off.", [
@@ -386,8 +402,9 @@
   }
   function duration(seconds) {
     if (seconds < 60) { return Math.round(seconds) + " s"; }
-    if (seconds < 3600) { return Math.round(seconds / 60) + " min"; }
-    var hours = Math.floor(seconds / 3600), minutes = Math.round((seconds % 3600) / 60);
+    var total = Math.round(seconds / 60);
+    if (total < 60) { return total + " min"; }
+    var hours = Math.floor(total / 60), minutes = total % 60;
     return hours + " h" + (minutes ? " " + minutes + " min" : "");
   }
   // What the band's lines name: the preset ("the last 6 h") or the zoom.
@@ -647,6 +664,8 @@
     from = Math.floor(from);
     to = Math.min(Math.ceil(to), Math.floor(Date.now() / 1000));
     if (to - from < NARROWEST) { from = Math.floor((from + to - NARROWEST) / 2); to = from + NARROWEST; }
+    // The synced charts each report one drag: the first one zooms.
+    if (zoom && zoom.from === from && zoom.to === to) { return; }
     zoom = { from: from, to: to };
     showRange();
     // The charts follow at once; the finer points arrive with the answer.
@@ -734,6 +753,7 @@
       if (gpu) {
         cells.push([row.gpu_memory_max_mib === null ? "–" : number(row.gpu_memory_max_mib / 1024, 1), "n"]);
       }
+      cells.push([acceptanceText(row.draft_acceptance), "n"]);
       var tr = document.createElement("tr");
       cells.forEach(function (cell) {
         var td = document.createElement("td");
@@ -745,7 +765,7 @@
     });
     if (!data.profile_table.length) {
       var tr = document.createElement("tr"), td = document.createElement("td");
-      td.colSpan = gpu ? 8 : 7;
+      td.colSpan = gpu ? 9 : 8;
       td.className = "empty";
       td.textContent = "No profile was loaded in " + scopeText() + ".";
       tr.appendChild(td);

@@ -62,6 +62,7 @@ PROFILE_COLUMNS = (
     ("Prompt tokens/s p50", True),
     ("Queued", True),
     ("GPU memory, highest (GiB)", True),
+    ("Draft acceptance", True),
 )
 
 
@@ -70,13 +71,15 @@ class Served:
     """What only the served page knows: the profile the verdict judges
     (`loaded`) and whether the model server did not answer (`down`), the
     history range in the URL, whether the metrics collector is switched
-    on, and the llama service's device."""
+    on, the llama service's device, and the rendered profiles that draft
+    with MTP."""
 
     loaded: str | None = None
     down: bool = False
     range: str = DEFAULT_RANGE
     collector: bool = False
     device: str = ""
+    mtp: tuple[str, ...] = ()
 
 
 @functools.cache
@@ -283,17 +286,21 @@ def header(links: list[tuple[str, str]], served: Served | None) -> str:
     )
 
 
-def now_band(verdict_html: str, gpu: bool) -> str:
+def now_band(verdict_html: str, gpu: bool, drafts: bool = False) -> str:
     """The Now band's frame: four cells (three without a GPU) that the
-    script fills, each with a skeleton until the first answer, the notice
-    that replaces them in a state without numbers, and the verdict."""
+    script fills, each with a skeleton until the first answer, and a draft
+    acceptance cell shown while an MTP profile is loaded (`drafts` at
+    first, then the script decides); the notice that replaces them in a
+    state without numbers, and the verdict."""
     cells = [
         ("generation", "Generated tokens/s", " lead"),
         ("prompt", "Prompt tokens/s", ""),
         ("requests", "Requests", ""),
     ] + ([("gpu", "GPU memory", "")] if gpu else [])
+    cells.append(("acceptance", "Draft acceptance", ""))
     body = "".join(
-        f'<div class="cell{extra}" data-cell="{name}"><div class="label">{label}</div>'
+        f'<div class="cell{extra}" data-cell="{name}"{" hidden" if name == "acceptance" and not drafts else ""}>'
+        f'<div class="label">{label}</div>'
         '<div class="value"><span class="skeleton"></span></div><div class="note">Reading samples…</div>'
         + ('<div class="meter" aria-hidden="true"><i></i></div>' if name == "gpu" else "")
         + "</div>"
@@ -432,12 +439,12 @@ def usage_band(
 def served_script(served: Served) -> str:
     """The served page's script, with the facts it cannot read from
     `/history` on its tag: whether the collector is switched on, the
-    llama service's device, the range a URL without one shows, and how
-    often the Usage band is read again (ms)."""
+    llama service's device, the range a URL without one shows, how often
+    the Usage band is read again (ms), and the MTP profiles."""
     return (
         f'<script id="served-script" data-collector="{int(served.collector)}" '
         f'data-device="{html_text.escape(served.device)}" data-default-range="{DEFAULT_RANGE}" '
-        f'data-usage="{USAGE_SECONDS * 1000}">\n'
+        f'data-usage="{USAGE_SECONDS * 1000}" data-mtp="{html_text.escape(" ".join(served.mtp))}">\n'
         f"{asset('served.js')}</script>"
     )
 
@@ -456,7 +463,8 @@ def html(
     if served:
         verdict_html = verdict(sessions, slots, served.loaded, served.down)
         gpu = served.device == "nvidia"
-        bands = "\n".join((now_band(verdict_html, gpu), history_band(served.range, gpu), usage))
+        drafts = served.loaded in served.mtp
+        bands = "\n".join((now_band(verdict_html, gpu, drafts), history_band(served.range, gpu), usage))
         footer = ""
     else:
         bands = usage

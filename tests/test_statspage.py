@@ -218,14 +218,21 @@ class StatsPageTests(unittest.TestCase):
             page,
         )
         self.assertIn('role="status" id="announce"', page)
-        # The bands in order; four Now cells on nvidia, three elsewhere.
+        # The bands in order; four Now cells on nvidia, three elsewhere, and
+        # draft acceptance only while an MTP profile is loaded.
         bands = re.findall(r'<section class="band" id="(\w+)"', page)
         self.assertEqual(bands, ["now", "history", "usage"])
-        self.assertEqual(page.count('class="cell'), 4)
+        self.assertEqual(
+            re.findall(r'class="cell[^"]*" data-cell="(\w+)">', page), ["generation", "prompt", "requests", "gpu"]
+        )
+        self.assertIn('<div class="cell" data-cell="acceptance" hidden>', page)
         self.assertIn('<div class="cell" data-cell="gpu">', page)
         self.assertIn('<div class="now" id="now-cells" aria-busy="true">', page)
         amd = statspage.html(sessions, served=statspage.Served(device="amd"))
-        self.assertEqual(amd.count('class="cell'), 3)
+        self.assertEqual(re.findall(r'class="cell[^"]*" data-cell="(\w+)">', amd), ["generation", "prompt", "requests"])
+        mtp = statspage.html(sessions, served=statspage.Served("ci-mtp", device="nvidia", mtp=("ci-mtp", "x")))
+        self.assertIn('<div class="cell" data-cell="acceptance"><div class="label">Draft acceptance</div>', mtp)
+        self.assertIn('data-mtp="ci-mtp x"', mtp)
         self.assertIn(
             '<h2 id="history-h" tabindex="-1">History <small id="history-scope">last 6 h · 30-s points</small></h2>',
             page,
@@ -249,7 +256,7 @@ class StatsPageTests(unittest.TestCase):
         # The script's facts sit on its tag; it reads /history and the page.
         self.assertIn(
             '<script id="served-script" data-collector="0" data-device="nvidia" data-default-range="6h" '
-            'data-usage="60000">',
+            'data-usage="60000" data-mtp="">',
             page,
         )
         self.assertIn('"/history?since="', page)
@@ -459,6 +466,16 @@ class StatsServeTests(unittest.TestCase):
         write_samples(self.settings.metrics_dir, [(now, 0, "")])
         self.assertIn("Model server not reachable; the Profile fit table", self.fetch("/")[1])
         self.assertEqual(self.router.asked, [])
+
+    def test_the_page_names_the_rendered_profiles_that_draft_with_mtp(self) -> None:
+        self.assertIn('data-mtp=""', self.fetch("/")[1])
+        (self.settings.build_dir / "models.ini").write_text(
+            "[*]\nspec-type = draft-mtp\n\n[ci-small]\nctx-size = 1\n\n[ci-mtp]\nspec-type = draft-mtp\n"
+            "spec-draft-n-max = 2\n\n[ci-ngram]\nspec-type = ngram\n",
+            encoding="utf-8",
+        )
+        self.assertIn('data-mtp="ci-mtp"', self.fetch("/")[1])
+        self.assertEqual(statsserver.mtp_profiles(self.settings.build_dir / "missing"), ())
 
     def test_a_stale_sample_leaves_the_verdict_to_one_router_call(self) -> None:
         now = int(time.time())

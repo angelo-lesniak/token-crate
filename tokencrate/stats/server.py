@@ -13,11 +13,12 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from .. import TokenCrateError
 from ..env import Settings
 from ..names import PROFILE_NAME_RE
-from ..profiles import rendered_slots
+from ..profiles import CONFIG_FILE_NAME, rendered_slots
 from ..runtime import model_states
 from .history import DEFAULT_RANGE, RANGES, SAMPLE_INTERVAL, History, QueryError
 from .page import Served, html
@@ -45,6 +46,23 @@ def loaded_profile(settings: Settings, history: History, now: float) -> tuple[st
         return None, True
     loaded = sorted(name for name, state in states.items() if state == "loaded" and PROFILE_NAME_RE.fullmatch(name))
     return (loaded[0] if loaded else None), False
+
+
+def mtp_profiles(build_dir: Path) -> tuple[str, ...]:
+    """The rendered profiles that draft with MTP: the sections of models.ini
+    with `spec-type = draft-mtp`; empty before the first render."""
+    try:
+        text = (build_dir / CONFIG_FILE_NAME).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ()
+    found, section = [], ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+        elif line == "spec-type = draft-mtp" and PROFILE_NAME_RE.fullmatch(section):
+            found.append(section)
+    return tuple(found)
 
 
 def page_range(query: str) -> str:
@@ -106,7 +124,14 @@ def stats_server(
                     read_sessions(settings.agents_dir, selection),
                     selection=selection,
                     slots=rendered_slots(settings.build_dir),
-                    served=Served(loaded, down, page_range(query), settings.dashboard, settings.device),
+                    served=Served(
+                        loaded,
+                        down,
+                        page_range(query),
+                        settings.dashboard,
+                        settings.device,
+                        mtp_profiles(settings.build_dir),
+                    ),
                 )
             except TokenCrateError as error:
                 return self.refuse(503, str(error))
