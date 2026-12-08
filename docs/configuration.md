@@ -36,7 +36,7 @@ so select a local Docker context or Podman connection first.
 | `LLM_JUDGE_DEVICE` | The next `up` for the judge service; the next `agent`, `ui`, or `smoke --agent` start for how long the judge feature waits |
 | `LLM_MODEL_SERVER` | The next command ([Without a local model](agents.md#without-a-local-model)); a running llama service keeps running until `down` |
 | `LLM_JUDGE_SERVER` | The next `up`; `up` with the service off leaves a running one in place, and `down` removes it |
-| `LLM_DASHBOARD` | Never: `up` starts nothing for it. With `LLM_MODEL_SERVER=false`, every command that reads `.env` refuses `LLM_DASHBOARD=true` |
+| `LLM_DASHBOARD` | `down`, then `up`, which starts the llama container with or without the [metrics collector](#metrics-collector). With `LLM_MODEL_SERVER=false`, every command that reads `.env` refuses `LLM_DASHBOARD=true` |
 | `COMPOSE_PROJECT_NAME` | The next command, which addresses a new project and leaves the old project's containers running on their ports; run `down` before changing it |
 | `LLM_PORT` | The next `up`, which recreates `llama-forward` and, on Podman, the llama container, which loads the default profile again; `status`, `smoke`, and `bench` use the new value at once, so run `up` first |
 | `LLM_DEFAULT_PROFILE` | The next `up` for the profile loaded at start; the next command for the commands that use it without `--profile` |
@@ -132,6 +132,29 @@ it beside the judge, where it is expected to fail. To use such a
 profile, run `down`, then `up` with `LLM_JUDGE_DEVICE=cpu` or
 `LLM_JUDGE_SERVER=false`.
 
+## Metrics collector
+
+With `LLM_DASHBOARD=true`, the llama container runs a metrics collector
+beside llama-server, which records the numbers of the Now and History
+bands of [`stats --serve`](cli.md#stats). Every 5 seconds it asks the
+model server which profile is loaded and reads that profile's token
+counters, busy seconds, running and queued requests, and draft counters
+from `/metrics`; it never loads a profile. On `nvidia` it also asks
+`nvidia-smi` in the container for the first GPU's memory in use and
+installed and its power draw. On `amd` and `cpu`, the history holds the
+model server's numbers only.
+
+Each sample is one line in `data/metrics/<YYYY-MM-DD>.csv` of its UTC
+date. A finished day is gzipped, and a day file more than 90 days old
+is deleted. The module docstring of
+[`collector.py`](../services/llama/collector.py) describes the columns.
+[Metrics directory](privacy.md#metrics-directory) says where the
+directory may lie and how the host reads it.
+
+The collector reports a failure, such as a full disk or a directory it
+cannot write, once in [`logs`](cli.md#logs), on a line that starts with
+`tokencrate metrics collector:`.
+
 ## Storage layout
 
 | Default path | Contents |
@@ -142,6 +165,7 @@ profile, run `down`, then `up` with `LLM_JUDGE_DEVICE=cpu` or
 | `data/agents/pi/memory/` | The memory store of `agent pi --memory global`, shared by all projects |
 | `data/agents/egress/<project>-<hash>/<session>.jsonl` | The request log of a filtered or `report` session's [session proxy](privacy.md#session-proxy); nothing removes it |
 | `data/skills/<source>/<skill>/` | Fetched skills (`LLM_SKILLS_DIR`) |
+| `data/metrics/<YYYY-MM-DD>.csv`, `.csv.gz` | The [metrics collector](#metrics-collector)'s samples, one file per UTC day; only the llama container mounts the directory |
 | `local/skills/<skill>/SKILL.md` | Private skills (`LLM_LOCAL_SKILLS_DIR`), read-only in agents |
 | `local/features/<name>/`, `local/uis/<name>/`, `local/skill-sets/<set>.toml`, `local/stacks/<name>.toml`, `local/allowlists/<name>.toml` | Private [features, UIs, stacks](features.md), skill sets, and [allowlists](privacy.md#allowlists), beside the shipped ones in `config/` |
 | `local/cloud-keys.env` | The cloud keys file (`LLM_CLOUD_KEYS_FILE`); mounted only by `agent --cloud` and `ui --cloud` |
@@ -262,7 +286,7 @@ images of equal pins and selections.
    | Changed pin | Run |
    | --- | --- |
    | Every pin | `bash tests/static.sh` and `python3 tests/integration.py` |
-   | `LLAMA_CPP_*_TAG` | The [NVIDIA host baseline](validation.md#nvidia-host-baseline); the [router observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on); for weights whose gate the new build opens, their profiles' fallback ladder with `smoke` and `bench`; one chat request on a vision profile with an `image_url` that names an address, which must answer with an error ([What leaves the machine](privacy.md#what-leaves-the-machine)) |
+   | `LLAMA_CPP_*_TAG` | The [NVIDIA host baseline](validation.md#nvidia-host-baseline); the [Stats check](validation.md#stats-check); the [router observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on); for weights whose gate the new build opens, their profiles' fallback ladder with `smoke` and `bench`; one chat request on a vision profile with an `image_url` that names an address, which must answer with an error ([What leaves the machine](privacy.md#what-leaves-the-machine)) |
    | `PI_VERSION`, `NODE_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` with each `--features` selection you use; for `NODE_TAG`, which also runs the UI forwarder and the session proxy, also one `ui pi-web` launch and the [filtered egress check](validation.md#filtered-egress-check) |
    | `SQUID_VERSION` | The [filtered egress check](validation.md#filtered-egress-check) |
    | `PLAYWRIGHT_VERSION` | `bash bin/tokencrate smoke --agent pi --features browser` |

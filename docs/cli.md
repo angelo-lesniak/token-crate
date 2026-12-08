@@ -248,9 +248,8 @@ layout](configuration.md#storage-layout)), so it works with no
 container running; each transcript with at least one model answer counts as one
 session. `smoke --agent` adds nothing, and deleting a project's
 directories removes it from the report. The command reads usage numbers
-and metadata only, never message content; the report carries no
-conversation text, session names, or project paths
-([Privacy](privacy.md#what-leaves-the-machine)).
+and metadata only, never message content; the Markdown report carries no
+conversation text, session names, or project paths.
 
 The report is printed and written to `reports/stats-<timestamp>.md` and,
 as a self-contained page that loads nothing external,
@@ -259,27 +258,47 @@ as a self-contained page that loads nothing external,
 report, so it also judges a profile you have not run yet; the report's
 Definitions list defines each measure. pi records request timings only
 when the [`metrics` feature](features.md#shipped-features), part of the
-default selection, is loaded.
+default selection, is loaded. The page also has an Egress table: one
+row per [session proxy](privacy.md#session-proxy) log with a request in
+the `--since` scope, naming the session, its project directory's name,
+and the hosts its proxy reached and refused, with the bytes sent and
+received.
 
 `--since <when>` keeps the sessions whose last message is at or after a
 duration back from now (`30m`, `12h`, `7d`, `2w`) or an ISO date or
 date-time in local time (`2026-09-20`, `2026-09-20T10:00`); a session
-that spans the cutoff counts whole. With `--serve`, the cutoff is fixed
+that spans the cutoff counts whole, while the Egress table counts only
+the requests at or after the cutoff. With `--serve`, the cutoff is fixed
 when the server starts.
 
 `--serve` serves the page at `http://127.0.0.1:4210/` (`--port` selects
-another [port](configuration.md#ports)), re-reading the transcripts
-every 60 seconds, and saves nothing. The served page adds a verdict on
-the loaded profile and a live panel of the model server's requests and
-token rates over the last ten minutes, with GPU tiles when a model
-service runs on `nvidia` and `nvidia-smi` is on the host's `PATH`. The rates follow counters
-that llama.cpp advances when a request completes, so a long answer
-shows as one burst at its end. The panel polls only while a page is
-open and never loads a profile. The server binds loopback only and
-answers only requests whose `Host` header names its own address;
-anything local that can open the port can read the report's numbers and
-the live samples. It runs in the foreground until Ctrl-C;
-[`down`](#down) does not stop it.
+another [port](configuration.md#ports)) and saves nothing. It runs in
+the foreground until Ctrl-C; [`down`](#down) does not stop it. Below a
+header with the status line and the history range, the page has three
+bands:
+
+- **Now**: the last 60 seconds, updated every 5 seconds: generated and
+  prompt tokens per second, requests running and queued, GPU memory on
+  `nvidia`, and draft acceptance for a profile that drafts with MTP;
+  then the verdict on the loaded profile.
+- **History**: how fast each profile ran, how busy the model server
+  was, and, on `nvidia`, how much GPU memory and power it used, over
+  the range picked in the header, from 15 minutes to 90 days (`6h` by
+  default, kept in the URL as `?range=`), or a stretch dragged across a
+  chart. It reloads every 60 seconds.
+- **Usage**: the report, re-read every 60 seconds and replaced in place.
+
+Now and History show the samples of the [metrics
+collector](configuration.md#metrics-collector), which runs only with
+`LLM_DASHBOARD=true`; without them, the header and the Now band say why
+and what to run. A speed is tokens over llama.cpp's own busy seconds.
+llama.cpp counts a request when it completes, so a long answer shows at
+its end. The page never loads a profile.
+
+The server binds loopback only and answers `/` and `/history`, the
+collector's samples as JSON, only for requests whose `Host` header names
+its own address. Anything local that can open the port can read the
+report's numbers, the history, and the Egress table.
 
 ```bash
 bash bin/tokencrate stats --serve
@@ -305,8 +324,9 @@ most 160 characters, and control and format characters print as spaces,
 so transcript text cannot change the terminal.
 
 `--dir` selects the project directory that `agent` or `ui` ran in, also
-a deleted one; without it, every project is shown. `--since` keeps the transcripts written
-to at or after the cutoff, given as for [`stats --since`](#stats).
+a deleted one; without it, every project is shown. `--since` keeps the
+transcripts written to at or after the cutoff, given as for [`stats
+--since`](#stats).
 
 `--follow` keeps printing what the sessions write until Ctrl-C. A
 transcript that exists when it starts is printed from its end, or whole

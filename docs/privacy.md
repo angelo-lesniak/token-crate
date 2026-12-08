@@ -222,6 +222,28 @@ capabilities, `no-new-privileges`, a PID limit, and a size-limited tmpfs
 profile on both engines and have a memory limit
 (`LLM_AGENT_MEMORY_LIMIT`); no other service has a memory limit.
 
+### Metrics directory
+
+With `LLM_DASHBOARD=true` ([Metrics
+collector](configuration.md#metrics-collector)), the llama container,
+which receives every conversation, writes one host directory:
+`data/metrics` in the checkout, which no other container mounts. The
+collector adds no network: it asks the model server on the container's
+loopback and writes numbers and profile names, never request content. A
+process that took over llama-server could write any file there or fill
+the disk; it still has no route out.
+
+The host reads the directory as untrusted input. `stats --serve` opens
+the directory and each day file without following a link (`O_NOFOLLOW`),
+reads regular files only, and uses a sample only when every field it
+reads is a number, `0` or `1`, or a profile name; anything else is
+skipped, never shown. `up` creates the directory with mode `0700` and
+refuses one that is a link or that contains or lies inside a storage
+directory that containers mount. When a `data` link leads it out of the
+checkout, `up` also refuses one that contains or lies inside the home
+directory or an `LLM_PROJECT_ROOTS` entry, where an agent could mount
+it as a project.
+
 ### Internal networks
 
 The internal `model`, `agents`, and `ui` networks have no route out and
@@ -334,12 +356,20 @@ refused. It checks the name rules before it resolves a name, so a
 refused name causes no DNS lookup.
 
 The forward proxy logs one JSON object per request, allowed or refused:
-the time, method, host, port, status, and Squid's result, never a path,
-a query, a header, or a key. The log is
-`LLM_AGENTS_DIR/egress/<project>-<hash>/<session>.jsonl`, outside every
-agent mount; each terminal session writes its own file, and a browser UI
-appends to one across its launches. After a `report` session, the `host`
-values of its log are the hosts to choose an allowlist from.
+the time, method, host, port, status, Squid's result, and the bytes sent
+and received, never a path, a query, a header, or a key. For a `CONNECT`
+tunnel, the bytes are everything that passed through it each way. The
+log is `LLM_AGENTS_DIR/egress/<project>-<hash>/<session>.jsonl`, outside
+every agent mount; each terminal session writes its own file, and a
+browser UI appends to one across its launches. After a `report` session,
+the `host` values of its log are the hosts to choose an allowlist from.
+
+The hosts in a log are whatever the session asked for, so the Egress
+table of [`stats`](cli.md#stats) opens a log without following a link,
+only as a regular file below `LLM_AGENTS_DIR`, and counts a line only
+when it holds exactly the format's fields in the shapes Squid prints. A
+host the proxy forwarded to counts as reached whether or not it
+answered.
 
 The proxy holds no credentials: a `--cloud` session reads its keys from
 the keys file mounted into it ([Cloud

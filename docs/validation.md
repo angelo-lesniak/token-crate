@@ -21,7 +21,7 @@ on the date.
 | [Cloud check](#cloud-check) | not run | not run | not run |
 | [Cloud-only check](#cloud-only-check) | not run | not run | not run |
 | [Filtered egress check](#filtered-egress-check) | not run | not run | not run |
-| [Stats check](#stats-check) | 2026-11-09, during an agent turn | 2026-11-22, on the CPU fixture profile, without an agent turn | not run |
+| [Stats check](#stats-check) | not run | not run | not run |
 
 Each run used the pins of its date.
 
@@ -76,9 +76,10 @@ No run covers:
   other than the Radeon 610M, with a render node that only its group may
   open (the measured one is open to everyone), and on a host with
   several AMD render nodes, which a start refuses;
-- the stats page's `autoload=false` requests against the running model
-  server: that a profile switched away from stays unloaded while the
-  live panel samples;
+- the metrics collector's `autoload=false` requests against the running
+  model server: that a profile switched away from stays unloaded while
+  the collector samples;
+- the metrics collector on `amd`;
 - advice from the judge in a real session;
 - the judge service beside a profile that leaves it no room: a request
   for such a profile while the judge runs;
@@ -316,11 +317,48 @@ started.
 
 ### Stats check
 
-Run after a change to the `stats` modules:
+Run after a change to the `stats` modules, the [metrics
+collector](configuration.md#metrics-collector), or the session proxy's
+log format, with `LLM_DASHBOARD=true`:
 
-1. `bash bin/tokencrate up`.
-2. `bash bin/tokencrate stats --serve` during an agent turn: the live
-   panel fills, and `/live` answers 403 for a foreign `Host`.
+1. `bash bin/tokencrate up`: `data/metrics/` holds a file named for
+   today's UTC date that grows by one line every 5 seconds, and
+   `bash bin/tokencrate logs` shows no line that starts with
+   `tokencrate metrics collector:`.
+2. `bash bin/tokencrate stats --serve`, then open
+   `http://127.0.0.1:4210/?range=15m` during an agent turn: the header
+   names the loaded profile, the Now band shows speeds once a request
+   finishes, and the History charts show the turn, on `nvidia` with GPU
+   memory and power.
+3. Query `/history`:
+
+   ```bash
+   curl -s 'http://127.0.0.1:4210/history?range=1h'                    # JSON of numbers and profile names
+   curl -si 'http://127.0.0.1:4210/history?range=2h' | head -n 1       # 400
+   curl -si -H 'Host: example.com' http://127.0.0.1:4210/ | head -n 1  # 403
+   ```
+
+4. Replace today's day file with a link to it:
+
+   ```bash
+   day=$(date -u +%F)
+   mv "data/metrics/$day.csv" "/tmp/$day.csv" && ln -s "/tmp/$day.csv" "data/metrics/$day.csv"
+   ```
+
+   `/history?range=15m` answers no sample of today (`newest_t` before
+   today or `null`), and within 10 seconds `logs` shows one
+   `tokencrate metrics collector:` line that names the day file. Put
+   the file back with `rm "data/metrics/$day.csv" && mv
+   "/tmp/$day.csv" data/metrics/`.
+5. `bash bin/tokencrate down`: 30 to 40 seconds after the last sample,
+   the header reads **Model server stopped** and History keeps the
+   samples; `up` brings the Now band's numbers back. Stop `stats --serve` with Ctrl-C: the open page
+   reads **Stats page stopped**.
+6. Set `LLM_DASHBOARD=false`, run `down` and `up`, and start
+   `stats --serve` again: the header reads **Metrics collector off**.
+7. After a session started with `--egress report`, the Usage band's
+   Egress table has a row for it with the hosts it reached and its
+   bytes sent and received.
 
 ### Record a run
 

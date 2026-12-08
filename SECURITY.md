@@ -87,11 +87,16 @@ gives the practice and how to bring the agent's work over.
 Every session and browser UI uses the same llama-server. The
 `timings.cache_n` value of a response is the number of prompt tokens
 that the server took from its cache, so a session can test whether a
-guessed text matches a prompt that another session sent, in any project
-and from a network of its own too. This is an accepted risk; only a
-separate model server per project would close it. Sessions that run at
-the same time share the cache; before a session in a project you do not
-trust, run `down` and `up` if earlier sessions sent secrets.
+guessed text matches a prompt that another session sent, in any project,
+although each session runs on a network of its own. This is an accepted
+risk; only a separate model server per project would close it. Sessions
+that run at the same time share the cache; before a session in a project
+you do not trust, run `down` and `up` if earlier sessions sent secrets.
+
+With `LLM_DASHBOARD=true`, the llama container writes one host
+directory, so a session that took over llama-server could write files
+there or fill the disk; [Metrics directory](docs/privacy.md#metrics-directory)
+says how the host reads it.
 
 ## Credentials
 

@@ -21,10 +21,11 @@ pip install -r requirements-dev.txt
 
 Keep behavior in the `tokencrate/` package, which uses only the Python
 standard library and targets Python 3.11 (`ruff.toml`); `bin/tokencrate`
-only launches it. The images' shell and JavaScript live under
-`services/` and `config/features/`. Each module's docstring says what
-it does. `compose.yaml` is the base Compose file; `engine.compose` adds
-the overlays under `compose/` for the engine, devices, and agent options.
+only launches it. The images' shell, JavaScript, and Python (the
+metrics collector) live under `services/` and `config/features/`. Each
+module's docstring says what it does. `compose.yaml` is the base
+Compose file; `engine.compose` adds the overlays under `compose/` for
+the engine, devices, and agent options.
 
 `session.plan` prepares every agent container start: terminal sessions,
 browser UIs, and the agent check. Add a new start as a caller of
@@ -76,7 +77,8 @@ elsewhere:
 - `README.md#start-here`: the install and the quick start;
   `README.md#scope-and-support`: the supported platforms.
 - `docs/cli.md`: every command and flag.
-- `docs/configuration.md`: storage, pins, and ports;
+- `docs/configuration.md`: storage, pins, ports, and the metrics
+  collector;
   `.env.example` is the settings reference.
 - `docs/models.md`: weights, profiles, their manifest keys, and the
   build gate.
@@ -87,7 +89,8 @@ elsewhere:
 - `docs/projects.md`: `work/`, `/project`, the work extension, and
   models per role.
 - `docs/privacy.md`: the network layout, the forwarders, published
-  ports, the session proxy, the allowlists, and their limits.
+  ports, the session proxy, the metrics directory, the allowlists, and
+  their limits.
 - `docs/validation.md#status`: the only statement of what is validated;
   a validated claim needs a date there. Findings go to the page that owns
   the fact.
@@ -193,7 +196,8 @@ change of the llama.cpp pins.
   a `model` field; the probe sends one to each. A `/metrics`
   request for an unloaded profile loads it unless it carries
   `autoload=false`, which answers 400 `model is not loaded` instead
-  and proxies only to a running profile; the live panel sends it.
+  and proxies only to a running profile; the metrics collector sends
+  it.
 - Preset file (`models.ini`): keys are llama-server option names
   without dashes (`ui-config-file` becomes `--webui-config-file`,
   `gpu-layers` `--n-gpu-layers`); a key given twice keeps the last value
@@ -255,8 +259,10 @@ against its reason.
   upstream CUDA, Vulkan, ROCm, and CPU server images all have
   `llama-server`, `curl`, and `ldconfig`, and the CUDA compat removal is
   a no-op on the others; one build number keeps a profile and the router
-  observations true on every device. Reconsider if a backend's image
-  needs a step the others cannot run.
+  observations true on every device. The metrics collector needs
+  `python3`, which an image has only as another package's dependency, so
+  the build imports the collector and fails on an image without it. Reconsider if a backend's
+  image needs a step the others cannot run, or drops `python3`.
 - **AMD runs Vulkan and ROCm, and `auto` prefers ROCm where it runs.**
   ROCm is built for a list of discrete and recent integrated GPUs only,
   Vulkan runs on all of them; `auto` picks ROCm for a listed gfx target
@@ -448,6 +454,20 @@ against its reason.
   value fails the Compose call naming the variable and no second default
   can disagree with `.env.example`. Reconsider if a setting gains a second reader that
   can disagree with Compose about its default.
+- **The stats history comes from a collector inside the llama
+  container.** With `LLM_DASHBOARD`, it reads the router on the
+  container's loopback and appends day files that `stats --serve` reads,
+  so no container, network, or published port is added on either
+  engine, and one process polls `/metrics`. The price is one writable
+  host directory for the container that receives every conversation
+  ([Metrics directory](docs/privacy.md#metrics-directory)). Speeds are
+  token counters over busy seconds: llama.cpp resets its speed gauges on
+  every `/metrics` read, so another reader would skew them. GPU numbers
+  come from `nvidia-smi`, which the CUDA image runs under CDI, so `amd`
+  and `cpu` get the model server's numbers only. The switch is not
+  `LLM_METRICS`, which reads as the `metrics` feature. Reconsider if a
+  backend image loses `python3`, or the CUDA image `nvidia-smi` under
+  CDI.
 - **Memory is files, with no server.** The `memory` feature keeps notes
   in a store that only an `agent pi --memory` session mounts. A memory
   server that every session reaches would let an online session read
