@@ -116,7 +116,9 @@ def write_samples(directory: Path, rows: list[tuple[int, int, str]]) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     for t, up, profile in rows:
         path = directory / time.strftime("%Y-%m-%d.csv", time.gmtime(t))
-        header = "" if path.exists() else ",".join(history.COLUMNS) + "\n"
+        # The collector's columns: its two speed gauges are not read.
+        columns = (*history.COLUMNS[:3], "prompt_tokens_seconds", "predicted_tokens_seconds", *history.COLUMNS[3:])
+        header = "" if path.exists() else ",".join(columns) + "\n"
         with path.open("a", encoding="utf-8") as stream:
             stream.write(f"{header}{t},{up},{profile},,,{t},1,{t},1,1,0,,,\n")
 
@@ -251,8 +253,28 @@ class StatsPageTests(unittest.TestCase):
             page,
         )
         self.assertIn('"/history?since="', page)
-        self.assertIn('"/history?range="', page)
+        self.assertIn('"/history?" + query', page)
+        self.assertIn('"range=" + encodeURIComponent(asked)', page)
         self.assertNotIn("/live", page)
+        # The History band: the takeaway, the readout, the profile band, and
+        # five chart frames at their final heights, the last holding the
+        # time axis; elsewhere than nvidia the two GPU charts and the GPU
+        # column are hidden. The zoom's way back sits in the range control.
+        self.assertIn('<p class="takeaway lead" id="history-takeaway"></p>', page)
+        self.assertIn('<div class="charts" id="history-charts" data-state="loading">', page)
+        self.assertIn('<ol class="profiles" id="profile-band" aria-labelledby="profile-band-h"></ol>', page)
+        self.assertEqual(
+            re.findall(r'data-chart="(\w+)"', page), ["generation", "prompt", "requests", "memory", "power"]
+        )
+        self.assertIn('<div class="plot" data-height="70" style="height: 112px"', page)
+        self.assertIn('<caption id="profiles-h">Profiles in the last 6 h</caption>', page)
+        self.assertEqual(page.count(" data-gpu hidden"), 0)
+        self.assertIn('<button type="button" class="custom" id="range-custom" hidden>', page)
+        self.assertEqual(amd.count(" data-gpu hidden"), 3)
+        self.assertEqual(amd.count('style="height: 112px"'), 1)
+        self.assertIn(
+            '<div class="chart" data-chart="requests"><div class="head"><b>Requests running and queued</b>', amd
+        )
         later = statspage.html(sessions, served=statspage.Served(range="24h", collector=True))
         self.assertIn('value="24h" checked', later)
         self.assertIn("last 24 h · 1-min points", later)
@@ -453,9 +475,13 @@ class StatsServeTests(unittest.TestCase):
         self.assertEqual(status, 200)
         data = json.loads(body)
         self.assertEqual(
-            sorted(data), ["bucket_s", "coverage", "from", "gpu", "newest_t", "profiles", "series", "t", "to"]
+            sorted(data),
+            sorted(
+                "bucket_s coverage from gpu newest_profile newest_t profile_table profiles series t takeaway to".split()
+            ),
         )
         self.assertEqual((data["bucket_s"], data["newest_t"], data["gpu"]), (5, now - 5, False))
+        self.assertEqual((data["newest_profile"], data["profile_table"][0]["name"]), ("ci-small", "ci-small"))
         self.assertEqual(data["profiles"][-1][2], "ci-small")
         self.assertIn(1, data["series"]["running"])
         status, body = self.fetch(f"/history?since={now - 5}")

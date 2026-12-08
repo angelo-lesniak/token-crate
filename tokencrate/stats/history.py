@@ -9,9 +9,18 @@ ladder of the stats page's specification (15 min and 1 h raw, 6 h 30 s,
 24 h 1 min, 7 d 10 min, 30 d 30 min, 90 d 2 h). The answer is JSON of
 numbers and profile names only: bucket starts and one aligned array per
 series, `null` for a bucket without samples (a gap, never a zero), the
-share of buckets with samples, the newest sample's time, whether the range
-has GPU readings, and the loaded profiles as `[start, end, name]` spans
-whose edges are the samples that saw a change.
+share of buckets with samples, the newest sample's time and profile,
+whether the range has GPU readings, the loaded profiles as `[start, end,
+name]` spans whose edges are the samples that saw a change, one row per
+profile of the range (`profile_table`), and the range's takeaway as one
+sentence of those numbers and names.
+
+Speeds are llama.cpp's token counters over its own busy seconds
+(Δ`tokens_predicted_total` / Δ`tokens_predicted_seconds_total`): its speed
+gauges reset on every `/metrics` read, so a second reader would skew them.
+A profile's row is read from the 1-minute rollups of the minutes that saw
+that profile alone (a minute with a profile switch counts for neither);
+its speed percentiles weigh each minute by its busy seconds.
 
 Each day is read once, from its `.csv.gz` file and then its `.csv` file
 (a past day can have both until the collector's next maintenance); a
@@ -68,8 +77,6 @@ COLUMNS = (
     "time",
     "up",
     "profile",
-    "prompt_tokens_seconds",
-    "predicted_tokens_seconds",
     "prompt_tokens_total",
     "prompt_seconds_total",
     "tokens_predicted_total",
@@ -85,17 +92,17 @@ QUERY_ERROR = "history takes range=15m|1h|6h|24h|7d|30d|90d, from=&to= (Unix sec
 
 # One bucket's sums and maxima, in a flat array of SLOTS floats per bucket:
 # samples, router down (max, so `up` is the bucket's minimum and a short
-# outage shows), samples with counter deltas, the four counter
-# deltas, each speed gauge weighted by its token delta with the weight and
-# its maximum, the request gauges (max), GPU memory (max), and power (sum
-# and count). A maximum of -1 is none: every value read is non-negative.
+# outage shows), samples with counter deltas, the four counter deltas, the
+# request gauges (max), samples with a queue, GPU memory (max), and power
+# (sum and count). A maximum of -1 is none: every value read is
+# non-negative.
 (N, DOWN, COUNTED, PROMPT_TOKENS, PROMPT_SECONDS, GEN_TOKENS, GEN_SECONDS) = range(7)
-(PROMPT_WSUM, PROMPT_W, PROMPT_MAX, GEN_WSUM, GEN_W, GEN_MAX) = range(7, 13)
-(RUNNING, QUEUED, GPU_MEMORY, GPU_TOTAL, POWER_SUM, POWER_N) = range(13, 19)
-SLOTS = 19
-MAXIMA = (DOWN, PROMPT_MAX, GEN_MAX, RUNNING, QUEUED, GPU_MEMORY, GPU_TOTAL)
+(RUNNING, QUEUED, QUEUED_N, GPU_MEMORY, GPU_TOTAL, POWER_SUM, POWER_N) = range(7, 14)
+SLOTS = 14
+MAXIMA = (DOWN, RUNNING, QUEUED, GPU_MEMORY, GPU_TOTAL)
 SUMS = tuple(slot for slot in range(SLOTS) if slot not in MAXIMA)
 EMPTY = tuple(-1.0 if slot in MAXIMA else 0.0 for slot in range(SLOTS))
+NO_SAMPLE, NO_PROFILE, MIXED = -1, -2, -3
 
 
 class QueryError(ValueError):
@@ -125,8 +132,9 @@ def line_pattern(header: str) -> re.Pattern | None:
 
 class Day:
     """One day's samples from its gzip and CSV files: its rollups, its
-    profile spans, its newest time, the times it holds (one bit per
-    second), and with `raw` its samples' times and slots."""
+    profile spans, each minute's profile, its newest time and profile, the
+    times it holds (one bit per second), and with `raw` its samples' times
+    and slots."""
 
     def __init__(self, start: int, raw: bool) -> None:
         self.start = start
@@ -137,6 +145,12 @@ class Day:
         self.seen = bytearray(DAY // 8)
         self.previous: tuple | None = None
         self.newest: int | None = None
+        self.newest_profile: str | None = None
+        # Each minute's profile as an index into `names`, or one of NO_SAMPLE,
+        # NO_PROFILE, and MIXED (samples of more than one profile, or of one
+        # and of none).
+        self.names: list[str] = []
+        self.tags = array("h", [NO_SAMPLE]) * (DAY // 60)
         self.times: array | None = array("q") if raw else None
         self.raw: array | None = array("d") if raw else None
         self.minutes = array("d", EMPTY * (DAY // 60))
@@ -180,7 +194,7 @@ class Day:
             self.add(self.start + second, fields[1] == "1", profile, values)
 
     def add(self, t: int, up: bool, profile: str | None, values: list) -> None:
-        prompt_speed, generation_speed, *counters = values[:6]
+        counters = values[:4]
         slots = list(EMPTY)
         slots[N] = 1.0
         slots[DOWN] = 0.0 if up else 1.0
@@ -192,24 +206,26 @@ class Day:
             if min(deltas) >= 0:
                 slots[COUNTED] = 1.0
                 slots[PROMPT_TOKENS : GEN_SECONDS + 1] = deltas
-                for speed, tokens, first in (
-                    (prompt_speed, deltas[0], PROMPT_WSUM),
-                    (generation_speed, deltas[2], GEN_WSUM),
-                ):
-                    if speed is not None and tokens > 0:
-                        slots[first : first + 3] = [speed * tokens, tokens, speed]
         self.previous = (t, profile, None if None in counters else counters)
-        for slot, value in zip((RUNNING, QUEUED, GPU_MEMORY, GPU_TOTAL), values[6:10], strict=True):
+        for slot, value in zip((RUNNING, QUEUED, GPU_MEMORY, GPU_TOTAL), values[4:8], strict=True):
             if value is not None:
                 slots[slot] = value
-        if values[10] is not None:
-            slots[POWER_SUM], slots[POWER_N] = values[10], 1.0
-        merge(self.minutes, (t - self.start) // 60 * SLOTS, slots, 0)
+        slots[QUEUED_N] = 1.0 if slots[QUEUED] > 0 else 0.0
+        if values[8] is not None:
+            slots[POWER_SUM], slots[POWER_N] = values[8], 1.0
+        minute = (t - self.start) // 60
+        merge(self.minutes, minute * SLOTS, slots, 0)
+        tag = self.tag(profile)
+        if self.tags[minute] == NO_SAMPLE:
+            self.tags[minute] = tag
+        elif self.tags[minute] != tag:
+            self.tags[minute] = MIXED
         merge(self.tens, (t - self.start) // 600 * SLOTS, slots, 0)
         if self.raw is not None:
             self.times.append(t)
             self.raw.extend(slots)
-        self.newest = t if self.newest is None else max(self.newest, t)
+        if self.newest is None or t >= self.newest:
+            self.newest, self.newest_profile = t, profile
         # A profile span, [start, end, name, last sample], ends at the first
         # sample without it (last is None: an exact edge), or one interval
         # after its last sample when the samples stop.
@@ -222,6 +238,13 @@ class Day:
                 current[1] = t
             else:
                 self.open = [t, t, profile]
+
+    def tag(self, profile: str | None) -> int:
+        if profile is None:
+            return NO_PROFILE
+        if profile not in self.names:
+            self.names.append(profile)
+        return self.names.index(profile)
 
     @staticmethod
     def ended(span: list) -> list:
@@ -362,9 +385,11 @@ class History:
             day.extend(directory, files["csv"])
         return day
 
-    def newest(self) -> int | None:
-        times = [day.newest for day in self.days.values() if day.newest is not None]
-        return max(times) if times else None
+    def newest(self) -> tuple[int | None, str | None]:
+        """The newest sample's time and profile."""
+        days = [day for day in self.days.values() if day.newest is not None]
+        newest = max(days, key=lambda day: day.newest, default=None)
+        return (newest.newest, newest.newest_profile) if newest else (None, None)
 
 
 def read_day(directory: int, start: int, files: dict[str, str], raw: bool) -> Day:
@@ -413,7 +438,7 @@ def bucket_for(span: int) -> int:
     return next((bucket for bucket in BUCKETS if span <= bucket * MAX_POINTS), BUCKETS[-1])
 
 
-def aggregate(days: list[Day], start: int, end: int, bucket: int, newest: int | None) -> dict:
+def aggregate(days: list[Day], start: int, end: int, bucket: int, newest: tuple[int | None, str | None]) -> dict:
     first = start // bucket * bucket
     count = (end // bucket * bucket - first) // bucket + 1
     stop = first + count * bucket
@@ -436,16 +461,21 @@ def aggregate(days: list[Day], start: int, end: int, bucket: int, newest: int | 
                 merge(buckets, (day.start + index * resolution - first) // bucket * SLOTS, rollup, index * SLOTS)
     rows = [buckets[index * SLOTS : (index + 1) * SLOTS] for index in range(count)]
     filled = [row for row in rows if row[N]]
+    profiles = spans(days, first, end)
+    table = profile_table(days, first, stop, profiles)
     return {
         "bucket_s": bucket,
         "from": first,
         "to": end,
         "coverage": round(len(filled) / count, 3),
-        "newest_t": newest,
+        "newest_t": newest[0],
+        "newest_profile": newest[1],
         "gpu": any(row[GPU_MEMORY] >= 0 for row in filled),
         "t": [first + index * bucket for index in range(count)],
         "series": series(rows),
-        "profiles": spans(days, first, end),
+        "profiles": profiles,
+        "profile_table": table,
+        "takeaway": takeaway(filled, table),
     }
 
 
@@ -453,19 +483,15 @@ def series(rows: list) -> dict[str, list]:
     def ratio(row, top: int, bottom: int, digits: int = 1):
         return round(row[top] / row[bottom], digits) if row[N] and row[bottom] > 0 else None
 
-    def peak(row, slot: int, digits: int | None = None):
-        return (round(row[slot], digits) if digits else int(row[slot])) if row[slot] >= 0 else None
+    def peak(row, slot: int):
+        return int(row[slot]) if row[slot] >= 0 else None
 
     def tokens(row, slot: int):
         return int(row[slot]) if row[COUNTED] else None
 
     return {
         "up": [1 - int(row[DOWN]) if row[N] else None for row in rows],
-        "generation": [ratio(row, GEN_WSUM, GEN_W) for row in rows],
-        "generation_max": [peak(row, GEN_MAX, 1) for row in rows],
         "generation_busy": [ratio(row, GEN_TOKENS, GEN_SECONDS) for row in rows],
-        "prompt": [ratio(row, PROMPT_WSUM, PROMPT_W) for row in rows],
-        "prompt_max": [peak(row, PROMPT_MAX, 1) for row in rows],
         "prompt_busy": [ratio(row, PROMPT_TOKENS, PROMPT_SECONDS) for row in rows],
         "generated_tokens": [tokens(row, GEN_TOKENS) for row in rows],
         "prompt_tokens": [tokens(row, PROMPT_TOKENS) for row in rows],
@@ -495,3 +521,97 @@ def spans(days: list[Day], first: int, stop: int) -> list[list]:
         else:
             joined.append(span)
     return [[max(start, first), min(end, stop), name] for start, end, name, _ in joined if end > first and start < stop]
+
+
+def weighted_percentile(points: list[tuple[float, float]], share: float) -> float | None:
+    """The value below which `share` of the points' weight lies; points are
+    (value, weight)."""
+    points = sorted(points)
+    total = sum(weight for _, weight in points)
+    reached = 0.0
+    for value, weight in points:
+        reached += weight
+        if reached >= share * total:
+            return round(value, 1)
+    return None
+
+
+def profile_table(days: list[Day], first: int, stop: int, profiles: list[list]) -> list[dict]:
+    """One row per profile loaded in [first, stop), the longest loaded
+    first: time loaded (from the spans), tokens generated, generation speed
+    p50 and p90, prompt speed p50, the time requests queued, and the
+    highest GPU memory, from the minutes that saw that profile alone."""
+    rows: dict[str, dict] = {}
+    for start, end, name in profiles:
+        row = rows.setdefault(
+            name, {"name": name, "loaded_s": 0, "tokens": 0, "gen": [], "prompt": [], "queued": 0.0, "gpu": -1.0}
+        )
+        row["loaded_s"] += end - start
+    for day in days:
+        if day.start >= stop or day.start + DAY <= first:
+            continue
+        minutes, tags, names = day.minutes, day.tags, day.names
+        for index in range(max(0, (first - day.start) // 60), min(DAY // 60, (stop - day.start + 59) // 60)):
+            tag = tags[index]
+            if tag < 0 or names[tag] not in rows:
+                continue
+            row, at = rows[names[tag]], index * SLOTS
+            if minutes[at + GEN_SECONDS] > 0:
+                row["gen"].append((minutes[at + GEN_TOKENS] / minutes[at + GEN_SECONDS], minutes[at + GEN_SECONDS]))
+            if minutes[at + PROMPT_SECONDS] > 0:
+                row["prompt"].append(
+                    (minutes[at + PROMPT_TOKENS] / minutes[at + PROMPT_SECONDS], minutes[at + PROMPT_SECONDS])
+                )
+            row["tokens"] += minutes[at + GEN_TOKENS]
+            row["queued"] += minutes[at + QUEUED_N]
+            row["gpu"] = max(row["gpu"], minutes[at + GPU_MEMORY])
+    return [
+        {
+            "name": row["name"],
+            "loaded_s": row["loaded_s"],
+            "generated_tokens": int(row["tokens"]),
+            "generation_p50": weighted_percentile(row["gen"], 0.5),
+            "generation_p90": weighted_percentile(row["gen"], 0.9),
+            "prompt_p50": weighted_percentile(row["prompt"], 0.5),
+            "queued_s": int(row["queued"]) * SAMPLE_INTERVAL,
+            "gpu_memory_max_mib": int(row["gpu"]) if row["gpu"] >= 0 else None,
+        }
+        for row in sorted(rows.values(), key=lambda row: -row["loaded_s"])
+    ]
+
+
+def duration_text(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.0f} s"
+    if seconds < 3600:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds / 3600:.1f} h"
+
+
+def takeaway(filled: list, table: list[dict]) -> str:
+    """The range in one sentence: each profile's median generation speed
+    while a request ran (the three longest loaded), how long requests
+    queued, and the GPU memory peak."""
+    if not filled:
+        return ""
+    speeds = [(row["name"], row["generation_p50"]) for row in table if row["generation_p50"] is not None]
+    if not speeds:
+        parts = ["No request finished in this range."]
+    else:
+        first, *others = speeds[:3]
+        text = f"While a request ran, {first[0]} generated {first[1]:,.0f} tokens/s (median)"
+        if others:
+            text += "".join(f", {name} {speed:,.0f}" for name, speed in others[:-1])
+            text += f" and {others[-1][0]} {others[-1][1]:,.0f}"
+        more = len(speeds) - 3
+        parts = [text + (f"; {more} more in the table." if more > 0 else ".")]
+    queued = sum(row[QUEUED_N] for row in filled) * SAMPLE_INTERVAL
+    parts.append(f"Requests queued for {duration_text(queued)} in all" if queued else "No request queued")
+    memory = max(row[GPU_MEMORY] for row in filled)
+    if memory >= 0:
+        total = max(row[GPU_TOTAL] for row in filled)
+        size = f" of {total / 1024:,.1f}" if total > 0 else ""
+        parts[-1] += f"; GPU memory peaked at {memory / 1024:,.1f}{size} GiB."
+    else:
+        parts[-1] += "."
+    return " ".join(parts)

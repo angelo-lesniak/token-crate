@@ -1,7 +1,8 @@
 (function () {
   "use strict";
   // The served page's live parts: the status line, the Now row, the History
-  // band's range and state, and the Usage band refreshed in place. Numbers
+  // band (range, zoom, charts, profile band, and table), and the Usage band
+  // refreshed in place. Numbers
   // come from the stats server's /history, which carries numbers and
   // profile names only; nothing reloads the page, and nothing is polled
   // while the page is hidden.
@@ -118,8 +119,9 @@
 
   // A task run again `delay()` ms after it settles, while the page is
   // visible; `now()` runs it at once, or right after the run in flight. A
-  // throw in the task shows the error state and the loop goes on.
-  function loop(task, delay) {
+  // throw in the task shows the error state and the loop goes on; the
+  // loop's next good run takes its notice away.
+  function loop(name, task, delay) {
     var timer = null, busy = false, again = false;
     function settled() {
       busy = false;
@@ -133,7 +135,9 @@
       busy = true;
       Promise.resolve().then(task).then(settled, function (error) {
         if (window.console) { window.console.error(error); }
-        failed("Could not show the numbers: " + ((error && error.message) || String(error)));
+        // The status line would otherwise keep its last age ticking still.
+        if (name === "now") { setStatus("error", ["Stats page error · the numbers below may be old"]); }
+        failed("Could not show the numbers: " + ((error && error.message) || String(error)), name);
         settled();
       });
     }
@@ -152,10 +156,14 @@
       "; the last numbers stay"]);
   }
   // An error with a Retry button, in the History band, or in the Now band
-  // while History is hidden. Retry hands focus to the band's heading; a
-  // notice drawn again over a focused Retry keeps the focus on it.
-  function failed(title) {
+  // while History is hidden, owned by the loop that failed. Retry hands
+  // focus to the band's heading; a notice drawn again over a focused Retry
+  // keeps the focus on it.
+  var noticeOwner = null, noticeTarget = null;
+  function failed(title, owner) {
     var target = historyShown ? historyNotice : nowNotice;
+    noticeOwner = owner;
+    noticeTarget = target;
     var focused = target.contains(document.activeElement);
     var retry = document.createElement("button");
     retry.type = "button";
@@ -170,34 +178,39 @@
     notice(target, title, [], retry);
     if (focused) { retry.focus(); }
   }
-  function readFailed(error) {
+  function readFailed(error, owner) {
     if (!error || !error.status) { serverGone(); return; }
-    failed("Could not read the metrics files: " + error.reason);
+    failed("Could not read the metrics files: " + error.reason, owner);
+  }
+  // A loop that ran well takes its own notice away.
+  function cleared(owner) {
+    if (noticeOwner !== owner) { return; }
+    noticeOwner = null;
+    if (!noticeTarget || noticeTarget.hidden) { return; }
+    var focused = noticeTarget.contains(document.activeElement);
+    noticeTarget.hidden = true;
+    if (focused) { noticeTarget.closest("section").querySelector("h2").focus(); }
   }
 
   // -- Now -------------------------------------------------------------------
 
-  // The Now row's speed: llama.cpp's speed gauge over the window, each
-  // 5-s bucket weighted by the tokens it counted. The one place the speed
-  // source is chosen.
+  // The Now row's speed: the window's tokens over llama.cpp's busy seconds
+  // (each bucket's busy seconds are its tokens over its `*_busy` speed),
+  // the source the History charts use too.
   function windowSpeed(series, kind) {
-    var speeds = series[kind];
-    var weights = series[kind === "generation" ? "generated_tokens" : "prompt_tokens"];
-    var sum = 0, weight = 0;
+    var speeds = series[kind + "_busy"];
+    var counts = series[kind === "generation" ? "generated_tokens" : "prompt_tokens"];
+    var tokens = 0, seconds = 0;
     for (var i = 0; i < speeds.length; i += 1) {
-      if (typeof speeds[i] === "number" && weights[i] > 0) {
-        sum += speeds[i] * weights[i];
-        weight += weights[i];
+      if (speeds[i] > 0 && counts[i] > 0) {
+        tokens += counts[i];
+        seconds += counts[i] / speeds[i];
       }
     }
-    return weight ? sum / weight : null;
+    return seconds ? tokens / seconds : null;
   }
 
-  // The profile the newest sample saw loaded: a span that goes on past it.
-  function loadedProfile(data) {
-    var span = data.profiles[data.profiles.length - 1];
-    return span && (span[1] > data.newest_t || span[1] >= data.to) ? span[2] : null;
-  }
+  function loadedProfile(data) { return data.newest_profile; }
 
   function filledIndexes(data) {
     var filled = [];
@@ -270,7 +283,7 @@
     var first = filled.length && filled[0] > 0 ? data.t[filled[0]] : null;
     if (first === null || first === firstSample) { return; }
     firstSample = first;
-    if (lastHistory) { historyLine(lastHistory.data, lastHistory.asked); }
+    if (lastHistory) { historyLine(lastHistory.data, lastHistory.scope); }
   }
 
   var UP = ["code", "bash bin/tokencrate up"];
@@ -335,67 +348,458 @@
     }
   }
 
-  var nowLoop = loop(function () {
+  var nowLoop = loop("now", function () {
     return get("/history?since=" + (Math.floor(Date.now() / 1000) - WINDOW)).then(function (data) {
       nowWait = NOW_EVERY;
       var back = gone;
       gone = false;
       renderNow(data);
+      cleared("now");
       if (back) { historyLoop.now(); usageLoop.now(); }
-    }, readFailed);
+    }, function (error) { readFailed(error, "now"); });
   }, function () { return nowWait; });
 
   // -- History ---------------------------------------------------------------
 
+  var chartsBox = byId("history-charts");
+  var plotsGroup = byId("history-plots");
+  var readout = byId("history-readout");
+  var profileBand = byId("profile-band");
+  var profileTable = byId("profile-table");
+  var takeawayLine = byId("history-takeaway");
+  var customButton = byId("range-custom");
+  // A zoom ({from, to}, Unix seconds) while the range control shows
+  // `Custom … ×`; the narrowest one the page asks for (s).
+  var zoom = null;
+  var NARROWEST = 60;
+
+  function hourMinute(t) {
+    return new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  function windowText(from, to) {
+    var sameDay = new Date(from * 1000).toDateString() === new Date(to * 1000).toDateString();
+    var today = new Date(to * 1000).toDateString() === new Date().toDateString();
+    if (sameDay && today) { return hourMinute(from) + "–" + hourMinute(to); }
+    var day = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" };
+    return new Date(from * 1000).toLocaleString([], day) + "–"
+      + (sameDay ? hourMinute(to) : new Date(to * 1000).toLocaleString([], day));
+  }
+  function duration(seconds) {
+    if (seconds < 60) { return Math.round(seconds) + " s"; }
+    if (seconds < 3600) { return Math.round(seconds / 60) + " min"; }
+    var hours = Math.floor(seconds / 3600), minutes = Math.round((seconds % 3600) / 60);
+    return hours + " h" + (minutes ? " " + minutes + " min" : "");
+  }
+  // What the band's lines name: the preset ("the last 6 h") or the zoom.
+  function scopeText() { return zoom ? "this range" : "the last " + LABELS[range]; }
+
   var lastHistory = null;
-  function historyLine(data, asked) {
+  function historyLine(data, scope) {
     var filled = filledIndexes(data);
     if (!filled.length) {
       historySummary.textContent = data.newest_t === null ? "No samples yet."
-        : "No samples in the last " + LABELS[asked] + "; the newest is from " + when(data.newest_t) + ".";
+        : "No samples in " + scope + "; the newest is from " + when(data.newest_t) + ".";
     } else if (filled[0] > 0) {
       var start = data.t[filled[0]];
       if (firstSample !== null && firstSample >= start && firstSample < start + data.bucket_s) { start = firstSample; }
       historySummary.textContent = "Samples in this range start " + when(start)
         + "; the range before that is empty, not zero.";
     } else {
-      historySummary.textContent = "Samples cover " + Math.round(100 * data.coverage) + " % of the last "
-        + LABELS[asked] + ".";
+      historySummary.textContent = "Samples cover " + Math.round(100 * data.coverage) + " % of " + scope + ".";
     }
   }
-  function renderHistory(data, asked) {
-    noteGpu(data);
-    historyScope.textContent = "last " + LABELS[asked] + " · " + pointsText(data.bucket_s);
-    lastHistory = { data: data, asked: asked };
-    historyLine(data, asked);
-    historyGpu.hidden = data.gpu || device === "nvidia";
-    fill(historyGpu, ["No GPU charts: GPU memory and power come from ", ["code", "nvidia-smi"],
-      ", and this host's model service runs on ", ["code", device || "no GPU"], "."]);
+
+  // The five charts: which series each draws (key, label, color token,
+  // dash, step), a factor for the axis unit, and the readout's digits.
+  var SPECS = {
+    generation: { series: [["generation_busy", "generation", "series", null, false]], digits: 1 },
+    prompt: { series: [["prompt_busy", "prompt", "series", null, false]], digits: 0 },
+    requests: { series: [["running", "running", "series", null, true], ["queued", "queued", "series2", [4, 3], true]],
+      digits: 0, whole: true },
+    memory: { series: [["gpu_memory_mib", "in use", "series", null, false],
+      ["gpu_memory_total_mib", "installed", "muted", [6, 4], false]], factor: 1 / 1024, digits: 1 },
+    power: { series: [["gpu_power_w", "power", "series", null, false]], digits: 0 }
+  };
+  var AXIS_FONT = '12px system-ui, -apple-system, "Segoe UI", sans-serif';
+  // The y axis is as wide on every chart, so the plots and the profile band
+  // share one x position for each time.
+  var Y_AXIS = 52;
+  // The time axis under the last chart: two lines where a day begins.
+  var X_AXIS = 42;
+  var compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+  var charts = [];
+  var shown = null;
+  var held = null;
+
+  // Colors resolve to literals: a canvas keeps what it was drawn with, so a
+  // scheme change or printing builds the charts again.
+  function palette(forPrint) {
+    var style = getComputedStyle(document.documentElement);
+    function token(name) { return style.getPropertyValue(name + (forPrint ? "-light" : "")).trim(); }
+    return { series: token("--series-1"), series2: token("--series-2"), grid: token("--grid"),
+      axis: token("--axis"), muted: token("--muted"), surface: token("--surface") };
   }
 
-  var historyLoop = loop(function () {
+  // Diagonal lines: the fill of a stretch without samples.
+  function hatch(ctx, color) {
+    var ratio = window.devicePixelRatio || 1, size = Math.round(8 * ratio);
+    var tile = document.createElement("canvas");
+    tile.width = tile.height = size;
+    var pen = tile.getContext("2d");
+    pen.strokeStyle = color;
+    pen.lineWidth = 1.5 * ratio;
+    pen.beginPath();
+    [[0, size, size, 0], [-size / 2, size / 2, size / 2, -size / 2], [size / 2, 1.5 * size, 1.5 * size, size / 2]]
+      .forEach(function (line) { pen.moveTo(line[0], line[1]); pen.lineTo(line[2], line[3]); });
+    pen.stroke();
+    return ctx.createPattern(tile, "repeat");
+  }
+
+  // Runs of buckets with (or without) samples, as [first index, last index].
+  function runs(data, withSamples) {
+    var found = [], start = null;
+    for (var i = 0; i <= data.t.length; i += 1) {
+      var match = i < data.t.length && (data.series.up[i] !== null) === withSamples;
+      if (match && start === null) { start = i; }
+      if (!match && start !== null) { found.push([start, i - 1]); start = null; }
+    }
+    return found;
+  }
+
+  function drawGaps(u) {
+    if (!shown || !u.hatchFill) { return; }
+    var ctx = u.ctx, box = u.bbox;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(box.left, box.top, box.width, box.height);
+    ctx.clip();
+    ctx.fillStyle = u.hatchFill;
+    runs(shown, false).forEach(function (run) {
+      var left = u.valToPos(shown.t[run[0]], "x", true);
+      var right = u.valToPos(shown.t[run[1]] + shown.bucket_s, "x", true);
+      ctx.fillRect(left, box.top, right - left, box.height);
+    });
+    ctx.restore();
+  }
+
+  // Three y splits at round numbers from zero; whole ones for counts.
+  function ySplits(u, whole) {
+    var max = u.scales.y.max;
+    var step = Math.pow(10, Math.floor(Math.log10(max / 2)));
+    if (whole) { step = Math.max(1, step); }
+    [1, 2, 2.5, 5, 10].some(function (factor) { if (step * factor * 2 >= max * 0.6) { step *= factor; return true; } return false; });
+    return [0, step, 2 * step].filter(function (value) { return value <= max; });
+  }
+
+  function chartData(name, data) {
+    var spec = SPECS[name];
+    return [data.t].concat(spec.series.map(function (line) {
+      var values = data.series[line[0]];
+      return spec.factor ? values.map(function (value) { return value === null ? null : value * spec.factor; }) : values;
+    }));
+  }
+
+  function visibleCharts() {
+    return Array.prototype.filter.call(plotsGroup.querySelectorAll(".chart"), function (box) { return !box.hidden; });
+  }
+
+  function chartOptions(name, mount, last, colors) {
+    var spec = SPECS[name];
+    return {
+      width: Math.max(200, mount.clientWidth),
+      height: mount.clientHeight,
+      legend: { show: false },
+      // Fixed padding: an automatic one would follow each chart's axis
+      // labels and give the charts different x scales.
+      padding: [10, 24, 8, 0],
+      cursor: { sync: { key: "tokencrate-history", setSeries: false }, y: false, points: { show: false },
+        drag: { x: true, y: false, setScale: false, dist: 8 } },
+      scales: { y: { range: function (u, min, max) { return [0, max > 0 ? max * 1.1 : 1]; } } },
+      axes: [
+        { stroke: colors.muted, font: AXIS_FONT, size: last ? X_AXIS : 0, gap: 4, ticks: { show: false },
+          grid: { stroke: colors.grid, width: 1 },
+          values: last ? undefined : function (u, splits) { return splits.map(function () { return ""; }); } },
+        { stroke: colors.muted, font: AXIS_FONT, size: Y_AXIS, gap: 6, ticks: { show: false },
+          grid: { stroke: colors.grid, width: 1 },
+          splits: function (u) { return ySplits(u, spec.whole); },
+          values: function (u, splits) { return splits.map(function (value) { return compact.format(value); }); } }
+      ],
+      series: [{}].concat(spec.series.map(function (line) {
+        return { label: line[1], stroke: colors[line[2]], width: line[3] ? 1.5 : 2, dash: line[3] || undefined,
+          paths: line[4] ? uPlot.paths.stepped({ align: 1 }) : undefined, points: { show: false }, spanGaps: false };
+      })),
+      hooks: { drawAxes: [drawGaps], setCursor: [onCursor], setSelect: [onSelect] }
+    };
+  }
+
+  // The plot area's place in the box, for the profile band and skeletons.
+  function placeBand() {
+    var first = charts[0];
+    if (!first) { return; }
+    var ratio = window.devicePixelRatio || 1;
+    chartsBox.style.setProperty("--plot-left", first.chart.bbox.left / ratio + "px");
+    chartsBox.style.setProperty("--plot-width", first.chart.bbox.width / ratio + "px");
+  }
+
+  function buildCharts(forPrint) {
+    charts.forEach(function (entry) { entry.chart.destroy(); });
+    charts = [];
+    if (!shown || typeof uPlot === "undefined") { return; }
+    var colors = palette(forPrint);
+    var boxes = visibleCharts();
+    boxes.forEach(function (box, index) {
+      var name = box.getAttribute("data-chart");
+      var mount = box.querySelector(".plot");
+      var last = index === boxes.length - 1;
+      // The last chart carries the time axis under its plot.
+      mount.style.height = Number(mount.getAttribute("data-height")) + (last ? X_AXIS : 0) + "px";
+      var chart = new uPlot(chartOptions(name, mount, last, colors), chartData(name, shown), mount);
+      chart.hatchFill = hatch(chart.ctx, colors.grid);
+      chart.redraw(false, false);
+      charts.push({ name: name, chart: chart, mount: mount, last: last });
+    });
+    placeBand();
+  }
+
+  function drawCharts() {
+    var boxes = visibleCharts();
+    var same = charts.length === boxes.length && charts.every(function (entry, index) {
+      return entry.mount === boxes[index].querySelector(".plot");
+    });
+    if (!same) { buildCharts(false); return; }
+    charts.forEach(function (entry) { entry.chart.setData(chartData(entry.name, shown)); });
+    if (held !== null) { holdAt(Math.min(held, shown.t.length - 1)); }
+  }
+
+  // -- The cursor readout: one line for all charts, the pointer's or the
+  // keyboard's time.
+  var HINT = "Point at a chart, or focus the charts and press the arrow keys, to read one time; "
+    + "drag across a chart to zoom.";
+  function profileAt(t) {
+    var span = shown.profiles.filter(function (item) { return item[0] <= t && t < item[1]; })[0];
+    return span ? span[2] : null;
+  }
+  function show(index) {
+    if (index === null || index === undefined || !shown) { fill(readout, [HINT]); return; }
+    var series = shown.series, t = shown.t[index];
+    var parts = [["b", when(t)]];
+    function value(key, digits, factor) {
+      var raw = series[key][index];
+      return typeof raw === "number" ? number(raw * (factor || 1), digits) : "–";
+    }
+    if (series.up[index] === null) {
+      parts.push(" · no samples");
+    } else {
+      parts.push(" · " + (profileAt(t) || "no profile"),
+        " · generation " + value("generation_busy", 1) + " tokens/s",
+        " · prompt " + value("prompt_busy", 0) + " tokens/s",
+        " · " + value("running", 0) + " running, " + value("queued", 0) + " queued");
+      if (charts.some(function (entry) { return entry.name === "memory"; })) {
+        parts.push(" · GPU " + value("gpu_memory_mib", 1, 1 / 1024) + " GiB, " + value("gpu_power_w", 0) + " W");
+      }
+    }
+    fill(readout, parts);
+  }
+  function onCursor(u) {
+    if (!charts.length || u !== charts[0].chart) { return; }
+    show(u.cursor.idx === null || u.cursor.idx === undefined ? held : u.cursor.idx);
+  }
+  function holdAt(index) {
+    held = index;
+    var u = charts[0] && charts[0].chart;
+    if (u) { u.setCursor({ left: u.valToPos(shown.t[index], "x"), top: 1 }, true, true); }
+    show(index);
+  }
+  function release() {
+    held = null;
+    if (charts[0]) { charts[0].chart.setCursor({ left: -10, top: -10 }, true, true); }
+    show(null);
+  }
+  plotsGroup.addEventListener("keydown", function (event) {
+    if (!shown || !charts.length) { return; }
+    var lastIndex = shown.t.length - 1, step = event.shiftKey ? 10 : 1;
+    var filled = filledIndexes(shown);
+    var start = filled.length ? filled[filled.length - 1] : lastIndex;
+    if (event.key === "ArrowRight") { holdAt(held === null ? start : Math.min(lastIndex, held + step)); }
+    else if (event.key === "ArrowLeft") { holdAt(held === null ? start : Math.max(0, held - step)); }
+    else if (event.key === "Home") { holdAt(0); }
+    else if (event.key === "End") { holdAt(lastIndex); }
+    else if (event.key === "Escape" && held !== null) { release(); }
+    else { return; }
+    event.preventDefault();
+  });
+  // The readout speaks while the keyboard moves it, not under the pointer.
+  plotsGroup.addEventListener("focus", function () { readout.setAttribute("aria-live", "polite"); });
+  plotsGroup.addEventListener("blur", function () {
+    readout.setAttribute("aria-live", "off");
+    if (held !== null) { release(); }
+  });
+  plotsGroup.addEventListener("pointermove", function () { held = null; }, true);
+
+  // -- Zoom: a drag across any chart, or the presets; `×` returns.
+  function onSelect(u) {
+    if (u.select.width < 2) { return; }
+    var from = u.posToVal(u.select.left, "x"), to = u.posToVal(u.select.left + u.select.width, "x");
+    u.setSelect({ left: 0, top: 0, width: 0, height: 0 }, false);
+    zoomTo(from, to);
+  }
+  function zoomTo(from, to) {
+    from = Math.floor(from);
+    to = Math.min(Math.ceil(to), Math.floor(Date.now() / 1000));
+    if (to - from < NARROWEST) { from = Math.floor((from + to - NARROWEST) / 2); to = from + NARROWEST; }
+    zoom = { from: from, to: to };
+    showRange();
+    // The charts follow at once; the finer points arrive with the answer.
+    charts.forEach(function (entry) { entry.chart.setScale("x", { min: from, max: to }); });
+    historyLoop.now();
+  }
+  function showRange() {
+    var custom = select.querySelector('option[value="custom"]');
+    if (zoom) {
+      var text = "Custom " + windowText(zoom.from, zoom.to);
+      customButton.querySelector(".when").textContent = text;
+      customButton.querySelector(".back").textContent = ", back to the last " + LABELS[range];
+      customButton.hidden = false;
+      radios.forEach(function (radio) { radio.checked = false; });
+      if (!custom) {
+        custom = document.createElement("option");
+        custom.value = "custom";
+        select.insertBefore(custom, select.firstChild);
+      }
+      custom.textContent = text;
+      select.value = "custom";
+    } else {
+      var focused = customButton.contains(document.activeElement);
+      customButton.hidden = true;
+      radios.forEach(function (radio) { radio.checked = radio.value === range; });
+      if (custom) { select.removeChild(custom); }
+      select.value = range;
+      if (focused) {
+        var checked = radios.filter(function (radio) { return radio.checked; })[0];
+        (checked && checked.offsetParent ? checked : select).focus();
+      }
+    }
+  }
+  customButton.addEventListener("click", function () {
+    zoom = null;
+    showRange();
+    historyLoop.now();
+  });
+
+  // -- The profile band: each span with its name, the stretches with
+  // samples but no profile as "none", and those without samples hatched.
+  function drawProfiles(data) {
+    while (profileBand.firstChild) { profileBand.removeChild(profileBand.firstChild); }
+    var first = data.t[0], last = data.t[data.t.length - 1], width = last - first;
+    if (width <= 0) { return; }
+    var pieces = data.profiles.map(function (span) { return [span[0], span[1], "span", span[2]]; });
+    runs(data, false).forEach(function (run) {
+      pieces.push([data.t[run[0]], data.t[run[1]] + data.bucket_s, "gap", "no samples"]);
+    });
+    runs(data, true).forEach(function (run) {
+      var at = data.t[run[0]], end = data.t[run[1]] + data.bucket_s;
+      data.profiles.forEach(function (span) {
+        if (span[1] <= at || span[0] >= end) { return; }
+        if (span[0] - at >= data.bucket_s) { pieces.push([at, span[0], "none", "none"]); }
+        at = Math.max(at, span[1]);
+      });
+      if (end - at >= data.bucket_s) { pieces.push([at, end, "none", "none"]); }
+    });
+    pieces.sort(function (a, b) { return a[0] - b[0]; }).forEach(function (piece) {
+      var start = Math.max(first, piece[0]), end = Math.min(last, piece[1]);
+      if (end <= start) { return; }
+      var item = document.createElement("li");
+      item.className = piece[2];
+      item.style.left = (100 * (start - first) / width).toFixed(3) + "%";
+      item.style.width = (100 * (end - start) / width).toFixed(3) + "%";
+      item.title = piece[3] + ", " + windowText(piece[0], piece[1]);
+      fill(item, [piece[3], ["span", ", " + windowText(piece[0], piece[1])]]);
+      item.lastChild.className = "visually-hidden";
+      profileBand.appendChild(item);
+    });
+  }
+
+  // -- The profiles of the range, as the server counted them.
+  function drawTable(data, gpu) {
+    profileTable.caption.textContent = "Profiles in " + scopeText();
+    var body = profileTable.tBodies[0];
+    while (body.firstChild) { body.removeChild(body.firstChild); }
+    function speed(value, digits) { return value === null ? "–" : number(value, digits); }
+    data.profile_table.forEach(function (row) {
+      var cells = [
+        [row.name, "mono"], [duration(row.loaded_s), "n"], [row.generated_tokens.toLocaleString(), "n"],
+        [speed(row.generation_p50, 1), "n"], [speed(row.generation_p90, 1), "n"], [speed(row.prompt_p50, 0), "n"],
+        [row.queued_s ? duration(row.queued_s) : "none", "n"]
+      ];
+      if (gpu) {
+        cells.push([row.gpu_memory_max_mib === null ? "–" : number(row.gpu_memory_max_mib / 1024, 1), "n"]);
+      }
+      var tr = document.createElement("tr");
+      cells.forEach(function (cell) {
+        var td = document.createElement("td");
+        td.className = cell[1];
+        td.textContent = cell[0];
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+    if (!data.profile_table.length) {
+      var tr = document.createElement("tr"), td = document.createElement("td");
+      td.colSpan = gpu ? 8 : 7;
+      td.className = "empty";
+      td.textContent = "No profile was loaded in " + scopeText() + ".";
+      tr.appendChild(td);
+      body.appendChild(tr);
+    }
+  }
+
+  function renderHistory(data, asked) {
+    noteGpu(data);
+    historyScope.textContent = (zoom ? windowText(zoom.from, zoom.to) : "last " + LABELS[asked]) + " · "
+      + pointsText(data.bucket_s);
+    lastHistory = { data: data, scope: scopeText() };
+    takeawayLine.textContent = data.takeaway;
+    historyLine(data, lastHistory.scope);
+    var gpu = data.gpu || device === "nvidia";
+    historyGpu.hidden = gpu;
+    fill(historyGpu, ["No GPU charts: GPU memory and power come from ", ["code", "nvidia-smi"],
+      ", and this host's model service runs on ", ["code", device || "no GPU"], "."]);
+    Array.prototype.forEach.call(historyBand.querySelectorAll("[data-gpu]"), function (node) { node.hidden = !gpu; });
+    shown = data;
+    drawCharts();
+    drawProfiles(data);
+    drawTable(data, gpu);
+    chartsBox.setAttribute("data-state", "ready");
+    if (held === null) { show(null); }
+  }
+
+  var historyLoop = loop("history", function () {
     if (!historyShown) { return Promise.resolve(); }
-    var asked = range;
+    var asked = range, window_ = zoom;
+    var query = window_ ? "from=" + window_.from + "&to=" + window_.to : "range=" + encodeURIComponent(asked);
     var slow = setTimeout(function () {
       historyBand.setAttribute("aria-busy", "true");
-      historySummary.textContent = "Reading " + LABELS[asked] + " of samples…";
+      chartsBox.setAttribute("data-state", "loading");
+      historySummary.textContent = window_ ? "Reading the samples of " + windowText(window_.from, window_.to) + "…"
+        : "Reading " + LABELS[asked] + " of samples…";
     }, SLOW);
     function done() {
       clearTimeout(slow);
       historyBand.removeAttribute("aria-busy");
     }
-    return get("/history?range=" + encodeURIComponent(asked)).then(function (data) {
-      if (asked !== range) { return; }
+    return get("/history?" + query).then(function (data) {
+      if (asked !== range || window_ !== zoom) { return; }
       historyNotice.hidden = true;
+      cleared("history");
       renderHistory(data, asked);
-    }, readFailed).then(done, function (error) { done(); throw error; });
+    }, function (error) { readFailed(error, "history"); }).then(done, function (error) { done(); throw error; });
   }, function () { return HISTORY_EVERY; });
 
   function choose(value) {
-    if (!LABELS[value] || value === range) { return; }
+    if (!LABELS[value] || (value === range && !zoom)) { return; }
     range = value;
-    radios.forEach(function (radio) { radio.checked = radio.value === value; });
-    select.value = value;
+    zoom = null;
+    showRange();
     var url = new URL(window.location.href);
     if (value === defaultRange) { url.searchParams.delete("range"); } else { url.searchParams.set("range", value); }
     window.history.replaceState(null, "", url);
@@ -403,6 +807,26 @@
   }
   radios.forEach(function (radio) { radio.addEventListener("change", function () { choose(radio.value); }); });
   select.addEventListener("change", function () { choose(select.value); });
+
+  // The charts follow the width, the color scheme, and printing.
+  if (typeof ResizeObserver !== "undefined") {
+    var plotsWidth = 0;
+    new ResizeObserver(function (entries) {
+      var width = Math.round(entries[0].contentRect.width);
+      if (width === plotsWidth) { return; }
+      plotsWidth = width;
+      charts.forEach(function (entry) {
+        entry.chart.setSize({ width: Math.max(200, entry.mount.clientWidth), height: entry.mount.clientHeight });
+      });
+      placeBand();
+    }).observe(plotsGroup);
+  }
+  var scheme = window.matchMedia("(prefers-color-scheme: dark)");
+  if (typeof scheme.addEventListener === "function") {
+    scheme.addEventListener("change", function () { window.requestAnimationFrame(function () { buildCharts(false); }); });
+  }
+  window.addEventListener("beforeprint", function () { buildCharts(true); });
+  window.addEventListener("afterprint", function () { buildCharts(false); });
 
   // -- Usage -----------------------------------------------------------------
 
@@ -449,7 +873,7 @@
     if (again) { again.focus({ preventScroll: true }); }
   }
 
-  var usageLoop = loop(function () {
+  var usageLoop = loop("usage", function () {
     return fetch(window.location.pathname + window.location.search, { cache: "no-store", credentials: "omit" })
       .then(function (response) {
         if (!response.ok) { throw new Error(String(response.status)); }

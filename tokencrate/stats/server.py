@@ -35,14 +35,11 @@ def loaded_profile(settings: Settings, history: History, now: float) -> tuple[st
     down: the newest collector sample's when it is fresh, else what one
     `GET /models` reports (the router holds one loaded model; the first
     valid name by order if it ever reports several)."""
-    # Asked as of one interval later, so a profile span of the newest
-    # sample still runs past it.
-    recent = history.answer(f"since={int(now) - FRESH_SECONDS}", now + SAMPLE_INTERVAL)
+    recent = history.answer(f"since={int(now) - FRESH_SECONDS}", now)
     newest = recent["newest_t"]
     ups = [up for up in recent["series"]["up"] if up is not None]
     if newest is not None and now - newest <= FRESH_SECONDS and ups:
-        spans = recent["profiles"]
-        return (spans[-1][2] if spans and spans[-1][1] > newest else None), not ups[-1]
+        return recent["newest_profile"], not ups[-1]
     states = model_states(settings)
     if states is None:
         return None, True

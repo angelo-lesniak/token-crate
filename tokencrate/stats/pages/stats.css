@@ -54,7 +54,8 @@ header.top { position: sticky; top: 0; z-index: 5; background: var(--page); bord
   border: 2px solid var(--ink-2); }
 .status[data-state="normal"] .dot, .status[data-state="first"] .dot { background: var(--status-good); border-color: transparent; }
 .status[data-state="loading"] .dot { background: var(--muted); border-color: transparent; }
-.range { border: none; margin: 0; padding: 0; min-width: 0; }
+.range { border: none; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--s1) var(--s2);
+  justify-content: flex-end; }
 .range legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .segments { display: flex; border: 1px solid var(--ink-2); border-radius: 6px; overflow: hidden; }
 .segments label { position: relative; display: flex; align-items: center; min-height: 28px; padding: 0 var(--s3);
@@ -65,6 +66,10 @@ header.top { position: sticky; top: 0; z-index: 5; background: var(--page); bord
 .segments label:has(input:focus-visible) { outline: 2px solid var(--series-1); outline-offset: -4px; }
 #range-select { display: none; min-height: 32px; font: inherit; color: inherit; background: var(--surface);
   border: 1px solid var(--ink-2); border-radius: 6px; }
+/* A zoom shows as `Custom 10:02–10:40 ×`; the button returns to the preset. */
+.range .custom { font: inherit; color: var(--page); background: var(--ink); border: 1px solid var(--ink);
+  border-radius: 6px; min-height: 28px; padding: 0 var(--s3); cursor: pointer; white-space: nowrap;
+  font-variant-numeric: tabular-nums; font-weight: 600; }
 nav { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0 var(--s4); align-items: center; }
 nav a { display: inline-flex; align-items: center; min-height: 24px; color: var(--ink); }
 nav a.sub { color: var(--ink-2); }
@@ -85,6 +90,42 @@ nav .sep { width: 1px; height: 16px; background: var(--border); }
 .notice button { margin-top: var(--s2); }
 button.action { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--ink-2);
   border-radius: 6px; min-height: 28px; padding: 0 var(--s3); cursor: pointer; }
+
+/* The History band: the takeaway, one box holding the cursor readout, the
+   profile band, and the charts on one time axis, then the profiles table. */
+/* Room for a two-line takeaway before it arrives, so the charts stay put. */
+.takeaway.lead { color: var(--ink); min-height: 3em; }
+.charts { background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 0 var(--s3) var(--s2); margin-top: var(--s2); position: relative; --plot-left: 52px; --plot-width: auto; }
+.readout { position: sticky; top: var(--top); z-index: 2; margin: 0 calc(-1 * var(--s3)); padding: var(--s1) var(--s3);
+  min-height: 1.5em; background: var(--surface); border-bottom: 1px solid var(--grid); border-radius: 8px 8px 0 0;
+  color: var(--ink-2); font-size: var(--t-note); font-variant-numeric: tabular-nums; }
+.readout b { color: var(--ink); font-weight: 600; }
+.chart { margin-top: var(--s2); }
+.chart .head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--s3); }
+.chart .head b { font-weight: 600; }
+.chart .head span { color: var(--ink-2); font-size: var(--t-note); }
+.plot { position: relative; overflow: hidden; }
+.plots { border-radius: 4px; }
+.plots:focus-visible { outline-offset: 4px; }
+/* Until the first answer, and while a slow one is read, the frames show a
+   skeleton at their final heights. */
+.charts[data-state="loading"] .plot::after { content: ""; position: absolute; inset: 4px 0 4px var(--plot-left);
+  border-radius: 4px; background: var(--grid); opacity: 0.7; }
+.charts[data-state="loading"] .profiles { background: var(--grid); border-radius: 4px; }
+.profiles { position: relative; list-style: none; height: 24px; margin: var(--s1) 0 0; padding: 0;
+  margin-left: var(--plot-left); width: var(--plot-width); }
+.profiles li { position: absolute; top: 0; bottom: 0; box-sizing: border-box; min-width: 1px; overflow: hidden;
+  border: 1px solid var(--ink-2); border-radius: 3px; background: var(--page); padding: 0 var(--s1);
+  font: var(--t-note)/22px ui-monospace, monospace; white-space: nowrap; text-overflow: ellipsis; }
+.profiles li.none { border-style: solid; border-color: var(--muted); color: var(--ink-2); font-family: inherit; }
+.profiles li.gap { border-style: dashed; border-color: var(--muted); color: var(--ink-2); font-family: inherit;
+  background: repeating-linear-gradient(135deg, var(--grid) 0 4px, transparent 4px 8px); }
+.tablebox { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface);
+  margin-top: var(--s3); }
+.tablebox caption { text-align: left; padding: var(--s2) 10px; font-weight: 600; }
+.tablebox thead th { padding: 5px 10px; }
+.tablebox td.empty { color: var(--ink-2); }
 
 /* The Now row: four cells, the lead number the largest type on the page. */
 .now { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1px; background: var(--grid);
@@ -148,11 +189,15 @@ thead th:first-child { z-index: 3; }
 ul.definitions { color: var(--ink-2); font-size: var(--t-note); padding-left: 18px; margin: 0; max-width: 75ch; }
 ul.definitions b { color: var(--ink); font-weight: 600; }
 
+/* Below this width the seven presets would squeeze the status line. */
+@media (max-width: 1100px) {
+  .segments { display: none; }
+  #range-select { display: block; }
+}
 @media (max-width: 720px) {
   .bar { grid-template-columns: 1fr auto; }
   .status { grid-column: 1 / -1; grid-row: 2; }
-  .segments { display: none; }
-  #range-select { display: block; }
+  .range .custom .when { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   /* The served header's table links, after its divider, give way to the
      Usage band's; the saved page's header has room and keeps them. */
   nav .sep, nav .sep ~ .sub { display: none; }
@@ -169,7 +214,8 @@ ul.definitions b { color: var(--ink); font-weight: 600; }
   td.share { padding-bottom: 5px; }
 }
 @media (forced-colors: active) {
-  figure, .scroll, .now, .now .cell, .notice, .segments, .meter { border: 1px solid CanvasText; }
+  figure, .scroll, .tablebox, .charts, .now, .now .cell, .notice, .segments, .meter { border: 1px solid CanvasText; }
+  .range .custom { border: 1px solid ButtonText; }
   .dot, .verdict .dot { border: 1px solid CanvasText; forced-color-adjust: none; }
   .segments label:has(input:checked) { outline: 2px solid Highlight; outline-offset: -4px; }
   td.share::after { display: none; }

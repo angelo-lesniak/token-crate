@@ -23,7 +23,7 @@ SPEC = importlib.util.spec_from_file_location("collector", SOURCE_ROOT / "servic
 collector = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(collector)
 
-HEADER = ",".join(history.COLUMNS) + "\n"
+HEADER = ",".join(collector.COLUMNS) + "\n"
 TODAY = datetime.date(2026, 12, 7)
 MIDNIGHT = calendar.timegm(TODAY.timetuple())
 NOW = MIDNIGHT + 12 * 3600
@@ -82,7 +82,8 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(
             (answer["coverage"], answer["newest_t"], answer["gpu"], answer["profiles"]), (0, None, False, [])
         )
-        self.assertEqual(set(answer["series"]["generation"]), {None})
+        self.assertEqual(set(answer["series"]["generation_busy"]), {None})
+        self.assertEqual((answer["newest_profile"], answer["profile_table"], answer["takeaway"]), (None, [], ""))
         self.assertEqual(history.History(self.directory / "missing").answer("range=1h", NOW)["coverage"], 0)
 
     def test_buckets_aggregate_per_the_specification(self) -> None:
@@ -109,13 +110,8 @@ class HistoryTests(unittest.TestCase):
             first,
             {
                 "up": 1,
-                # (40*20 + 40*30 + 50*10) / 60, weighted by the tokens of each scrape.
-                "generation": 41.7,
-                "generation_max": 50.0,
+                # Tokens over llama's busy seconds; the speed gauges are not read.
                 "generation_busy": round(60 / 1.45, 1),
-                # (1000*100 + 500*50) / 150; the scrape without prompt tokens weighs nothing.
-                "prompt": 833.3,
-                "prompt_max": 1000.0,
                 "prompt_busy": 1000.0,
                 "generated_tokens": 60,
                 "prompt_tokens": 150,
@@ -141,11 +137,66 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(minute["profiles"], [[t0, t0 + 15, "a"], [t0 + 15, t0 + 25, "b"]])
         raw = self.history.answer(f"from={t0}&to={t0 + 60}", NOW)
         self.assertEqual(raw["series"]["generated_tokens"][:6], [None, 20, 30, None, 10, None])
-        self.assertEqual(raw["series"]["generation"][:5], [None, 40.0, 40.0, None, 50.0])
+        self.assertEqual(raw["series"]["generation_busy"][:5], [None, 40.0, 40.0, None, 50.0])
         self.assertEqual(raw["series"]["queued"][:5], [0, 1, 3, 0, 0])
         self.assertEqual(raw["profiles"], [[t0, t0 + 15, "a"], [t0 + 15, t0 + 25, "b"]])
         zoomed = self.history.answer(f"from={t0 + 12}&to={t0 + 22}", NOW)
         self.assertEqual(zoomed["profiles"], [[t0 + 10, t0 + 15, "a"], [t0 + 15, t0 + 22, "b"]])
+
+    def test_the_profiles_table_and_takeaway_come_from_each_profiles_own_minutes(self) -> None:
+        t0 = MIDNIGHT + 7200
+        lines, gen, prompt = [HEADER], 0, 0
+        # Profile a: 40 tokens/s in its first minute, 60 from its second on,
+        # with two requests queued from then on (110 s); b loads mid-minute
+        # at t0 + 170, so that minute counts for neither, and runs at 30.
+        for t in range(t0, t0 + 300, 5):
+            name = "a" if t < t0 + 170 else "b"
+            if t == t0 + 170:
+                gen = prompt = 0
+            speed = 30 if name == "b" else 40 if t < t0 + 60 else 60
+            index = (t - t0) // 5
+            gen += speed
+            prompt += 1000
+            queued = 2 if name == "a" and t >= t0 + 60 else 0
+            memory = 20000 if name == "a" else 18000
+            lines.append(line(t, name, (prompt, index * 0.5, gen, index), ("", ""), (1, queued), (memory, 32607, 300)))
+        write(self.directory, TODAY, "".join(lines), packed=False)
+        answer = self.history.answer(f"from={t0}&to={t0 + 3600}", NOW)
+        self.assertEqual(answer["newest_profile"], "b")
+        self.assertEqual(answer["profiles"], [[t0, t0 + 170, "a"], [t0 + 170, t0 + 300, "b"]])
+        self.assertEqual(
+            answer["profile_table"],
+            [
+                {
+                    "name": "a",
+                    "loaded_s": 170,
+                    "generated_tokens": 11 * 40 + 12 * 60,
+                    # Minute speeds weighted by busy seconds: 40 (11 s), 60 (12 s).
+                    "generation_p50": 60.0,
+                    "generation_p90": 60.0,
+                    "prompt_p50": 2000.0,
+                    "queued_s": 60,
+                    "gpu_memory_max_mib": 20000,
+                },
+                {
+                    "name": "b",
+                    "loaded_s": 130,
+                    "generated_tokens": 24 * 30,
+                    "generation_p50": 30.0,
+                    "generation_p90": 30.0,
+                    "prompt_p50": 2000.0,
+                    "queued_s": 0,
+                    "gpu_memory_max_mib": 18000,
+                },
+            ],
+        )
+        self.assertEqual(
+            answer["takeaway"],
+            "While a request ran, a generated 60 tokens/s (median) and b 30. Requests queued for 2 min in all; "
+            "GPU memory peaked at 19.5 of 31.8 GiB.",
+        )
+        # The same numbers at a preset's coarser buckets: the table reads minutes.
+        self.assertEqual(self.history.answer("range=24h", NOW)["profile_table"], answer["profile_table"])
 
     def test_spans_go_on_across_a_day_files_edge_but_not_across_an_unload(self) -> None:
         yesterday = TODAY - datetime.timedelta(days=1)
@@ -344,7 +395,7 @@ class HistoryTests(unittest.TestCase):
         self.assertLess(time.perf_counter() - started, 1.0)
         self.assertGreater(answer["coverage"], 0.98)
         self.assertEqual(answer["series"]["gpu_memory_mib"][-1], 21244)
-        self.assertEqual(answer["series"]["generation"][-1], 41.2)
+        self.assertEqual(answer["series"]["generation_busy"][-1], 40.0)
 
 
 if __name__ == "__main__":

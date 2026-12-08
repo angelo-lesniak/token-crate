@@ -13,10 +13,12 @@ configuration and numbers, with `</` escaped.
 The saved page is the Usage band alone. The served page (`Served`) puts a
 sticky header with the status line, the history range, and the band links
 above three bands: Now (the last 60 s of the metrics collector's samples
-and the verdict on the loaded profile), History (the selected range), and
-Usage. Its script reads `/history` and fetches the page again every 60 s
-to replace the Usage band and the verdict in place; the band's key tells it
-whether anything but the read time changed.
+and the verdict on the loaded profile), History (the selected range or a
+zoom: the server's takeaway, the profile band, five charts on one time
+axis, and the profiles of the range), and Usage. Its script reads
+`/history` and fetches the page again every 60 s to replace the Usage band
+and the verdict in place; the band's key tells it whether anything but the
+read time changed.
 """
 
 from __future__ import annotations
@@ -42,6 +44,25 @@ from .transcripts import Filter, Request, Session
 # How often the served page reads the transcripts again, in seconds.
 USAGE_SECONDS = 60
 RANGE_LABELS = {"15m": "15 min", "1h": "1 h", "6h": "6 h", "24h": "24 h", "7d": "7 d", "30d": "30 d", "90d": "90 d"}
+# The History band's charts, top to bottom: name, title, what a point
+# shows, plot height (px), and whether it needs a GPU reading.
+HISTORY_CHARTS = (
+    ("generation", "Generation speed, tokens/s", "while a request ran", 140, False),
+    ("prompt", "Prompt speed, tokens/s", "while a request ran", 90, False),
+    ("requests", "Requests running and queued", "highest per point · dashed: queued", 70, False),
+    ("memory", "GPU memory, GiB", "highest per point · dashed: installed", 80, True),
+    ("power", "GPU power, W", "average per point", 70, True),
+)
+PROFILE_COLUMNS = (
+    ("Profile", False),
+    ("Loaded", True),
+    ("Generated tokens", True),
+    ("Generation tokens/s p50", True),
+    ("p90", True),
+    ("Prompt tokens/s p50", True),
+    ("Queued", True),
+    ("GPU memory, highest (GiB)", True),
+)
 
 
 @dataclass(frozen=True)
@@ -253,7 +274,9 @@ def header(links: list[tuple[str, str]], served: Served | None) -> str:
         '<span id="status-text">Reading the newest samples…</span></p>\n'
         '<fieldset class="range" id="range"><legend>History range</legend>'
         f'<div class="segments">{radios}</div>'
-        f'<select id="range-select" aria-label="History range">{options}</select></fieldset>\n'
+        f'<select id="range-select" aria-label="History range">{options}</select>'
+        '<button type="button" class="custom" id="range-custom" hidden><span class="when"></span> '
+        '<span aria-hidden="true">×</span><span class="visually-hidden back"></span></button></fieldset>\n'
         '<nav aria-label="Sections"><a href="#now">Now</a><a href="#history" id="history-link">History</a>'
         f'<a href="#usage">Usage</a><span class="sep" aria-hidden="true"></span>{sub}</nav>\n'
         '</div></header>\n<div class="visually-hidden" role="status" id="announce"></div>'
@@ -285,18 +308,51 @@ def now_band(verdict_html: str, gpu: bool) -> str:
     )
 
 
-def history_band(range_name: str) -> str:
-    """The History band's frame: the range and its resolution, the line
-    the script fills with the range's coverage or its state, and the
-    notice for an error, with a Retry button."""
+def history_band(range_name: str, gpu: bool) -> str:
+    """The History band's frame: the range and its resolution, the
+    server's takeaway and the line with the range's coverage or its state,
+    the notice for an error with a Retry button, the cursor readout, the
+    profile band, the chart frames at their final heights (the GPU charts
+    hidden without a GPU), and the profiles table, which the script fills."""
+    shown = [chart for chart in HISTORY_CHARTS if gpu or not chart[4]]
+    # The last chart shown also holds the time axis (X_AXIS px in served.js).
+    axis = 42
+    plots = "".join(
+        f'<div class="chart" data-chart="{name}"{" data-gpu" if needs_gpu else ""}'
+        f'{" hidden" if needs_gpu and not gpu else ""}><div class="head"><b>{title}</b><span>{note}</span></div>'
+        f'<div class="plot" data-height="{height}" style="height: {height + (axis if name == shown[-1][0] else 0)}px" '
+        'aria-hidden="true"></div></div>'
+        for name, title, note, height, needs_gpu in HISTORY_CHARTS
+    )
+    columns = "".join(
+        '<th scope="col"'
+        + (' class="n"' if numeric else "")
+        + (" data-gpu" if "GPU" in label else "")
+        + (" hidden" if "GPU" in label and not gpu else "")
+        + f">{label}</th>"
+        for label, numeric in PROFILE_COLUMNS
+    )
     return (
         '<section class="band" id="history" aria-labelledby="history-h">\n'
         f'<h2 id="history-h" tabindex="-1">History <small id="history-scope">last {RANGE_LABELS[range_name]} · '
         f"{points_text(range_name)}</small></h2>\n"
+        '<p class="takeaway lead" id="history-takeaway"></p>\n'
         '<p class="takeaway" id="history-summary"></p>\n'
         '<p class="takeaway" id="history-gpu" hidden></p>\n'
         '<div class="notice" id="history-notice" hidden></div>\n'
-        '<div id="history-charts"></div>\n</section>'
+        '<div class="charts" id="history-charts" data-state="loading">\n'
+        '<p class="readout" id="history-readout" aria-live="off"></p>\n'
+        '<div class="chart"><div class="head"><b id="profile-band-h">Loaded profile</b>'
+        "<span>hatched: no samples (collector off or model server stopped)</span></div>"
+        '<ol class="profiles" id="profile-band" aria-labelledby="profile-band-h"></ol></div>\n'
+        '<div class="plots" id="history-plots" role="group" tabindex="0" aria-label="History charts; the arrow keys '
+        "move the readout across all of them, and dragging across a chart zooms; the Profiles table below carries "
+        f'the numbers">{plots}</div>\n'
+        "</div>\n"
+        '<div class="tablebox" role="region" tabindex="0" aria-labelledby="profiles-h">'
+        f'<table id="profile-table"><caption id="profiles-h">Profiles in the last {RANGE_LABELS[range_name]}</caption>'
+        f"<thead><tr>{columns}</tr></thead><tbody></tbody></table></div>\n"
+        "</section>"
     )
 
 
@@ -399,7 +455,8 @@ def html(
     usage, links = usage_band(sessions, selection, slots, served.loaded if served else None, served is not None)
     if served:
         verdict_html = verdict(sessions, slots, served.loaded, served.down)
-        bands = "\n".join((now_band(verdict_html, served.device == "nvidia"), history_band(served.range), usage))
+        gpu = served.device == "nvidia"
+        bands = "\n".join((now_band(verdict_html, gpu), history_band(served.range, gpu), usage))
         footer = ""
     else:
         bands = usage
