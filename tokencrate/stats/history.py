@@ -22,7 +22,9 @@ Speeds are llama.cpp's token counters over its own busy seconds
 gauges reset on every `/metrics` read, so a second reader would skew them.
 A bucket or minute with under MIN_BUSY_S busy seconds has no speed (null).
 A profile's row is read from the 1-minute rollups of the minutes that saw
-that profile alone (a minute with a profile switch counts for neither);
+that profile and no other (a minute with a switch between two profiles
+counts for neither; samples without a profile, as before a load, do not
+split a minute);
 its speed percentiles weigh each minute by its busy seconds. A range read
 from raw samples (bucket under a minute) rolls up only the samples inside
 it, so a range's edge minutes count for their part alone.
@@ -169,8 +171,8 @@ class Day:
         self.newest: int | None = None
         self.newest_profile: str | None = None
         # Each minute's profile as an index into `names`, or one of NO_SAMPLE,
-        # NO_PROFILE, and MIXED (samples of more than one profile, or of one
-        # and of none).
+        # NO_PROFILE (samples of none only), and MIXED (samples of more than
+        # one profile); `joined` merges a sample's tag in.
         self.names: list[str] = []
         self.tags = array("h", [NO_SAMPLE]) * (DAY // 60)
         self.times: array | None = array("q") if raw else None
@@ -251,10 +253,7 @@ class Day:
         minute = (t - self.start) // 60
         merge(self.minutes, minute * SLOTS, slots, 0)
         tag = self.tag(profile)
-        if self.tags[minute] == NO_SAMPLE:
-            self.tags[minute] = tag
-        elif self.tags[minute] != tag:
-            self.tags[minute] = MIXED
+        self.tags[minute] = joined(self.tags[minute], tag)
         merge(self.tens, (t - self.start) // 600 * SLOTS, slots, 0)
         if self.raw is not None:
             self.times.append(t)
@@ -288,6 +287,16 @@ class Day:
 
     def profile_spans(self) -> list[list]:
         return [list(span) for span in self.spans] + ([self.ended(self.open)] if self.open else [])
+
+
+def joined(tag: int, new: int) -> int:
+    """A minute's tag after one more sample's: a profile's samples and
+    samples without a profile make that profile's minute (no counter delta
+    is taken across them, so the minute's tokens are the profile's); two
+    profiles make it MIXED."""
+    if tag in (NO_SAMPLE, NO_PROFILE):
+        return new
+    return tag if new in (tag, NO_PROFILE) else MIXED
 
 
 def day_start(name: str) -> int | None:
@@ -593,8 +602,8 @@ def minutes_in(day: Day, first: int, stop: int, raw: bool):
             entry = rolled.get(minute)
             if entry is None:
                 entry = rolled[minute] = [tag, array("d", EMPTY)]
-            elif entry[0] != tag:
-                entry[0] = MIXED
+            else:
+                entry[0] = joined(entry[0], tag)
             merge(entry[1], 0, day.raw, index * SLOTS)
     for minute in sorted(rolled):
         yield rolled[minute][0], rolled[minute][1], 0
@@ -605,7 +614,7 @@ def profile_table(days: list[Day], first: int, stop: int, profiles: list[list], 
     first: time loaded (from the spans), tokens generated, generation speed
     p50 and p90, prompt speed p50, the time requests queued, the highest
     GPU memory, and the draft acceptance, from the minutes that saw that
-    profile alone (`minutes_in`)."""
+    profile and no other (`minutes_in`, `joined`)."""
     rows: dict[str, dict] = {}
     for start, end, name in profiles:
         row = rows.setdefault(

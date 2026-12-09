@@ -285,6 +285,28 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual([value for value in minute["series"]["draft_acceptance"] if value is not None], [0.833])
         self.assertEqual(minute["profile_table"], raw["profile_table"])
 
+    def test_samples_without_a_profile_leave_a_minute_to_the_profile_beside_them(self) -> None:
+        t0 = MIDNIGHT + 3600
+        # `up` with no profile loaded for 30 s, then a request loads m and
+        # generates 80 tokens at 40 tokens/s in that minute; in the next, m
+        # unloads at t0 + 90 and n loads at t0 + 110, so that minute counts
+        # for neither; n generates 180 tokens at 30 tokens/s in the third.
+        lines = [HEADER] + [line(t, "") for t in range(t0, t0 + 30, 5)]
+        lines += [line(t, "m", (0, 0, (t - t0 - 30) * 4, (t - t0 - 30) / 10)) for t in range(t0 + 30, t0 + 55, 5)]
+        lines += [
+            line(t, "m", (0, 0, 80 + (t - t0 - 60) * 2, 2 + (t - t0 - 60) / 20)) for t in range(t0 + 60, t0 + 90, 5)
+        ]
+        lines += [line(t, "") for t in range(t0 + 90, t0 + 110, 5)]
+        lines += [line(t, "n", (0, 0, (t - t0 - 110) * 3, (t - t0 - 110) / 10)) for t in range(t0 + 110, t0 + 180, 5)]
+        write(self.directory, TODAY, "".join(lines), packed=False)
+        for query in (f"from={t0}&to={t0 + 180}", "range=24h", f"from={t0}&to={t0 + 59}"):
+            rows = {
+                row["name"]: (row["generated_tokens"], row["generation_p50"])
+                for row in self.history.answer(query, NOW)["profile_table"]
+            }
+            expected = {"m": (80, 40.0)} if query.endswith("59") else {"m": (80, 40.0), "n": (180, 30.0)}
+            self.assertEqual(rows, expected, query)
+
     def test_the_profiles_table_of_a_short_zoom_counts_only_its_samples(self) -> None:
         t0 = MIDNIGHT + 3600
         body = "".join(line(t, "m", (0, 0, (t - t0) * 2, (t - t0) / 10)) for t in range(t0, t0 + 300, 5))

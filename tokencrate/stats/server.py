@@ -34,13 +34,15 @@ FRESH_SECONDS = 6 * SAMPLE_INTERVAL
 
 def loaded_profile(settings: Settings, history: History, now: float) -> tuple[str | None, bool]:
     """The profile the verdict judges and whether the model server is
-    down: the newest collector sample's when it is fresh, else what one
-    `GET /models` reports (the router holds one loaded model; the first
-    valid name by order if it ever reports several)."""
+    down: the newest collector sample's when it is fresh and the collector
+    is switched on (switched off, a young sample is the last one before
+    `down`), else what one `GET /models` reports (the router holds one
+    loaded model; the first valid name by order if it ever reports
+    several)."""
     recent = history.answer(f"since={int(now) - FRESH_SECONDS}", now)
     newest = recent["newest_t"]
     ups = [up for up in recent["series"]["up"] if up is not None]
-    if newest is not None and now - newest <= FRESH_SECONDS and ups:
+    if settings.dashboard and newest is not None and now - newest <= FRESH_SECONDS and ups:
         return recent["newest_profile"], not ups[-1]
     states = model_states(settings)
     if states is None:

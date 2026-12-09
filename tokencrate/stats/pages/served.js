@@ -319,7 +319,7 @@
   var askedFor = null;
   function judgeAgain(kind, profile) {
     var seen = kind === "normal" || kind === "first" ? "profile:" + profile :
-      kind === "idle" ? "none" : kind === "down" || kind === "stopped" ? "down" : null;
+      kind === "idle" ? "none" : kind === "down" || kind === "starting" || kind === "stopped" ? "down" : null;
     var verdict = byId("verdict");
     if (seen === null || !verdict || seen === verdict.getAttribute("data-judged")) { askedFor = null; return; }
     if (seen === askedFor) { return; }
@@ -327,22 +327,45 @@
     usageLoop.now();
   }
 
+  // Whether the router has not answered since the collector's samples in
+  // the window began: none of the newest stretch of samples is up, and the
+  // stretch starts after a gap (a one-bucket hole is a late sample).
+  function startedDown(data, filled) {
+    for (var i = filled.length - 1; i >= 0; i -= 1) {
+      if (data.series.up[filled[i]]) { return false; }
+      if (i > 0 && filled[i] - filled[i - 1] > 2) { return true; }
+    }
+    return filled[0] > 1;
+  }
+
+  // The Now band's state from the window's samples: waiting, off,
+  // stopped, starting, down, idle, first, or normal. With the collector
+  // switched off, the newest sample is the last one it wrote before
+  // `down`, however young, unless it is newer than the one the page first
+  // read (`moved`): then a collector runs after all.
+  function nowKind(data, filled, moved) {
+    var newest = data.newest_t;
+    var last = filled.length ? filled[filled.length - 1] : -1;
+    if (newest === null) { return collector ? "waiting" : "off"; }
+    if ((!collector && !moved) || data.to - newest > STALE || last < 0) { return collector ? "stopped" : "off"; }
+    if (!data.series.up[last]) { return startedDown(data, filled) ? "starting" : "down"; }
+    if (!loadedProfile(data)) { return "idle"; }
+    return filled.length < 2 ? "first" : "normal";
+  }
+
   var UP = ["code", "bash bin/tokencrate up"];
+  var LOGS = ["code", "bash bin/tokencrate logs"];
+  var firstNewest;
   function renderNow(data) {
     noteGpu(data);
     var newest = data.newest_t;
+    if (firstNewest === undefined) { firstNewest = newest; }
     var filled = filledIndexes(data);
     noteFirst(data, filled);
     var last = filled.length ? filled[filled.length - 1] : -1;
     var age = newest === null ? null : data.to - newest;
     var profile = loadedProfile(data);
-    var kind;
-    if (newest === null) { kind = collector ? "waiting" : "off"; }
-    else if (age > STALE || last < 0) { kind = collector ? "stopped" : "off"; }
-    else if (!data.series.up[last]) { kind = "down"; }
-    else if (!profile) { kind = "idle"; }
-    else if (filled.length < 2) { kind = "first"; }
-    else { kind = "normal"; }
+    var kind = nowKind(data, filled, newest !== firstNewest);
     showHistory(newest !== null);
     cells.hidden = kind !== "normal";
     nowNotice.hidden = kind === "normal";
@@ -369,11 +392,17 @@
         "The model server is stopped, and the collector with it. ", UP,
         " starts both; the history up to " + when(newest) + " stays below."
       ]);
+    } else if (kind === "starting") {
+      setStatus("starting", ["Model server starting" + since]);
+      notice(nowNotice, "The model server is starting.", [
+        "The collector runs; the router does not answer ", ["code", "/models"],
+        " yet. The numbers appear once it does; ", LOGS, " shows its progress."
+      ]);
     } else if (kind === "down") {
       setStatus("down", ["Model server not answering" + since]);
       notice(nowNotice, "The model server does not answer.", [
         "The collector runs, but the router does not answer ", ["code", "/models"], "; it may still be starting. ",
-        ["code", "bash bin/tokencrate logs"], " shows why."
+        LOGS, " shows why."
       ]);
     } else if (kind === "idle") {
       setStatus("idle", ["No profile loaded" + since]);

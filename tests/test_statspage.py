@@ -535,6 +535,60 @@ class HistoryAxisTests(unittest.TestCase):
         self.assertEqual(axes[7], {"step": 10, "top": 40})  # generation at 35 tokens/s: 0 to 40
 
 
+@unittest.skipUnless(shutil.which("node"), "node is required to run the Now state")
+class NowStateTests(unittest.TestCase):
+    def kinds(self, cases: list[tuple[bool, list, str | None, bool]]) -> list[str]:
+        # served.js's nowKind and startedDown are pure given the collector
+        # flag, STALE, and loadedProfile, so they run alone under node.
+        source = statspage.asset("served.js")
+        found = [
+            re.search(rf"\n  function {name}\(.*?\n  }}\n", source, re.DOTALL)
+            for name in ("startedDown", "nowKind", "loadedProfile")
+        ]
+        assert all(found), "served.js lacks startedDown, nowKind, or loadedProfile"
+        to = 1_800_000_000
+        datas = []
+        for collector, ups, profile, moved in cases:
+            filled = [index for index, up in enumerate(ups) if up is not None]
+            newest = to - 5 * (len(ups) - 1 - filled[-1]) if filled else None
+            data = {"to": to, "newest_t": newest, "newest_profile": profile, "series": {"up": ups}}
+            datas.append([collector, data, filled, moved])
+        driver = (
+            "var STALE = 30, collector;"
+            + "".join(match.group(0) for match in found)
+            + f"console.log(JSON.stringify({json.dumps(datas)}.map((c) => {{ collector = c[0]; "
+            "return nowKind(c[1], c[2], c[3]); })));"
+        )
+        run = subprocess.run(["node", "-e", driver], capture_output=True, text=True, check=True, timeout=60)
+        return json.loads(run.stdout)
+
+    def test_the_now_state_tells_a_starting_router_and_a_switched_off_collector(self) -> None:
+        empty = [None] * 13
+        cases = {
+            # LLM_DASHBOARD=false and `up`: the last sample before `down`,
+            # 25 s old, is no profile loaded now ...
+            "off": (False, [1] * 8 + [None] * 5, "ci-small", False),
+            # ... unless a newer sample came since the first read.
+            "normal": (False, [1] * 13, "ci-small", True),
+            # The collector's first samples after `up`, the router not yet up.
+            "starting": (True, empty[:11] + [0, 0], None, False),
+            # A restart inside the window: the samples before the gap were up.
+            "starting again": (True, [1, 1, 1, 1, None, None, None, None, None, None, 0, 0, 0], None, False),
+            # A router that stopped answering while the collector ran.
+            "down": (True, [1] * 10 + [0] * 3, "ci-small", False),
+            "down with a late sample": (True, [1] * 9 + [None, 0, 0, 0], "ci-small", False),
+            "down all window": (True, [0] * 13, None, False),
+            "waiting": (True, empty, None, False),
+            "idle": (True, [1] * 13, None, False),
+            "first": (True, empty[:12] + [1], "ci-small", False),
+            "stopped": (True, [1] * 5 + [None] * 8, "ci-small", False),
+        }
+        kinds = self.kinds(list(cases.values()))
+        for (name, case), kind in zip(cases.items(), kinds, strict=True):
+            with self.subTest(name):
+                self.assertEqual(kind, name.split(" ")[0], case)
+
+
 class StatsServeTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = TemporaryDirectory(prefix="tokencrate-stats-")
@@ -636,6 +690,18 @@ class StatsServeTests(unittest.TestCase):
         self.assertEqual(self.router.asked, ["/models"])
         self.router.close()
         self.assertIn("Model server not reachable; the Profile fit table", self.fetch("/")[1])
+
+    def test_with_the_collector_off_a_young_sample_leaves_the_verdict_to_the_router(self) -> None:
+        # The last sample before `down`, read after an `up` with
+        # LLM_DASHBOARD=false: the router, not the sample, says what is loaded.
+        now = int(time.time())
+        self.settings.values["LLM_DASHBOARD"] = "false"
+        self.router.loaded = None
+        write_samples(self.settings.metrics_dir, [(now - 30, 1, "ci-small"), (now - 25, 1, "ci-small")])
+        body = self.fetch("/")[1]
+        self.assertIn('data-collector="0"', body)
+        self.assertIn('data-judged="none"><span class="dot" aria-hidden="true"></span>No profile loaded; the', body)
+        self.assertEqual(self.router.asked, ["/models"])
 
     def test_history_answers_json_of_numbers_and_profile_names_on_the_same_names_only(self) -> None:
         now = int(time.time()) // 5 * 5
