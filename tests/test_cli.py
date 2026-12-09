@@ -13,9 +13,10 @@ import sys
 import tomllib
 import unittest
 import urllib.parse
+from pathlib import Path
 
 from tests.support import SOURCE_ROOT, Scratch, free_port, shipped
-from tokencrate import TokenCrateError, cli, env, profiles
+from tokencrate import TokenCrateError, agenthome, cli, env, profiles
 
 # The build-gate messages name the pinned build, which moves with every
 # llama.cpp upgrade; read it from the file the scratch checkout copies.
@@ -414,6 +415,28 @@ class CliTests(unittest.TestCase):
             "--profile",
             "qwen3.8-27b-q4-mtp-2x128k",
         )
+
+    def test_a_learned_allowlist_is_written_from_the_log_and_a_start_takes_it(self) -> None:
+        project = os.path.realpath(self.scratch.project)
+        logs = self.scratch.storage / "agents" / "egress" / agenthome.agent_home_name(Path(project))
+        logs.mkdir(parents=True)
+        line = '{{"time":"1796766298.465","method":"CONNECT","host":"{}","port":"443","status":"{}","result":"{}"}}\n'
+        (logs / "agent-0123456789ab.jsonl").write_text(
+            line.format("example.com", "200", "TCP_TUNNEL") + line.format("localtest.me", "403", "TCP_DENIED")
+        )
+        learn = ("allowlists", "learn", "mine", "--dir", project)
+        written = self.succeed(*learn, PATH=self.scratch.tools)
+        self.assertIn(f"Read {logs / 'agent-0123456789ab.jsonl'}.", written)
+        path = self.scratch.root / "local" / "allowlists" / "mine.toml"
+        self.assertIn(f"Wrote {path}: 1 host(s), class full (equivalent to full egress)", written)
+        self.assertIn("Review it before you use it", written)
+        self.expect_failure("local/allowlists/mine.toml exists; --replace overwrites it", *learn)
+        self.succeed(*learn, "--replace", "--since", "2026-01-01")
+        self.expect_failure("is a shipped allowlist", "allowlists", "learn", "github", "--dir", project)
+        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
+        start = ("agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--features", "", "--dir", project)
+        session = self.succeed(*start, "--egress", "mine", "--", "--help", FAKE_ENGINE_LLAMA_RUNNING="true")
+        self.assertIn("  mine: example.com - equivalent to full egress", session)
 
     def test_agent_session_joins_the_internal_network_unless_egress_is_requested(self) -> None:
         project = str(self.scratch.project)
@@ -1154,7 +1177,7 @@ class CommandTableTests(unittest.TestCase):
             ("stats", "--profile", "--profile is only valid with doctor, smoke, agent, or ui"),
             ("stats", "--profiles", "--profiles is only valid with bench"),
             ("bench", "--serve", "--serve is only valid with stats"),
-            ("bench", "--since", "--since is only valid with stats or transcripts"),
+            ("bench", "--since", "--since is only valid with stats, transcripts, or allowlists learn"),
             ("up", "--verify", "--verify is only valid with weights status"),
             ("stats", "--port", "--port applies to stats --serve"),
             ("smoke", "--features", "--features applies to smoke --agent"),

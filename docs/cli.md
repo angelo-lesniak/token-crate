@@ -486,13 +486,37 @@ skills it names, then the current `LLM_FEATURES`.
 
 ```text
 bin/tokencrate allowlists list
+bin/tokencrate allowlists learn <name> [--dir path] [--since when] [--replace]
 ```
 
-Prints every allowlist under `config/allowlists` and `local/allowlists`
-(marked `[local]`) with its class, description, hosts, and denied hosts.
-[Allowlists](privacy.md#allowlists) says what a class means and how to
-write a list; `--egress` and `--cloud` name lists for one start
-([`agent`](#agent)).
+`list` prints every allowlist under `config/allowlists` and
+`local/allowlists` (marked `[local]`) with its class, description, hosts,
+and denied hosts. [Allowlists](privacy.md#allowlists) says what a class
+means and how to write a list; `--egress` and `--cloud` name lists for
+one start ([`agent`](#agent)).
+
+`learn` writes `local/allowlists/<name>.toml` (mode `0600`) from the
+[session proxy](privacy.md#session-proxy) log of a session in the
+current directory, or in the project that `--dir` names, also a deleted
+one. It reads the newest log that holds a request; `--since`, given as
+for [`stats --since`](#stats), reads every log with a request at or after
+the cutoff instead. Run it after a session started with `--egress
+report`, which reaches every host it needs. The list holds each host
+that answered with a `2xx` or `3xx` status, with class `full`.
+Comments in the file name the hosts it leaves out: the ones the proxy
+refused, the ones that answered only with an error or not at all, and
+addresses and local names. The command prints the class and asks you
+to review the file before you start with `--egress <name>`.
+
+`learn` refuses a name that a list cannot have, the name of a shipped
+list, and a log with no host to list. It does not overwrite a private
+list unless you give `--replace`.
+
+```bash
+bash bin/tokencrate agent pi --egress report --dir ~/src/my-project
+bash bin/tokencrate allowlists learn my-project --dir ~/src/my-project
+bash bin/tokencrate agent pi --egress my-project --dir ~/src/my-project
+```
 
 ## ui
 

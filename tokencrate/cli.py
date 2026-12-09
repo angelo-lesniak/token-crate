@@ -575,6 +575,26 @@ def cmd_allowlists_list(context: Context, _options: Options, _names: list[str]) 
     )
 
 
+def cmd_allowlists_learn(context: Context, options: Options, names: list[str]) -> None:
+    # Reads the proxy logs on the host, like stats: no engine or stack.
+    settings = context.settings
+    project = Path(os.path.realpath(options.get("--dir") or os.getcwd()))
+    since = stats.since_cutoff(options["--since"]).timestamp() if "--since" in options else None
+    learned = allowlists.learn(settings.root, settings.agents_dir, project, names[0], since, "--replace" in options)
+    entry = learned.entry
+    print(f"Read {', '.join(str(log) for log in learned.logs)}.")
+    if learned.skipped:
+        warn(f"{learned.skipped} line(s) of the log are not the proxy's format and were skipped")
+    print(
+        f"Wrote {learned.path}: {len(entry.hosts)} host(s), class {entry.kind} "
+        f"({allowlists.CLASSES[entry.kind]}); its comments name the hosts it left out."
+    )
+    print(
+        "Review it before you use it: remove every host the session should not reach, and set a narrower class "
+        f"only when it holds for every host. Then start with --egress {entry.name}."
+    )
+
+
 def cmd_ui_list(context: Context, _options: Options, _names: list[str]) -> None:
     uis.print_catalog(context.settings)
 
@@ -837,6 +857,15 @@ COMMANDS = (
         "List the allowlists --egress and --cloud name, with their hosts and class.",
         {},
         cmd_allowlists_list,
+    ),
+    Command(
+        "allowlists learn",
+        "<name> [--dir path] [--since when] [--replace]",
+        "Write local/allowlists/<name>.toml from the hosts a session in the current (or named) project reached, "
+        "read from its proxy log (the newest, or every log since a time); --replace overwrites a private list.",
+        {"--dir": DIRECTORY, "--since": SINCE, "--replace": SWITCH},
+        cmd_allowlists_learn,
+        arguments=(1, 1),
     ),
     Command(
         "ui",

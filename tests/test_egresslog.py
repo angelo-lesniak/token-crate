@@ -66,10 +66,14 @@ class EgressLogTests(unittest.TestCase):
 
     def test_a_connect_counts_its_tunnel_and_a_refusal_counts_against_its_host(self) -> None:
         tunnel, refused, answered = (egresslog.parse_line(line) for line in (TUNNEL, REFUSED, ANSWERED_403))
-        self.assertEqual(tunnel, egresslog.Entry(1796766298.465, "api.example.com", False, 3057, 5039))
-        self.assertEqual(refused, egresslog.Entry(1796766299.466, "iana.org", True, 57, 3380))
+        self.assertEqual(tunnel, egresslog.Entry(1796766298.465, "api.example.com", False, 3057, 5039, "200"))
+        self.assertEqual(refused, egresslog.Entry(1796766299.466, "iana.org", True, 57, 3380, "403"))
         # A 403 the host sent is an answer, not the proxy's refusal.
-        self.assertEqual(answered, egresslog.Entry(1796766300.069, "upload.example.com", False, 517, 881))
+        self.assertEqual(answered, egresslog.Entry(1796766300.069, "upload.example.com", False, 517, 881, "403"))
+        # Only a 2xx or 3xx answer serves; a refusal never does.
+        self.assertEqual((tunnel.served, refused.served, answered.served), (True, False, False))
+        self.assertTrue(egresslog.parse_line(entry(status="302", result="TCP_MISS")).served)
+        self.assertFalse(egresslog.parse_line(entry(status="-", result="NONE_NONE")).served)
         self.assertEqual(egresslog.parse_line(entry(sent="-", received="-")).sent, 0)
 
     def test_a_line_that_is_not_exactly_the_format_is_skipped(self) -> None:
@@ -121,6 +125,7 @@ class EgressLogTests(unittest.TestCase):
         self.assertEqual(summary.skipped, 2)
         self.assertEqual(summary.reached, {"api.example.com": 2 * (3057 + 5039), "upload.example.com": 517 + 881})
         self.assertEqual(summary.refused, {"iana.org": 2})
+        self.assertEqual(summary.served, {"api.example.com": 2})
         self.assertEqual(summary.sent, 2 * 3057 + 2 * 57 + 517)
         self.assertEqual(summary.received, 2 * 5039 + 2 * 3380 + 881)
         self.assertEqual((summary.first_at, summary.last_at), (1796766298.465, 1796766302.466))
@@ -131,7 +136,7 @@ class EgressLogTests(unittest.TestCase):
     def test_a_line_without_both_byte_fields_is_a_request_of_unknown_size(self) -> None:
         legacy = TUNNEL.replace(',"sent":"3057","received":"5039"', "")
         self.assertEqual(
-            egresslog.parse_line(legacy), egresslog.Entry(1796766298.465, "api.example.com", False, None, None)
+            egresslog.parse_line(legacy), egresslog.Entry(1796766298.465, "api.example.com", False, None, None, "200")
         )
         # A log written before the format had byte fields.
         old = self.write("ui-pi-web.jsonl", legacy, REFUSED.replace(',"sent":"57","received":"3380"', ""))

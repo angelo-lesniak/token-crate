@@ -4,12 +4,16 @@ value, and the session proxy's rendered configuration."""
 from __future__ import annotations
 
 import ipaddress
+import json
+import os
 import re
+import stat
 import unittest
 from pathlib import Path
 
 from tests.support import SOURCE_ROOT, Scratch
 from tokencrate import TokenCrateError, allowlists, features
+from tokencrate.agenthome import agent_home_name
 
 LIST = 'schema = 1\ndescription = "A list"\nclass = "{kind}"\nhosts = {hosts}\n'
 SQUID_CONF = "services/egress/squid.conf"
@@ -364,6 +368,129 @@ class AllowlistTests(unittest.TestCase):
         lines, warnings = allowlists.start_lines(allowlists.Policy("report"), log, "others share it")
         self.assertEqual(lines, [])
         self.assertTrue(warnings[0].endswith(f"logs each request's host to {log}; others share it."))
+
+
+def log_line(host: str, status: str = "200", result: str = "TCP_TUNNEL", at: str = "1796766298.465", **more) -> str:
+    """One line of the proxy's log; `sized=False` leaves out the byte
+    fields, as a log written before the format had them."""
+    sized = more.pop("sized", True)
+    fields = {"time": at, "method": "CONNECT", "host": host, "port": "443", "status": status, "result": result}
+    fields.update(more)
+    if sized:
+        fields.update(sent="57", received="39")
+    return json.dumps(fields, separators=(",", ":"))
+
+
+class LearnTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.scratch = Scratch()
+        self.addCleanup(self.scratch.close)
+        self.root = self.scratch.root
+        self.agents_dir = self.scratch.storage / "agents"
+        self.project = Path(os.path.realpath(self.scratch.project))
+        self.logs = self.agents_dir / "egress" / agent_home_name(self.project)
+
+    def log(self, *lines: str, session: str = "agent-0123456789ab") -> Path:
+        self.logs.mkdir(parents=True, exist_ok=True)
+        path = self.logs / f"{session}.jsonl"
+        path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+        return path
+
+    def learn(self, name: str = "learned", **options) -> allowlists.Learned:
+        return allowlists.learn(self.root, self.agents_dir, self.project, name, **options)
+
+    def test_hosts_that_answered_are_listed_and_the_rest_are_comments(self) -> None:
+        self.log(
+            log_line("example.com"),
+            log_line("example.com"),
+            # A plain request a host answered with a redirect.
+            log_line("Example.org", "301", "TCP_MISS", method="GET", port="80"),
+            # Refused by a rule; github.com once on a port, then served.
+            log_line("localtest.me", "403", "TCP_DENIED"),
+            log_line("1.1.1.1", "403", "TCP_DENIED"),
+            log_line("github.com", "403", "TCP_DENIED", port="22"),
+            log_line("github.com"),
+            # Answered with an error, or not at all.
+            log_line("missing.example.net", "404", "TCP_MISS", method="GET", port="80"),
+            log_line("down.example.net", "503", "TCP_TUNNEL"),
+            log_line("silent.example.net", "-", "NONE_NONE"),
+            # Served, but no name a list holds.
+            log_line("printer.local"),
+            log_line("under_score.example.com"),
+            "not a line",
+        )
+        learned = self.learn()
+        self.assertEqual(learned.entry.hosts, ("example.com", "example.org", "github.com"))
+        self.assertEqual(learned.entry.kind, "full")
+        self.assertEqual((learned.entry.origin, learned.skipped), ("local", 1))
+        self.assertEqual(learned.path, self.root / "local" / "allowlists" / "learned.toml")
+        self.assertEqual(stat.S_IMODE(learned.path.stat().st_mode), 0o600)
+        text = learned.path.read_text(encoding="utf-8")
+        self.assertIn("from agent-0123456789ab.jsonl.", text)
+        self.assertRegex(text, r'description = "Hosts that session agent-0123456789ab reached, learned on \d{4}-')
+        comments = text[text.index("]\n") :]
+        self.assertIn("# Refused by the proxy, so not listed:\n#   1.1.1.1\n#   localtest.me\n", comments)
+        self.assertIn(
+            "# Answered only with an error, or not at all, so not listed:\n"
+            "#   down.example.net\n#   missing.example.net\n#   silent.example.net\n",
+            comments,
+        )
+        self.assertIn("(an address or a local name), so not listed:\n#   printer.local\n#   under_score", comments)
+        self.assertNotIn("github.com", comments)
+        # The loader and a start take it like a list someone wrote.
+        self.assertIn("learned", allowlists.check(self.root))
+        policy = allowlists.resolve(self.root, "learned")
+        self.assertEqual((policy.mode, policy.hosts), ("filtered", learned.entry.hosts))
+
+    def test_a_log_written_before_the_byte_fields_is_learned_from_too(self) -> None:
+        self.log(log_line("pypi.org", sized=False), log_line("files.pythonhosted.org", "302", sized=False))
+        self.assertEqual(self.learn().entry.hosts, ("files.pythonhosted.org", "pypi.org"))
+
+    def test_the_newest_log_or_every_log_since_a_time(self) -> None:
+        self.log(log_line("old.example.com", at="1796766000.000"), session="agent-000000000001")
+        self.log(log_line("new.example.com", at="1796766900.000"), session="agent-000000000002")
+        # A log without a request is no session's.
+        self.log(session="agent-000000000003")
+        learned = self.learn()
+        self.assertEqual(learned.entry.hosts, ("new.example.com",))
+        self.assertEqual([log.name for log in learned.logs], ["agent-000000000002.jsonl"])
+        merged = self.learn("both", since=1796765000.0)
+        self.assertEqual(merged.entry.hosts, ("new.example.com", "old.example.com"))
+        self.assertIn('"Hosts that 2 sessions reached, learned on ', merged.path.read_text(encoding="utf-8"))
+        self.assertEqual(self.learn("late", since=1796766500.0).entry.hosts, ("new.example.com",))
+
+    def test_an_empty_log_or_one_with_nothing_served_is_refused(self) -> None:
+        with self.assertRaisesRegex(TokenCrateError, "no session proxy log of .* holds a request.*--egress report"):
+            self.learn()
+        self.log()
+        with self.assertRaisesRegex(TokenCrateError, "no session proxy log of .* holds a request"):
+            self.learn()
+        self.log(log_line("x.example.com", at="1796766000.000"))
+        with self.assertRaisesRegex(TokenCrateError, "holds a request at or after --since"):
+            self.learn(since=1796767000.0)
+        self.log(log_line("localtest.me", "403", "TCP_DENIED"), log_line("printer.local"))
+        with self.assertRaisesRegex(TokenCrateError, "no host in agent-0123456789ab.jsonl answered .* nothing to list"):
+            self.learn()
+        self.assertFalse((self.root / "local" / "allowlists" / "learned.toml").exists())
+
+    def test_a_name_the_loader_refuses_or_an_existing_list_is_refused(self) -> None:
+        self.log(log_line("example.com"))
+        for name, message in (
+            ("report", "reserved --egress value"),
+            ("all", "reserved --egress value"),
+            ("Bad", "is not an allowlist name"),
+            ("../x", "is not an allowlist name"),
+            ("coding", "is the name of a feature"),
+            ("github", "is a shipped allowlist"),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(TokenCrateError, message):
+                self.learn(name, replace=True)
+        path = self.learn("mine").path
+        path.write_text("# kept\n", encoding="utf-8")
+        with self.assertRaisesRegex(TokenCrateError, "local/allowlists/mine.toml exists; --replace overwrites it"):
+            self.learn("mine")
+        self.assertEqual(path.read_text(encoding="utf-8"), "# kept\n")
+        self.assertEqual(self.learn("mine", replace=True).entry.hosts, ("example.com",))
 
 
 if __name__ == "__main__":

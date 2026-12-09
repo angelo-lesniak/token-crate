@@ -6,8 +6,9 @@ request to `LLM_AGENTS_DIR/egress/<project>-<hash>/<session>.jsonl`
 log: the hosts the proxy forwarded to, the hosts it refused, and the bytes
 each way; `read_logs` does so for every log below the agents directory.
 The Usage band of the stats page (`stats` and `stats --serve`) shows
-them. Squid writes the file, but the hosts in it are whatever the
-session asked for, so a line is taken only when it holds exactly the
+them, and `allowlists learn` lists the hosts that answered. Squid writes
+the file, but the hosts in it are whatever the session asked for, so a
+line is taken only when it holds exactly the
 format's fields, each a string of the shape Squid prints; any other line is
 counted as skipped. A log written before the format had `sent` and
 `received` holds lines with neither: each is a request whose bytes are
@@ -59,21 +60,30 @@ SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 @dataclass(frozen=True)
 class Entry:
     """One forward request: when, which host, whether the proxy refused it,
-    and the bytes each way (None when the line has no byte fields)."""
+    the bytes each way (None when the line has no byte fields), and the
+    status Squid logged (`-` for none)."""
 
     time: float
     host: str
     refused: bool
     sent: int | None
     received: int | None
+    status: str = "-"
+
+    @property
+    def served(self) -> bool:
+        """Whether the host answered with success or a redirect: 2xx or
+        3xx (a CONNECT's 200 is the tunnel opening), and no refusal."""
+        return not self.refused and self.status[:1] in ("2", "3")
 
 
 @dataclass
 class Summary:
     """One session's log: its project and name, its first and last request
     (epoch seconds), the bytes through the proxy per host it forwarded to,
-    the refused requests per host, the totals, the requests whose bytes are
-    unknown (in neither total), and the lines skipped."""
+    the refused requests per host, the requests per host that were
+    `served`, the totals, the requests whose bytes are unknown (in neither
+    total), and the lines skipped."""
 
     project: str
     session: str
@@ -81,6 +91,7 @@ class Summary:
     last_at: float | None = None
     reached: Counter[str] = field(default_factory=Counter)
     refused: Counter[str] = field(default_factory=Counter)
+    served: Counter[str] = field(default_factory=Counter)
     sent: int = 0
     received: int = 0
     requests: int = 0
@@ -101,6 +112,8 @@ class Summary:
             self.refused[entry.host] += 1
         else:
             self.reached[entry.host] += (entry.sent or 0) + (entry.received or 0)
+            if entry.served:
+                self.served[entry.host] += 1
         self.sent += entry.sent or 0
         self.received += entry.received or 0
 
@@ -129,6 +142,7 @@ def parse_line(line: str) -> Entry | None:
         refused="DENIED" in value["result"],
         sent=byte_count(value.get("sent")),
         received=byte_count(value.get("received")),
+        status=value["status"],
     )
 
 
@@ -160,7 +174,12 @@ def read_from(
     if not project or not path.name.endswith(".jsonl") or not SESSION_RE.fullmatch(session):
         return None
     if previous:
-        summary = replace(previous[0], reached=Counter(previous[0].reached), refused=Counter(previous[0].refused))
+        summary = replace(
+            previous[0],
+            reached=Counter(previous[0].reached),
+            refused=Counter(previous[0].refused),
+            served=Counter(previous[0].served),
+        )
         offset = previous[1]
     else:
         summary, offset = Summary(project.group(1), session), 0

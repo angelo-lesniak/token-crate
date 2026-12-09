@@ -6,16 +6,23 @@ and `--cloud` take `report` (every host, logged) or a comma-separated list
 of allowlists, features (their `egress` key), and hosts; `resolve` turns
 that value into a `Policy`, and
 `session_conf` renders the part of the session proxy's Squid configuration
-(services/egress/squid.conf) that differs per session.
+(services/egress/squid.conf) that differs per session. `learn` writes a
+private list of the hosts a project's session reached, from its proxy log
+(`egresslog`).
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import TokenCrateError, features
+from . import TokenCrateError, egresslog, features
+from .agenthome import agent_home_name
+from .files import write_atomic
 from .names import description as read_description
 from .names import names_list, read_toml
 
@@ -344,3 +351,113 @@ def start_lines(policy: Policy, log: Path, peers: str = "") -> tuple[list[str], 
         else []
     )
     return lines, warnings
+
+
+# Names that only a local network or no network answers (RFC 6761, 6762,
+# 7686, 8375 under `arpa`, and the common `internal` and `lan`): a learned
+# list never holds them.
+LOCAL_SUFFIXES = ("localhost", "local", "internal", "lan", "arpa", "invalid", "test", "onion")
+# A log cannot show what a host accepts, so a learned list claims nothing
+# narrower (docs/privacy.md#allowlists).
+LEARNED_CLASS = "full"
+LEARNED_HEADER = f"""\
+# Written by `bin/tokencrate allowlists learn` from {{logs}}.
+# Review it before a start names it with --egress: remove every host the
+# session should not reach. A log cannot show what a host accepts, so the
+# class is {LEARNED_CLASS}; set downloads or uploads only when that holds for
+# every host (docs/privacy.md#allowlists).
+"""
+
+
+def local_name(name: str) -> bool:
+    return any(name == suffix or name.endswith(f".{suffix}") for suffix in LOCAL_SUFFIXES)
+
+
+def learned_document(summaries: list[egresslog.Summary]) -> str:
+    """The allowlist file of the hosts that answered the sessions of
+    `summaries` with 2xx or 3xx (`egresslog.Entry.served`), sorted, each
+    once, with class LEARNED_CLASS. Refused hosts, hosts that never
+    answered so, and names a list cannot hold (an address, a local name)
+    are comments only."""
+    served = sorted({name for summary in summaries for name in summary.served})
+    # A log's host has the shape of a name or an address; `*` is not in it.
+    hosts = [name for name in served if HOST_RE.fullmatch(name) and len(name) <= 253 and not local_name(name)]
+    logs = ", ".join(sorted(f"{summary.session}.jsonl" for summary in summaries))
+    if not hosts:
+        raise TokenCrateError(
+            f"no host in {logs} answered with success or a redirect, so there is nothing to list; start a session "
+            "with --egress report and let it reach the hosts it needs first"
+        )
+    sessions = f"session {summaries[0].session}" if len(summaries) == 1 else f"{len(summaries)} sessions"
+    description = f"Hosts that {sessions} reached, learned on {time.strftime('%Y-%m-%d')}"
+    lines = [
+        LEARNED_HEADER.format(logs=logs) + "schema = 1",
+        f"description = {json.dumps(description)}",
+        f'class = "{LEARNED_CLASS}"',
+        "hosts = [",
+        *(f"  {json.dumps(name)}," for name in hosts),
+        "]",
+    ]
+    refused = {name for summary in summaries for name in summary.refused}
+    reached = {name for summary in summaries for name in summary.reached}
+    for title, found in (
+        ("Refused by the proxy", refused - set(served)),
+        ("Answered only with an error, or not at all", reached - set(served)),
+        ("Not a name a list holds (an address or a local name)", set(served) - set(hosts)),
+    ):
+        if found:
+            lines += [f"# {title}, so not listed:", *(f"#   {name}" for name in sorted(found))]
+    return "\n".join(lines) + "\n"
+
+
+@dataclass(frozen=True)
+class Learned:
+    """What `learn` wrote: the file, the list as the loader reads it, the
+    logs it read, and their lines that were not the format's."""
+
+    path: Path
+    entry: Allowlist
+    logs: tuple[Path, ...]
+    skipped: int
+
+
+def learn(
+    root: Path, agents_dir: Path, project: Path, name: str, since: float | None = None, replace: bool = False
+) -> Learned:
+    """Write local/allowlists/<name>.toml (mode 0600) from the proxy logs
+    of the sessions in `project` (a resolved path): the newest log with a
+    request, or with `since` every log with a request at or after it. A
+    name the loader refuses, a shipped list's, and an existing private
+    list (unless `replace`) are refused before any log is read."""
+    if name in RESERVED:
+        raise TokenCrateError(f"{name} is a reserved --egress value; name the list something else")
+    if not LIST_NAME_RE.fullmatch(name):
+        raise TokenCrateError(f"{name!r} is not an allowlist name (lowercase letters, digits, -, and _)")
+    if features.entry_directories(root, name):
+        raise TokenCrateError(f"{name} is the name of a feature; name the list something else")
+    if (root / "config" / ALLOWLISTS_DIR / f"{name}.toml").exists():
+        raise TokenCrateError(f"{name} is a shipped allowlist (config/{ALLOWLISTS_DIR}); name the list something else")
+    path = root / "local" / ALLOWLISTS_DIR / f"{name}.toml"
+    if (path.exists() or path.is_symlink()) and not replace:
+        raise TokenCrateError(f"local/{ALLOWLISTS_DIR}/{name}.toml exists; --replace overwrites it")
+    directory = agents_dir / "egress" / agent_home_name(project)
+    resolved = Path(os.path.realpath(agents_dir))
+    found = []
+    for log in sorted(directory.glob("*.jsonl")):
+        summary = egresslog.read_log(log, resolved, since)
+        if summary and summary.requests:
+            found.append((log, summary))
+    if not found:
+        scope = " at or after --since" if since is not None else ""
+        raise TokenCrateError(
+            f"no session proxy log of {project} holds a request{scope} ({directory}); start a session there with "
+            "--egress report first"
+        )
+    if since is None:
+        found = [max(found, key=lambda item: item[1].last_at or 0)]
+    summaries = [summary for _, summary in found]
+    text = learned_document(summaries)
+    write_atomic(path, text, mode=0o600)
+    return Learned(
+        path, read_allowlist(path, "local"), tuple(log for log, _ in found), sum(s.skipped for s in summaries)
+    )

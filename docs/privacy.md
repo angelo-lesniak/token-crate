@@ -362,16 +362,16 @@ tunnel, the bytes are everything that passed through it each way. The
 log is `LLM_AGENTS_DIR/egress/<project>-<hash>/<session>.jsonl`, outside
 every agent mount; each terminal session writes its own file, and a
 browser UI appends to one across its launches. After a `report` session,
-the `host` values of its log are the hosts to choose an allowlist from.
+[`allowlists learn`](cli.md#allowlists) writes an allowlist from its log
+([Allowlists](#allowlists)).
 
 The hosts in a log are whatever the session asked for, so the Egress
 table of [`stats`](cli.md#stats) opens a log without following a link,
 only as a regular file below `LLM_AGENTS_DIR`, and counts a line only
 when it holds exactly the format's fields in the shapes Squid prints. A
-line with every field but the two byte counts counts as a request of
-unknown size: a session with only such lines shows its bytes as not
-recorded. A host the proxy forwarded
-to counts as reached whether or not it answered.
+line that lacks only the two byte counts is a request of unknown size: a
+session with only such lines shows its bytes as not recorded. A host the
+proxy forwarded to counts as reached whether or not it answered.
 
 The proxy holds no credentials: a `--cloud` session reads its keys from
 the keys file mounted into it ([Cloud
@@ -434,6 +434,15 @@ list of class `full`:
 A host that the `--egress` or `--cloud` value names itself has no class
 unless a selected list holds it; the start prints `unclassified (treat
 as equivalent to full egress)` for it.
+
+To write a private list from what a project's sessions use, start a
+session with `--egress report`, let it do its work, then run
+[`allowlists learn`](cli.md#allowlists). The list holds the hosts that
+answered through the proxy, with class `full`, because a log cannot show
+whether a host accepts uploads. Review it before a start names it:
+remove each host the session must not reach, and set a narrower class
+only when it holds for every host. A host the session did not reach in
+that run is refused later.
 
 ## Check the boundaries
 
