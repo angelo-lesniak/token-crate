@@ -7,6 +7,8 @@ import hashlib
 import http.client
 import json
 import re
+import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -487,6 +489,50 @@ class StatsPageTests(unittest.TestCase):
         identifiers = Template(statspage.asset("stats.html")).get_identifiers()
         slots = ["bands", "footer", "header", "script", "served", "style", "vendorscript", "vendorstyle"]
         self.assertEqual(sorted(identifiers), slots)
+
+
+@unittest.skipUnless(shutil.which("node"), "node is required to run the History y axis")
+class HistoryAxisTests(unittest.TestCase):
+    def y_axis(self, cases: list[tuple[float, bool, int]]) -> list[dict[str, float]]:
+        # served.js is one browser script; its yAxis function is pure, so it
+        # runs alone under node.
+        found = re.search(r"\n  function yAxis\(.*?\n  }\n", statspage.asset("served.js"), re.DOTALL)
+        assert found, "served.js has no yAxis function"
+        driver = found.group(0) + f"console.log(JSON.stringify({json.dumps(cases)}.map((c) => yAxis(...c))));"
+        run = subprocess.run(["node", "-e", driver], capture_output=True, text=True, check=True, timeout=60)
+        return json.loads(run.stdout)
+
+    def test_the_top_label_reaches_the_largest_value_in_whole_steps_for_counts(self) -> None:
+        cases = [
+            (3, True, 2),
+            (3, True, 4),
+            (7, True, 2),
+            (7, True, 4),
+            (1, True, 2),
+            (0, True, 2),
+            (2, True, 2),
+            (35, False, 4),
+            (479, False, 3),
+            (31.8, False, 2),
+            (0.9, False, 2),
+            (0.3, False, 4),
+            (0, False, 4),
+            (575, False, 2),
+            (2.2e9, False, 4),
+        ]
+        axes = self.y_axis(cases)
+        for (largest, whole, intervals), axis in zip(cases, axes, strict=True):
+            with self.subTest(largest=largest, whole=whole, intervals=intervals):
+                step, top = axis["step"], axis["top"]
+                self.assertGreaterEqual(top, largest)
+                self.assertLessEqual(round(top / step), intervals)
+                self.assertAlmostEqual(top / step, round(top / step))
+                # Whole steps for counts, one decimal at most otherwise.
+                self.assertAlmostEqual(step * (1 if whole else 10), round(step * (1 if whole else 10)))
+        self.assertEqual(axes[0], {"step": 2, "top": 4})  # requests at most 3 on the short chart: 0, 2, 4
+        self.assertEqual(axes[1], {"step": 1, "top": 3})
+        self.assertEqual(axes[3], {"step": 2, "top": 8})  # at most 7: never a 2.5 step
+        self.assertEqual(axes[7], {"step": 10, "top": 40})  # generation at 35 tokens/s: 0 to 40
 
 
 class StatsServeTests(unittest.TestCase):

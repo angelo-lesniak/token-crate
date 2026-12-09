@@ -525,13 +525,21 @@
     ctx.restore();
   }
 
-  // Three y splits at round numbers from zero; whole ones for counts.
-  function ySplits(u, whole) {
-    var max = u.scales.y.max;
-    var step = Math.pow(10, Math.floor(Math.log10(max / 2)));
-    if (whole) { step = Math.max(1, step); }
-    [1, 2, 2.5, 5, 10].some(function (factor) { if (step * factor * 2 >= max * 0.6) { step *= factor; return true; } return false; });
-    return [0, step, 2 * step].filter(function (value) { return value <= max; });
+  // The y labels: the smallest round step that reaches the largest value
+  // in at most `intervals` steps from zero, and the label at or above it.
+  // A count gets whole steps, any other value at most one decimal (the
+  // labels' format): 2.5 times a power of ten is a step from 25 for counts
+  // and from 2.5 otherwise.
+  function yAxis(max, whole, intervals) {
+    var top = max > 0 ? max : 1;
+    for (var power = Math.floor(Math.log10(top / intervals)) - 1; ; power += 1) {
+      var steps = [1, 2, 2.5, 5].map(function (factor) { return Number((factor * Math.pow(10, power)).toPrecision(12)); });
+      for (var i = 0; i < steps.length; i += 1) {
+        var step = steps[i], scaled = step * (whole ? 1 : 10);
+        if (Math.abs(scaled - Math.round(scaled)) > 1e-9 || step * intervals < top) { continue; }
+        return { step: step, top: Number((Math.ceil(top / step - 1e-9) * step).toPrecision(12)) };
+      }
+    }
   }
 
   function chartData(name, data) {
@@ -558,6 +566,10 @@
 
   function chartOptions(name, mount, last, colors) {
     var spec = SPECS[name];
+    // About 24 px per y step on the plot (the box less the padding), two
+    // to four steps; the range sets the steps, the splits read them.
+    var intervals = Math.max(2, Math.min(4, Math.floor((Number(mount.getAttribute("data-height")) - 18) / 24)));
+    var axis = null;
     return {
       width: Math.max(200, mount.clientWidth),
       height: mount.clientHeight,
@@ -567,14 +579,22 @@
       padding: [10, 24, 8, 0],
       cursor: { sync: { key: "tokencrate-history", setSeries: false }, y: false, points: { show: false },
         drag: { x: true, y: false, setScale: false, dist: 8 } },
-      scales: { y: { range: function (u, min, max) { return [0, max > 0 ? max * 1.1 : 1]; } } },
+      scales: { y: { range: function (u, min, max) {
+        axis = yAxis(max, spec.whole, intervals);
+        return [0, max > 0 ? Math.max(max * 1.1, axis.top) : axis.top];
+      } } },
       axes: [
         { stroke: colors.muted, font: AXIS_FONT, size: last ? X_AXIS : 0, gap: 4, ticks: { show: false },
           grid: { stroke: colors.grid, width: 1 },
           values: last ? undefined : function (u, splits) { return splits.map(function () { return ""; }); } },
         { stroke: colors.muted, font: AXIS_FONT, size: Y_AXIS, gap: 6, ticks: { show: false },
           grid: { stroke: colors.grid, width: 1 },
-          splits: function (u) { return ySplits(u, spec.whole); },
+          splits: function (u) {
+            if (!axis) { axis = yAxis(u.scales.y.max, spec.whole, intervals); }
+            var splits = [];
+            for (var i = 0; i * axis.step <= axis.top * (1 + 1e-9); i += 1) { splits.push(Number((i * axis.step).toPrecision(12))); }
+            return splits;
+          },
           values: function (u, splits) { return splits.map(function (value) { return compact.format(value); }); } }
       ],
       series: [{}].concat(spec.series.map(function (line) {

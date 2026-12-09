@@ -368,9 +368,9 @@ The hosts in a log are whatever the session asked for, so the Egress
 table of [`stats`](cli.md#stats) opens a log without following a link,
 only as a regular file below `LLM_AGENTS_DIR`, and counts a line only
 when it holds exactly the format's fields in the shapes Squid prints. A
-line with every field but the two byte counts, as an older TokenCrate
-wrote them, counts as a request of unknown size: a session with only
-such lines shows its bytes as not recorded. A host the proxy forwarded
+line with every field but the two byte counts counts as a request of
+unknown size: a session with only such lines shows its bytes as not
+recorded. A host the proxy forwarded
 to counts as reached whether or not it answered.
 
 The proxy holds no credentials: a `--cloud` session reads its keys from
