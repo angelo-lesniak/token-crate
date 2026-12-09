@@ -145,8 +145,9 @@ installed and its power draw. On `amd` and `cpu`, the history holds the
 model server's numbers only.
 
 Each sample is one line in `data/metrics/<YYYY-MM-DD>.csv` of its UTC
-date. A finished day is gzipped, and a day file more than 90 days old
-is deleted. The module docstring of
+date; a day with a model loaded on `nvidia` writes about 2 MB. A
+finished day is gzipped, and a day file more than 90 days old is
+deleted. The module docstring of
 [`collector.py`](../services/llama/collector.py) describes the columns.
 [Metrics directory](privacy.md#metrics-directory) says where the
 directory may lie and how the host reads it.

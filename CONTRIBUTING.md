@@ -303,7 +303,7 @@ against its reason.
   the proxy relays the model and the judge, so none shares a network
   with them. The proxy shares its network with its one session and that
   session's port forwarder, so it needs no token. A session costs one
-  more container, which held about 90 MB of memory in a long session.
+  more container, which held about 100 MB of memory in a long session.
   UIs share `ui` with their forwarders, the model, and the judge, so a
   UI with a route out gives every other running UI one
   ([Networks](docs/privacy.md#networks)). Reconsider if a session

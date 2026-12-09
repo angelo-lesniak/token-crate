@@ -11,17 +11,17 @@ on the date.
 | --- | --- | --- | --- |
 | [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-12-08 in strict mode | does not apply |
 | [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia` | 2026-12-08 | 2026-12-09, Engine 29.10.0 with Docker Compose 5.8.0 |
-| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-11-29 (driver 620.73.04, Podman 6.1.4): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, and `gpt-oss-20b-mxfp4` weights and the commit check; for every Qwen3.8-27B profile but `qwen3.8-27b-q3-32k`, an image request (refused by `qwen3.8-27b-q4-mtp-3x56k`) and `bench --long` with the GPU memory after each, also beside the judge service for the profiles sized for it, and a prompt that fills the default profile's slot; 2026-11-09 the built-in chat UI and the sessions across `down` and `up` | does not apply | does not apply |
+| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-12-09 (driver 620.73.04, Podman 6.2.1): the scripted part with the `qwen3.8-27b-ud-q4-k-xl` weights beside the judge service on `cpu`; 2026-11-29 (Podman 6.1.4): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, and `gpt-oss-20b-mxfp4` weights and the commit check; for every Qwen3.8-27B profile but `qwen3.8-27b-q3-32k`, an image request (refused by `qwen3.8-27b-q4-mtp-3x56k`) and `bench --long` with the GPU memory after each, also beside the judge service for the profiles sized for it, and a prompt that fills the default profile's slot; 2026-11-09 the built-in chat UI and the sessions across `down` and `up` | does not apply | does not apply |
 | [AMD iGPU (Vulkan)](#amd-device-check) | 2026-11-27 on a Radeon 610M (gfx1036): `doctor`, `up`, `smoke`, and `bench --long` for `gpt-oss-20b-igpu-32k`, and the judge service on `amd` beside the Qwen3.8-27B Q4 weights in one 128K slot on `nvidia`; also those on the 610M, with MTP drafts accepted and a correct answer to an image request | does not apply | does not apply |
 | [ROCm: build and start without a device](#amd-device-check) | 2026-11-27, with `doctor` and `up` refusing `LLM_AMD_BACKEND=rocm` on the Radeon 610M | does not apply (no room for the image) | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | not run: offline, with `--egress npm --publish 47001` and with `--egress report`, and for `judge` offline and with `--egress npm` through the judge relay; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view` | 2026-12-08 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py`; 2026-11-22 for `coding,guard,judge,roles,todo` | 2026-12-09 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py` |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-09 offline, with `--egress npm --publish 47001` and with `--egress report`, and for `judge` (`kev-4b` on `cpu`) offline and with `--egress npm`; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view` | 2026-12-08 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py`; 2026-11-22 for `coding,guard,judge,roles,todo` | 2026-12-09 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py` |
 | [Agent home check](#agent-home-check) | 2026-11-23 | 2026-12-08 | 2026-12-09 |
 | [Cross-project containment check](#cross-project-containment-check) | not run | 2026-12-08 | 2026-12-09 |
 | [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-12-08 | 2026-12-09 |
 | [Cloud check](#cloud-check) | not run | 2026-12-08, steps 1 to 3 and 5; step 4 not run (no real key) | 2026-12-09, steps 1 to 3 and 5; step 4 not run (no real key) |
 | [Cloud-only check](#cloud-only-check) | not run | 2026-12-08 | 2026-12-09 |
 | [Filtered egress check](#filtered-egress-check) | not run | 2026-12-08, without `--dns-log` and without the `CLOUD` check (no keys file) | 2026-12-09, without `--dns-log` and without the `CLOUD` check (no keys file) |
-| [Stats check](#stats-check) | not run | 2026-12-08 on `cpu` | 2026-12-09 on `cpu` |
+| [Stats check](#stats-check) | 2026-12-09 on `nvidia`: steps 1 and 3 without the `logs` and `400` checks, and step 7; steps 2 and 4 to 6 not run | 2026-12-08 on `cpu` | 2026-12-09 on `cpu` |
 
 Each run used the pins of its date.
 
@@ -50,8 +50,7 @@ No run covers:
   refusal of `up`, `agent`, and `ui` is untested, as is whether
   `llama-forward`, which `up` starts before llama, brings up the default
   network first on every host;
-- judgments through the session proxy's judge relay (the agent check
-  asks its `/health`); `web_search` through `search-providers`;
+- `web_search` through `search-providers`;
 - the effort pi sends on gpt-oss, whose profiles do not declare pi's
   seeded `xhigh`;
 - pi's project trust: that `defaultProjectTrust: ask` keeps a project's
@@ -69,7 +68,8 @@ No run covers:
 - the loop guard's thresholds and the `bash` time limit of `guard` in
   real sessions, the `mcp` feature with a server, and `roles` on a live
   cloud provider;
-- pi-web on Docker Engine;
+- pi-web in a browser on Docker Engine (the runs drove it through its
+  HTTP API);
 - `display view` on Docker Engine, and stopped with Ctrl-C at a
   terminal (the runs sent SIGTERM);
 - the `igpu` feature on Docker Engine, beside `odin`, on an AMD GPU
