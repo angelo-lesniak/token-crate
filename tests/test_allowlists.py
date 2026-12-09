@@ -416,6 +416,9 @@ class LearnTests(unittest.TestCase):
             log_line("silent.example.net", "-", "NONE_NONE"),
             # Served, but no name a list holds.
             log_line("printer.local"),
+            log_line("localhost.localdomain"),
+            log_line("nas.home.arpa"),
+            log_line("files.corp"),
             log_line("under_score.example.com"),
             "not a line",
         )
@@ -435,7 +438,11 @@ class LearnTests(unittest.TestCase):
             "#   down.example.net\n#   missing.example.net\n#   silent.example.net\n",
             comments,
         )
-        self.assertIn("(an address or a local name), so not listed:\n#   printer.local\n#   under_score", comments)
+        self.assertIn(
+            "(an address or a local name), so not listed:\n#   files.corp\n#   localhost.localdomain\n"
+            "#   nas.home.arpa\n#   printer.local\n#   under_score",
+            comments,
+        )
         self.assertNotIn("github.com", comments)
         # The loader and a start take it like a list someone wrote.
         self.assertIn("learned", allowlists.check(self.root))
@@ -479,12 +486,15 @@ class LearnTests(unittest.TestCase):
             ("report", "reserved --egress value"),
             ("all", "reserved --egress value"),
             ("Bad", "is not an allowlist name"),
+            ("a" * 65, "is not an allowlist name \\(up to 64 "),
+            ("a" * 300, "is not an allowlist name"),
             ("../x", "is not an allowlist name"),
             ("coding", "is the name of a feature"),
             ("github", "is a shipped allowlist"),
         ):
             with self.subTest(name=name), self.assertRaisesRegex(TokenCrateError, message):
                 self.learn(name, replace=True)
+        self.assertEqual(self.learn("a" * 64).entry.name, "a" * 64)
         path = self.learn("mine").path
         path.write_text("# kept\n", encoding="utf-8")
         with self.assertRaisesRegex(TokenCrateError, "local/allowlists/mine.toml exists; --replace overwrites it"):

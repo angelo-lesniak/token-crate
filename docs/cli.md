@@ -501,7 +501,8 @@ current directory, or in the project that `--dir` names, also a deleted
 one. It reads the newest log that holds a request; `--since`, given as
 for [`stats --since`](#stats), reads every log with a request at or after
 the cutoff instead. Run it after a session started with `--egress
-report`, which reaches every host it needs. The list holds each host
+report`, which reaches every public host name on ports 443 and 80
+([Egress](privacy.md#egress)). The list holds each host
 that answered with a `2xx` or `3xx` status, with class `full`.
 Comments in the file name the hosts it leaves out: the ones the proxy
 refused, the ones that answered only with an error or not at all, and

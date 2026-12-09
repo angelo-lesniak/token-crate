@@ -353,10 +353,14 @@ def start_lines(policy: Policy, log: Path, peers: str = "") -> tuple[list[str], 
     return lines, warnings
 
 
-# Names that only a local network or no network answers (RFC 6761, 6762,
-# 7686, 8375 under `arpa`, and the common `internal` and `lan`): a learned
-# list never holds them.
-LOCAL_SUFFIXES = ("localhost", "local", "internal", "lan", "arpa", "invalid", "test", "onion")
+# Names that only a local network or no network answers (RFC 6761, 6762
+# with the private suffixes its appendix G names, 7686, 8375's home.arpa
+# under `arpa`, and `localdomain`): a learned list never holds them.
+LOCAL_SUFFIXES = ("localhost", "localdomain", "local", "internal", "intranet", "private", "corp", "home", "lan")
+LOCAL_SUFFIXES += ("arpa", "invalid", "test", "onion")
+# The longest name `learn` writes: local/allowlists/<name>.toml stays far
+# below a file system's 255-byte name limit.
+LEARNED_NAME_LIMIT = 64
 # A log cannot show what a host accepts, so a learned list claims nothing
 # narrower (docs/privacy.md#allowlists).
 LEARNED_CLASS = "full"
@@ -431,8 +435,10 @@ def learn(
     list (unless `replace`) are refused before any log is read."""
     if name in RESERVED:
         raise TokenCrateError(f"{name} is a reserved --egress value; name the list something else")
-    if not LIST_NAME_RE.fullmatch(name):
-        raise TokenCrateError(f"{name!r} is not an allowlist name (lowercase letters, digits, -, and _)")
+    if not LIST_NAME_RE.fullmatch(name) or len(name) > LEARNED_NAME_LIMIT:
+        raise TokenCrateError(
+            f"{name!r} is not an allowlist name (up to {LEARNED_NAME_LIMIT} lowercase letters, digits, -, and _)"
+        )
     if features.entry_directories(root, name):
         raise TokenCrateError(f"{name} is the name of a feature; name the list something else")
     if (root / "config" / ALLOWLISTS_DIR / f"{name}.toml").exists():
