@@ -542,6 +542,16 @@
     }));
   }
 
+  // A point with no filled neighbour has no line to draw: a dot marks it.
+  function isolated(u, index) {
+    var values = u.data[index];
+    var found = [];
+    values.forEach(function (value, i) {
+      if (value != null && values[i - 1] == null && values[i + 1] == null) { found.push(i); }
+    });
+    return found.length ? found : null;
+  }
+
   function visibleCharts() {
     return Array.prototype.filter.call(plotsGroup.querySelectorAll(".chart"), function (box) { return !box.hidden; });
   }
@@ -569,7 +579,8 @@
       ],
       series: [{}].concat(spec.series.map(function (line) {
         return { label: line[1], stroke: colors[line[2]], width: line[3] ? 1.5 : 2, dash: line[3] || undefined,
-          paths: line[4] ? uPlot.paths.stepped({ align: 1 }) : undefined, points: { show: false }, spanGaps: false };
+          paths: line[4] ? uPlot.paths.stepped({ align: 1 }) : undefined, spanGaps: false,
+          points: { show: false, filter: isolated, fill: colors[line[2]] } };
       })),
       hooks: { drawAxes: [drawGaps], setCursor: [onCursor], setSelect: [onSelect] }
     };
