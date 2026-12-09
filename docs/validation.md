@@ -20,8 +20,8 @@ on the date.
 | [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-12-08 | 2026-12-09 |
 | [Cloud check](#cloud-check) | not run | 2026-12-08, steps 1 to 3 and 5; step 4 not run (no real key) | 2026-12-09, steps 1 to 3 and 5; step 4 not run (no real key) |
 | [Cloud-only check](#cloud-only-check) | not run | 2026-12-08 | 2026-12-09 |
-| [Filtered egress check](#filtered-egress-check) | 2026-12-09, without `--dns-log` and with `--cloud-dummy` | 2026-12-08, without `--dns-log` and without the `CLOUD` check (no keys file) | 2026-12-09, without `--dns-log` and without the `CLOUD` check (no keys file) |
-| [Stats check](#stats-check) | 2026-12-09 on `nvidia`: steps 1 and 3 without the `logs` and `400` checks, and step 7; steps 2 and 4 to 6 not run | 2026-12-08 on `cpu` | 2026-12-09 on `cpu` |
+| [Filtered egress check](#filtered-egress-check) | 2026-12-09, without `--dns-log` and with `--cloud-dummy` | 2026-12-09, without `--dns-log` and without the `CLOUD` check (no keys file) | 2026-12-09, without `--dns-log` and without the `CLOUD` check (no keys file) |
+| [Stats check](#stats-check) | 2026-12-09 on `nvidia`: steps 1 and 3 without the `logs` and `400` checks, and step 7; steps 2 and 4 to 6 not run | 2026-12-09 on `cpu` | 2026-12-09 on `cpu` |
 
 Each run used the pins of its date.
 
