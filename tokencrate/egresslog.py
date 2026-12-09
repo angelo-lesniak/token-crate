@@ -9,7 +9,9 @@ The Usage band of the stats page (`stats` and `stats --serve`) shows
 them. Squid writes the file, but the hosts in it are whatever the
 session asked for, so a line is taken only when it holds exactly the
 format's fields, each a string of the shape Squid prints; any other line is
-counted as skipped. Each file is opened through
+counted as skipped. A log written before the format had `sent` and
+`received` holds lines with neither: each is a request whose bytes are
+unknown. Each file is opened through
 `stats.transcripts.open_transcript` (a regular file below the agents
 directory, nothing followed).
 """
@@ -32,6 +34,8 @@ from .stats.transcripts import open_transcript
 # a CONNECT, every byte the tunnel delivered). Squid 6.13 counts a tunnel's
 # bytes into both (tunnel.cc, TunnelStateData::Connection::dataSent).
 FIELDS = ("time", "method", "host", "port", "status", "result", "sent", "received")
+# A line of a log written before the format had the byte fields.
+UNSIZED_FIELDS = FIELDS[:6]
 # A log line is far shorter: no field holds a path, a query, or a header.
 LINE_LIMIT = 4096
 # Squid prints an empty value as `-`.
@@ -55,20 +59,21 @@ SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 @dataclass(frozen=True)
 class Entry:
     """One forward request: when, which host, whether the proxy refused it,
-    and the bytes each way."""
+    and the bytes each way (None when the line has no byte fields)."""
 
     time: float
     host: str
     refused: bool
-    sent: int
-    received: int
+    sent: int | None
+    received: int | None
 
 
 @dataclass
 class Summary:
     """One session's log: its project and name, its first and last request
     (epoch seconds), the bytes through the proxy per host it forwarded to,
-    the refused requests per host, the totals, and the lines skipped."""
+    the refused requests per host, the totals, the requests whose bytes are
+    unknown (in neither total), and the lines skipped."""
 
     project: str
     session: str
@@ -79,34 +84,42 @@ class Summary:
     sent: int = 0
     received: int = 0
     requests: int = 0
+    unsized: int = 0
     skipped: int = 0
+
+    @property
+    def sized(self) -> bool:
+        """Whether a request in the log has its bytes recorded."""
+        return self.requests > self.unsized
 
     def add(self, entry: Entry) -> None:
         self.requests += 1
+        self.unsized += entry.sent is None
         self.first_at = entry.time if self.first_at is None else min(self.first_at, entry.time)
         self.last_at = entry.time if self.last_at is None else max(self.last_at, entry.time)
         if entry.refused:
             self.refused[entry.host] += 1
         else:
-            self.reached[entry.host] += entry.sent + entry.received
-        self.sent += entry.sent
-        self.received += entry.received
+            self.reached[entry.host] += (entry.sent or 0) + (entry.received or 0)
+        self.sent += entry.sent or 0
+        self.received += entry.received or 0
 
 
 def parse_line(line: str) -> Entry | None:
     """One log line as an entry; None for anything but one JSON object with
-    exactly the format's fields in the shapes Squid prints. A request is
-    refused when Squid's result says so (TCP_DENIED: a rule refused it);
-    an answer the host gave, a 403 included, is a reached host's."""
+    exactly the format's fields, or all but both byte fields, in the shapes
+    Squid prints. A request is refused when Squid's result says so
+    (TCP_DENIED: a rule refused it); an answer the host gave, a 403
+    included, is a reached host's."""
     if len(line) > LINE_LIMIT:
         return None
     try:
         value = json.loads(line)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(value, dict) or set(value) != set(FIELDS):
+    if not isinstance(value, dict) or set(value) not in (set(FIELDS), set(UNSIZED_FIELDS)):
         return None
-    if not all(isinstance(value[name], str) and SHAPES[name].fullmatch(value[name]) for name in FIELDS):
+    if not all(isinstance(value[name], str) and SHAPES[name].fullmatch(value[name]) for name in value):
         return None
     if value["host"] == "-":
         return None
@@ -114,9 +127,16 @@ def parse_line(line: str) -> Entry | None:
         time=float(value["time"]),
         host=value["host"].lower(),
         refused="DENIED" in value["result"],
-        sent=0 if value["sent"] == "-" else int(value["sent"]),
-        received=0 if value["received"] == "-" else int(value["received"]),
+        sent=byte_count(value.get("sent")),
+        received=byte_count(value.get("received")),
     )
+
+
+def byte_count(value: str | None) -> int | None:
+    """A byte field's count: None for a line without it, 0 for `-`."""
+    if value is None:
+        return None
+    return 0 if value == "-" else int(value)
 
 
 def read_log(path: Path, root: Path, since: float | None = None) -> Summary | None:

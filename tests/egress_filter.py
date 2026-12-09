@@ -32,7 +32,8 @@ containment check `smoke --agent` in its own session):
     T3    filtered UI, report UI: a listed host answers, an unlisted or
           denied host gets 403, report mode allows, each request is logged
           to a private JSON-lines file that tokencrate.egresslog reads
-          whole, with the bytes to a listed host; filtered UI, terminal: a
+          whole, with the bytes to a listed host (logs this run wrote
+          to); filtered UI, terminal: a
           refusal carries the denial page and its X-Squid-Error header
     T4    UI, terminal: IPv4, IPv6, hex, decimal, loopback, and metadata
           literals get 403
@@ -300,6 +301,8 @@ class Run:
         self.cloud_dummy: bool = arguments.cloud_dummy
         self.profile: str = arguments.profile
         self.agents_dir = ROOT / self.settings.agents_dir
+        # Logs last written before this are an earlier run's or session's.
+        self.started = time.time()
         self.outputs: list[str] = []
         self.projects: list[Path] = []
         self.written: list[Path] = []
@@ -550,10 +553,15 @@ class Run:
         self.sessions.pop(name, None)
         return self.tokencrate("ui", "stop", name)
 
-    def logs(self, rest: str) -> tuple[list[Path], list[dict], list[str]]:
-        """The proxy log files of one session, their entries, and the lines
-        that are not one JSON object."""
-        files = sorted((self.agents_dir / "egress").glob(f"*/{rest}.jsonl"))
+    def logs(self, rest: str, since: float | None = None) -> tuple[list[Path], list[dict], list[str]]:
+        """The proxy log files of one session, last written at or after
+        `since` when given, their entries, and the lines that are not one
+        JSON object."""
+        files = sorted(
+            path
+            for path in (self.agents_dir / "egress").glob(f"*/{rest}.jsonl")
+            if since is None or path.stat().st_mtime >= since
+        )
         entries: list[dict] = []
         broken: list[str] = []
         for path in files:
@@ -702,7 +710,7 @@ def allowed_and_denied(run: Run) -> tuple[str, str]:
     code = run.through_proxy(peer.container, "https://example.org/")
     verdict.expect(served(code), f"{peer.name} (report): https://example.org/ answers {code}")
     for owner, host, status in ((ui, "iana.org", "403"), (ui, "www.example.com", "403"), (peer, "example.org", "")):
-        files, entries, broken = run.logs(owner.rest)
+        files, entries, broken = run.logs(owner.rest, run.started)
         if not verdict.expect(bool(files), f"{owner.name}: a proxy log exists for {owner.rest}"):
             continue
         verdict.expect(not broken, f"{owner.name}: every log line is one JSON object ({len(broken)} are not)")

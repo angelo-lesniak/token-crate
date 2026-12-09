@@ -80,8 +80,9 @@ class EgressLogTests(unittest.TestCase):
             "[]",
             '"text"',
             "[" * 100_000,
-            # The pre-byte-count format, an extra field, a field missing.
-            TUNNEL.replace(',"sent":"3057","received":"5039"', ""),
+            # One byte field without the other, an extra field, a field missing.
+            TUNNEL.replace(',"sent":"3057"', ""),
+            TUNNEL.replace(',"received":"5039"', ""),
             json.dumps({**json.loads(TUNNEL), "path": "/v1/messages"}),
             json.dumps({key: value for key, value in json.loads(TUNNEL).items() if key != "host"}),
             # Values of another type or shape than Squid prints.
@@ -126,6 +127,28 @@ class EgressLogTests(unittest.TestCase):
         # `since` keeps the requests at or after it.
         later = egresslog.read_log(path, self.agents_dir.resolve(), since=1796766300.069)
         self.assertEqual((later.requests, later.refused, later.sent), (3, {"iana.org": 1}, 3057 + 57 + 517))
+
+    def test_a_line_without_both_byte_fields_is_a_request_of_unknown_size(self) -> None:
+        legacy = TUNNEL.replace(',"sent":"3057","received":"5039"', "")
+        self.assertEqual(
+            egresslog.parse_line(legacy), egresslog.Entry(1796766298.465, "api.example.com", False, None, None)
+        )
+        # A log written before the format had byte fields.
+        old = self.write("ui-pi-web.jsonl", legacy, REFUSED.replace(',"sent":"57","received":"3380"', ""))
+        summary = egresslog.read_log(old, self.agents_dir.resolve())
+        self.assertEqual((summary.requests, summary.unsized, summary.skipped), (2, 2, 0))
+        self.assertEqual((summary.reached, summary.refused), ({"api.example.com": 0}, {"iana.org": 1}))
+        self.assertEqual((summary.sent, summary.received, summary.sized), (0, 0, False))
+        # Such a log the proxy appended to sums the bytes it records.
+        mixed = self.write("agent-0123456789ab.jsonl", legacy, TUNNEL, ANSWERED_403)
+        summary = egresslog.read_log(mixed, self.agents_dir.resolve())
+        self.assertEqual((summary.requests, summary.unsized, summary.skipped, summary.sized), (3, 1, 0, True))
+        self.assertEqual(summary.reached, {"api.example.com": 3057 + 5039, "upload.example.com": 517 + 881})
+        self.assertEqual((summary.sent, summary.received), (3057 + 517, 5039 + 881))
+        # A line missing one byte field is no format's line.
+        one = self.write("agent-1123456789ab.jsonl", TUNNEL.replace(',"received":"5039"', ""), TUNNEL)
+        summary = egresslog.read_log(one, self.agents_dir.resolve())
+        self.assertEqual((summary.requests, summary.unsized, summary.skipped), (1, 0, 1))
 
     def test_logs_are_read_newest_first_within_the_scope(self) -> None:
         self.write("pi-web.jsonl", TUNNEL)

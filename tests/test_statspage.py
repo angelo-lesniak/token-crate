@@ -362,6 +362,20 @@ class StatsPageTests(unittest.TestCase):
             ],
             ["0 B", "999 B", "1.0 kB", "999.9 kB", "1.0 MB", "12.3 MB", "1.0 GB", "4,000.0 GB"],
         )
+        # A log without byte fields reads not recorded and sorts below 0 B;
+        # one with some lines without them sums the bytes the others record.
+        legacy = TUNNEL.replace(',"sent":"3057","received":"5039"', "")
+        unsized = egresslog.Summary("old", "ui-pi-web")
+        unsized.add(egresslog.parse_line(legacy))
+        page = statspage.html(sessions, egress=[unsized])
+        self.assertIn("1 session reached 1 host, 0 refused; bytes not recorded.</p>", page)
+        not_recorded = '<td class="n nowrap" data-sort="-1">not recorded</td>'
+        self.assertIn(f"{not_recorded}{not_recorded}</tr>", page)
+        quiet.add(egresslog.parse_line(legacy))
+        page = statspage.html(sessions, egress=[quiet, unsized])
+        self.assertIn("3.1 kB sent, 5.0 kB received (2 requests without bytes recorded).</p>", page)
+        self.assertIn('<td class="n nowrap" data-sort="3057">3.1 kB</td>', page)
+        self.assertEqual(page.count(not_recorded), 2)
         # A cell names at most EGRESS_HOST_LIMIT hosts and counts the rest.
         crowded = egresslog.Summary("p", "agent-0123456789ab")
         for index in range(20_000):

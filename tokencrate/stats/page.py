@@ -88,7 +88,8 @@ EGRESS_DEFINITIONS = (
         "Sent, Received",
         "the bytes a session sent through its proxy, request headers included, and the bytes it got back, refusal "
         "pages included; a CONNECT tunnel counts every byte each way. The proxy's log holds no path, query, user, "
-        "or header.",
+        "or header. A line without byte counts, from an older TokenCrate's log, is a request of unknown size: a "
+        "session with only such lines reads not recorded, one with some sums the others.",
     ),
     (
         "Egress scope",
@@ -413,6 +414,14 @@ def size_text(count: int) -> str:
     return f"{value:,.1f} {unit}"
 
 
+def size_cell(count: int | None) -> str:
+    """A byte count's table cell; None, a log that records no bytes, reads
+    `not recorded` and sorts below 0 B."""
+    if count is None:
+        return '<td class="n nowrap" data-sort="-1">not recorded</td>'
+    return f'<td class="n nowrap" data-sort="{count}">{size_text(count)}</td>'
+
+
 def hosts_cell(hosts: list[str], key: str) -> str:
     """A hosts cell: the count, the first EGRESS_HOSTS names, and the rest
     up to EGRESS_HOST_LIMIT folded into a native disclosure, which `key`
@@ -450,10 +459,16 @@ def egress_section(summaries: list[Summary]) -> list[str]:
     reached = {host for summary in summaries for host in summary.reached}
     refused = {host for summary in summaries for host in summary.refused}
     sent, received = sum(summary.sent for summary in summaries), sum(summary.received for summary in summaries)
+    unsized = sum(summary.unsized for summary in summaries)
+    if not any(summary.sized for summary in summaries):
+        sizes = "bytes not recorded"
+    else:
+        sizes = f"{size_text(sent)} sent, {size_text(received)} received"
+        if unsized:
+            sizes += f" ({plural(unsized, 'request')} without bytes recorded)"
     lines.append(
         f"<p>From the session proxies' logs: {plural(len(summaries), 'session')} reached "
-        f"{plural(len(reached), 'host')}, {len(refused):,} refused; {size_text(sent)} sent, "
-        f"{size_text(received)} received.</p>"
+        f"{plural(len(reached), 'host')}, {len(refused):,} refused; {sizes}.</p>"
     )
     header = ("Session", "Project", "Last request", "Hosts reached", "Hosts refused", "Sent", "Received")
     lines.append('<div class="scroll" role="region" tabindex="0" aria-label="Egress">')
@@ -469,8 +484,9 @@ def egress_section(summaries: list[Summary]) -> list[str]:
             f'<td class="nowrap" data-sort="{summary.last_at or 0:.0f}">{last}</td>'
             + hosts_cell([host for host, _ in summary.reached.most_common()], f"{row}/reached")
             + hosts_cell([host for host, _ in summary.refused.most_common()], f"{row}/refused")
-            + f'<td class="n nowrap" data-sort="{summary.sent}">{size_text(summary.sent)}</td>'
-            f'<td class="n nowrap" data-sort="{summary.received}">{size_text(summary.received)}</td></tr>'
+            + size_cell(summary.sent if summary.sized else None)
+            + size_cell(summary.received if summary.sized else None)
+            + "</tr>"
         )
     lines += ["</tbody>", "</table>", "</div>"]
     return lines
