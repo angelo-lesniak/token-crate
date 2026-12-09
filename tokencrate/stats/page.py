@@ -249,9 +249,11 @@ def ecdf_chart(sessions: list[Session], slot: tuple[str, int] | None = None) -> 
 def verdict(sessions: list[Session], slots: dict[str, int], loaded: str | None, down: bool = False) -> str:
     """The Now band's last line: whether the loaded profile's slot fits the
     report's requests, in words, with a status mark beside them; `down`
-    says the model server did not answer. `data-loaded` names the profile
-    it judged, so the script can tell when the Now band has moved on."""
-    judged = f' data-loaded="{html_text.escape(loaded or "")}"'
+    says the model server did not answer. `data-judged` records what it
+    judged - `down`, `none`, or `profile:<name>` (a profile name has no
+    colon) - so the script can tell when the Now band has moved on."""
+    state = "down" if down else f"profile:{loaded}" if loaded else "none"
+    judged = f' data-judged="{html_text.escape(state)}"'
     if loaded not in slots:
         if down:
             text = "Model server not reachable; "

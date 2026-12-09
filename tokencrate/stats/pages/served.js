@@ -303,16 +303,16 @@
   }
 
   // The verdict is the server's, read with the Usage band. When the Now
-  // band sees another profile than the one the verdict judged (an `up`, a
-  // switch, a `down`), the page is read again at once, not at the next
-  // Usage read; once per change, so a server that keeps disagreeing is
-  // not asked every 5 s.
+  // band sees another state than the one the verdict judged (`down`,
+  // `none`, or `profile:<name>`: an `up`, a switch, a `down`), the page is
+  // read again at once, not at the next Usage read; once per change, so a
+  // server that keeps disagreeing is not asked every 5 s.
   var askedFor = null;
   function judgeAgain(kind, profile) {
-    var seen = kind === "normal" || kind === "first" ? profile :
-      kind === "idle" || kind === "down" || kind === "stopped" ? "" : null;
+    var seen = kind === "normal" || kind === "first" ? "profile:" + profile :
+      kind === "idle" ? "none" : kind === "down" || kind === "stopped" ? "down" : null;
     var verdict = byId("verdict");
-    if (seen === null || !verdict || seen === verdict.getAttribute("data-loaded")) { askedFor = null; return; }
+    if (seen === null || !verdict || seen === verdict.getAttribute("data-judged")) { askedFor = null; return; }
     if (seen === askedFor) { return; }
     askedFor = seen;
     usageLoop.now();

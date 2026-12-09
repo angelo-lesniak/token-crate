@@ -425,30 +425,31 @@ class StatsPageTests(unittest.TestCase):
         served = statspage.html(sessions, slots=slots, served=statspage.Served("ci-small"))
         self.assertEqual(island(served)["marks"][1]["label"], "ci-small slot (loaded)")
         self.assertIn(
-            '<p class="verdict" id="verdict" data-status="critical" data-loaded="ci-small"><span class="dot" '
-            'aria-hidden="true">\u2715</span>'
+            '<p class="verdict" id="verdict" data-status="critical" data-judged="profile:ci-small"><span '
+            'class="dot" aria-hidden="true">\u2715</span>'
             "<span><b>ci-small</b> (slot 16,384 tokens, loaded): 3 of 6 requests in the usage report (50%) "
             "would not fit.</span></p>\n</section>",
             served,
         )
         served = statspage.html(sessions, slots={"ci-big": 32768}, served=statspage.Served("ci-big"))
         self.assertIn(
-            'data-status="good" data-loaded="ci-big"><span class="dot" aria-hidden="true">\u2713</span><span><b>ci-big',
+            'data-status="good" data-judged="profile:ci-big"><span class="dot" aria-hidden="true">\u2713</span>'
+            "<span><b>ci-big",
             served,
         )
         self.assertIn("(slot 32,768 tokens, loaded): every request in the usage report fits.</span></p>", served)
         served = statspage.html(sessions, slots={"ci-big": 32768}, served=statspage.Served())
-        self.assertIn('data-status="none" data-loaded="">', served)
+        self.assertIn('data-status="none" data-judged="none">', served)
         self.assertIn("No profile loaded; the Profile fit table judges every rendered profile.", served)
         served = statspage.html(sessions, slots={"ci-big": 32768}, served=statspage.Served(down=True))
-        self.assertIn('data-status="none" data-loaded="">', served)
+        self.assertIn('data-status="none" data-judged="down">', served)
         self.assertIn("Model server not reachable; the Profile fit table judges", served)
         served = statspage.html(sessions, served=statspage.Served("ci-big"))
-        self.assertIn('data-status="none" data-loaded="ci-big">', served)
+        self.assertIn('data-status="none" data-judged="profile:ci-big">', served)
         self.assertIn("<b>ci-big</b> is loaded but not in the rendered model list; the Profile fit table", served)
         # The script reads the page again when the Now band sees another
-        # profile than the one the verdict judged.
-        self.assertIn('seen === verdict.getAttribute("data-loaded")', served)
+        # state than the one the verdict judged: down, none, or a profile.
+        self.assertIn('seen === verdict.getAttribute("data-judged")', served)
         self.assertIn("    judgeAgain(kind, profile);\n  }", served)
 
     def test_the_vendored_chart_library_is_the_pinned_artifact(self) -> None:
@@ -550,10 +551,12 @@ class StatsServeTests(unittest.TestCase):
         self.assertEqual(self.router.asked, [])
         # A fresh sample without a profile is an idle router ...
         write_samples(self.settings.metrics_dir, [(now - 1, 1, "")])
-        self.assertIn("No profile loaded; the Profile fit table", self.fetch("/")[1])
+        body = self.fetch("/")[1]
+        self.assertIn('data-judged="none"><span class="dot" aria-hidden="true"></span>No profile loaded; the', body)
         # ... and one that saw the router down says so.
         write_samples(self.settings.metrics_dir, [(now, 0, "")])
-        self.assertIn("Model server not reachable; the Profile fit table", self.fetch("/")[1])
+        body = self.fetch("/")[1]
+        self.assertIn('data-judged="down"><span class="dot" aria-hidden="true"></span>Model server not reachable', body)
         self.assertEqual(self.router.asked, [])
 
     def test_the_page_names_the_rendered_profiles_that_draft_with_mtp(self) -> None:
