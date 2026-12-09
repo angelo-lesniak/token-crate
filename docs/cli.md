@@ -291,9 +291,10 @@ bands:
 Now and History show the samples of the [metrics
 collector](configuration.md#metrics-collector), which runs only with
 `LLM_DASHBOARD=true`; without them, the header and the Now band say why
-and what to run. A speed is tokens over llama.cpp's own busy seconds.
-llama.cpp counts a request when it completes, so a long answer shows at
-its end. The page never loads a profile.
+and what to run. A speed is tokens over llama.cpp's own busy seconds;
+a stretch with under 0.1 s of them, such as a 1-token request, shows
+no speed. llama.cpp counts a request when it completes, so a long
+answer shows at its end. The page never loads a profile.
 
 The server binds loopback only and answers `/` and `/history`, the
 collector's samples as JSON, only for requests whose `Host` header names

@@ -20,6 +20,7 @@ or the day files predate the draft counters.
 Speeds are llama.cpp's token counters over its own busy seconds
 (Δ`tokens_predicted_total` / Δ`tokens_predicted_seconds_total`): its speed
 gauges reset on every `/metrics` read, so a second reader would skew them.
+A bucket or minute with under MIN_BUSY_S busy seconds has no speed (null).
 A profile's row is read from the 1-minute rollups of the minutes that saw
 that profile alone (a minute with a profile switch counts for neither);
 its speed percentiles weigh each minute by its busy seconds. A range read
@@ -65,6 +66,10 @@ SAMPLE_INTERVAL = 5
 # profile span crosses the gap. A slow scrape can delay a sample by its
 # timeout (15 s).
 MAX_GAP = 60
+# A speed needs this many busy seconds: llama.cpp times a 1-token request
+# at microseconds (2 tokens over 2e-06 s read 1,000,000 tokens/s), and
+# 0.1 s is under one token at any speed measured.
+MIN_BUSY_S = 0.1
 DAY = 86400
 BUCKETS = (5, 30, 60, 600, 1800, 7200)
 MAX_POINTS = 1500
@@ -514,6 +519,9 @@ def series(rows: list) -> dict[str, list]:
     def ratio(row, top: int, bottom: int, digits: int = 1):
         return round(row[top] / row[bottom], digits) if row[N] and row[bottom] > 0 else None
 
+    def speed(row, top: int, bottom: int):
+        return round(row[top] / row[bottom], 1) if row[N] and row[bottom] >= MIN_BUSY_S else None
+
     def peak(row, slot: int):
         return int(row[slot]) if row[slot] >= 0 else None
 
@@ -522,8 +530,8 @@ def series(rows: list) -> dict[str, list]:
 
     return {
         "up": [1 - int(row[DOWN]) if row[N] else None for row in rows],
-        "generation_busy": [ratio(row, GEN_TOKENS, GEN_SECONDS) for row in rows],
-        "prompt_busy": [ratio(row, PROMPT_TOKENS, PROMPT_SECONDS) for row in rows],
+        "generation_busy": [speed(row, GEN_TOKENS, GEN_SECONDS) for row in rows],
+        "prompt_busy": [speed(row, PROMPT_TOKENS, PROMPT_SECONDS) for row in rows],
         "generated_tokens": [tokens(row, GEN_TOKENS) for row in rows],
         "prompt_tokens": [tokens(row, PROMPT_TOKENS) for row in rows],
         "running": [peak(row, RUNNING) for row in rows],
@@ -623,9 +631,9 @@ def profile_table(days: list[Day], first: int, stop: int, profiles: list[list], 
             if tag < 0 or names[tag] not in rows:
                 continue
             row = rows[names[tag]]
-            if minutes[at + GEN_SECONDS] > 0:
+            if minutes[at + GEN_SECONDS] >= MIN_BUSY_S:
                 row["gen"].append((minutes[at + GEN_TOKENS] / minutes[at + GEN_SECONDS], minutes[at + GEN_SECONDS]))
-            if minutes[at + PROMPT_SECONDS] > 0:
+            if minutes[at + PROMPT_SECONDS] >= MIN_BUSY_S:
                 row["prompt"].append(
                     (minutes[at + PROMPT_TOKENS] / minutes[at + PROMPT_SECONDS], minutes[at + PROMPT_SECONDS])
                 )
@@ -666,7 +674,9 @@ def takeaway(filled: list, table: list[dict]) -> str:
         return ""
     speeds = [(row["name"], row["generation_p50"]) for row in table if row["generation_p50"] is not None]
     if not speeds:
-        parts = ["No request finished in this range."]
+        generated = any(row["generated_tokens"] for row in table)
+        short = "No request in this range ran long enough to time."
+        parts = [short if generated else "No request finished in this range."]
     else:
         first, *others = speeds[:3]
         text = f"While a request ran, {first[0]} generated {first[1]:,.0f} tokens/s (median)"

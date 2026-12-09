@@ -199,7 +199,8 @@
 
   // The Now row's speed: the window's tokens over llama.cpp's busy seconds
   // (each bucket's busy seconds are its tokens over its `*_busy` speed),
-  // the source the History charts use too.
+  // the source the History charts use too. A bucket with too little busy
+  // time for a speed (null `*_busy`, under 0.1 s) is left out.
   function windowSpeed(series, kind) {
     var speeds = series[kind + "_busy"];
     var counts = series[kind === "generation" ? "generated_tokens" : "prompt_tokens"];
@@ -211,6 +212,14 @@
       }
     }
     return seconds ? tokens / seconds : null;
+  }
+
+  // The note under a Now speed that has no value.
+  function noSpeedNote(series, kind) {
+    var counts = series[kind === "generation" ? "generated_tokens" : "prompt_tokens"];
+    return counts.some(function (count) { return count > 0; })
+      ? "only requests too short to time (under 0.1 s)"
+      : "no request finished in the last 60 s";
   }
 
   function loadedProfile(data) { return data.newest_profile; }
@@ -247,10 +256,10 @@
     var series = data.series;
     var generation = windowSpeed(series, "generation");
     setCell("generation", [generation === null ? "–" : number(generation, 1)],
-      generation === null ? "no request finished in the last 60 s" : "60 s average while a request ran");
+      generation === null ? noSpeedNote(series, "generation") : "60 s average while a request ran");
     var prompt = windowSpeed(series, "prompt");
     setCell("prompt", [prompt === null ? "–" : number(prompt, 0)],
-      prompt === null ? "no request finished in the last 60 s" : "60 s average while a request ran");
+      prompt === null ? noSpeedNote(series, "prompt") : "60 s average while a request ran");
     var running = series.running[last], queued = series.queued[last];
     var most = Math.max.apply(null, series.queued.map(function (value) { return value || 0; }));
     if (typeof running === "number") {

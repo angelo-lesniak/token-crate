@@ -210,6 +210,39 @@ class HistoryTests(unittest.TestCase):
         # The same numbers at a preset's coarser buckets: the table reads minutes.
         self.assertEqual(self.history.answer("range=24h", NOW)["profile_table"], answer["profile_table"])
 
+    def test_a_speed_needs_a_tenth_of_a_second_of_busy_time(self) -> None:
+        t0 = MIDNIGHT + 3600
+        # Two 1-token requests in the first minute (2 tokens over 2e-06 s,
+        # read 1,000,000 tokens/s without the floor), then a turn at 35.
+        write(
+            self.directory,
+            TODAY,
+            HEADER
+            + line(t0, "m", (0, 0, 0, 0))
+            + line(t0 + 5, "m", (20, 0.04, 2, 0.000002))
+            + line(t0 + 60, "m", (20, 0.04, 2, 0.000002))
+            + line(t0 + 65, "m", (978, 2.04, 177, 5.000002)),
+            packed=False,
+        )
+        raw = self.history.answer(f"from={t0}&to={t0 + 70}", NOW)["series"]
+        self.assertEqual((raw["generated_tokens"][1], raw["prompt_tokens"][1]), (2, 20))
+        self.assertEqual((raw["generation_busy"][1], raw["prompt_busy"][1]), (None, None))
+        self.assertEqual((raw["generation_busy"][13], raw["prompt_busy"][13]), (35.0, 479.0))
+        minutes = self.history.answer("range=24h", NOW)["series"]
+        self.assertEqual([value for value in minutes["generated_tokens"] if value is not None], [2, 175])
+        self.assertEqual([value for value in minutes["generation_busy"] if value is not None], [35.0])
+        answer = self.history.answer(f"from={t0}&to={t0 + 120}", NOW)
+        row = answer["profile_table"][0]
+        self.assertEqual(
+            (row["generated_tokens"], row["generation_p50"], row["generation_p90"], row["prompt_p50"]),
+            (177, 35.0, 35.0, 479.0),
+        )
+        # The first minute alone: tokens, but no speed.
+        short = self.history.answer(f"from={t0}&to={t0 + 59}", NOW)
+        row = short["profile_table"][0]
+        self.assertEqual((row["generated_tokens"], row["generation_p50"], row["prompt_p50"]), (2, None, None))
+        self.assertTrue(short["takeaway"].startswith("No request in this range ran long enough to time."))
+
     def test_spans_go_on_across_a_day_files_edge_but_not_across_an_unload(self) -> None:
         yesterday = TODAY - datetime.timedelta(days=1)
         write(self.directory, yesterday, HEADER + line(MIDNIGHT - 10) + line(MIDNIGHT - 5), packed=True)
