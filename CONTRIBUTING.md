@@ -58,8 +58,15 @@ Run the integration checks after changing the package, images, chat
 template, agents, or Compose files;
 [`tests/integration.py`](tests/integration.py) lists the checks and what
 they need. They take over this checkout's Compose project: `up` replaces
-running containers and cleanup stops them with `down`. CI runs them weekly
-and for changes to the paths in `.github/workflows/integration.yml`.
+running containers and cleanup stops them with `down`. CI runs them on
+Docker Engine weekly and for changes to the paths in
+`.github/workflows/integration.yml`. That workflow's `integration
+(podman)` job runs `up` on the CPU fixture, `smoke --agent pi`,
+[`tests/egress_filter.py`](tests/egress_filter.py),
+[`tests/egress_learn.py`](tests/egress_learn.py), and
+[`tests/egress_summary.py`](tests/egress_summary.py) with rootless
+Podman in the `quay.io/podman/stable` image, which the job pins, and the
+podman-compose version of `requirements-dev.txt`.
 
 [Validation](docs/validation.md) holds the host acceptance procedures.
 
