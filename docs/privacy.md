@@ -7,9 +7,10 @@ machine.
 
 `--egress` and `--cloud` grant one session or browser UI a route out,
 always through a proxy that logs each request and, with allowlists,
-connects only to their hosts ([Egress](#egress)). `--cloud` also mounts
-your cloud keys file, whole, into that one pi session or UI; [Cloud
-providers](agents.md#cloud-providers) says what such a session exposes.
+connects only to their hosts ([Egress](#egress)). `--cloud` also gives
+that one pi session or UI a copy of the cloud keys file's lines that its
+allowlists name; [Cloud providers](agents.md#cloud-providers) says which
+lines and what such a session exposes.
 
 With `LLM_MODEL_SERVER=false` ([Without a local
 model](agents.md#without-a-local-model)), no model runs on this
@@ -34,7 +35,7 @@ provider.
 | The session proxy's image build | The Debian mirrors (the Squid package), and docker.io when the Node base image is missing | At the first `agent` or `smoke --agent` start, the first `ui` start with an allowlist or `report`, and after a `NODE_TAG` or `SQUID_VERSION` change |
 | The forwarders' base image pull | docker.io (the Node image) | At the first `up`, `ui <name>`, or `--publish` |
 | `--egress` and `--cloud` sessions and browser UIs | With `report`, every public host that the agent, the UI, or your commands contact on ports 443 and 80; with an allowlist, its hosts ([Egress](#egress)) | Only when you ask for it |
-| The `search` feature's tools | `web_search`: Exa's keyless endpoint (`mcp.exa.ai`), or Exa, Brave, Tavily, or Jina with a key from the keys file; `fetch_content`: the page's host, or Firecrawl or Crawl4AI when the keys file sets one up | When the model calls them in a session whose `--egress` or `--cloud` value reaches that host |
+| The `search` feature's tools | `web_search`: Exa's keyless endpoint (`mcp.exa.ai`), or Exa, Brave, Tavily, or Jina with a key that the session gets from the keys file; `fetch_content`: the page's host, or Firecrawl or Crawl4AI when the session's keys set one up | When the model calls them in a session whose `--egress` or `--cloud` value reaches that host |
 | The conversation so far: every prompt, file content, and tool output of the session, the turns the local model answered included; with `--memory`, the memory store's notes; with the `roles` feature, what its orchestrator and reviewer read, what a child reads that runs on a cloud model `work/PROJECT.md` names ([Long projects](projects.md)) | The provider whose model you picked in the agent or `work/PROJECT.md` names, over its own endpoint | Only in a `--cloud` session or browser UI, with each request to that model |
 
 Commands not listed above reach only loopback ports or use no network;
@@ -77,7 +78,7 @@ bundle (unpkg.com).
 | Component | Switched off |
 | --- | --- |
 | pi | The update checks, package installs, and the model-catalogue refresh, so a cloud provider offers the model list bundled with the pinned package; pi's prompt-cache warming (`cacheWarming`), which sends extra requests to a cloud model; pi's MCP client, unless the `mcp` feature or a trusted project's settings turn it on |
-| pi-warden (`guard` feature) | Jev judgments, until `/warden enable` in a session with a route out (for that container) or `PI_WARDEN_ENABLED=1` and `TYPESAFE_API_KEY` in the keys file; pi-warden then sends redacted summaries of requests, commands, written content, and tool output to `api.typesafe.ai` |
+| pi-warden (`guard` feature) | Jev judgments, until `/warden enable` in a session with a route out (for that container) or `PI_WARDEN_ENABLED=1` and `TYPESAFE_API_KEY` among the session's cloud keys; pi-warden then sends redacted summaries of requests, commands, written content, and tool output to `api.typesafe.ai` |
 | pi-lens (`coding` feature) | On-demand installs of language servers and tools; tsserver's typings acquisition, which asks the npm registry for the project's dependency names |
 | .NET SDK (`dotnet` feature) | Usage telemetry and the workload update check; NuGet sources point at the image cache |
 | pi-web (`pi-web` UI) | The release check, Next.js telemetry, the model-catalogue refresh, and plugin update checks |
@@ -308,8 +309,8 @@ proxy settings fail.
 
 The proxy decides by host name and port alone and never decrypts a
 connection, so the allowlist limits where the session connects, not
-what it sends. An agent can still exfiltrate the mounted project, the
-keys file, and its Git tokens through any listed host that accepts uploads or relays
+what it sends. An agent can still exfiltrate the mounted project, its
+cloud keys, and its Git tokens through any listed host that accepts uploads or relays
 requests, and can still download and run code from any listed registry.
 An allowlist's [class](#allowlists) labels what its hosts let data do;
 nothing enforces it. A host that shares a content delivery network with
@@ -387,7 +388,7 @@ session with only such lines shows its bytes as not recorded. A host the
 proxy forwarded to counts as reached whether or not it answered.
 
 The proxy holds no credentials: a `--cloud` session reads its keys from
-the keys file mounted into it ([Cloud
+the copy of its lines of the keys file mounted into it ([Cloud
 providers](agents.md#cloud-providers)), and Git reads a session's
 tokens from the copy mounted into it ([Git over
 HTTPS](agents.md#git-over-https)). A credential forwarder in the
@@ -409,7 +410,7 @@ proxy connects to every listed host whatever its class
 ([Egress](#egress)). Shipped allowlists are
 `config/allowlists/<name>.toml`, private ones
 `local/allowlists/<name>.toml`; `allowlists list` prints each with its
-class, description, and hosts, and [`agent`](cli.md#agent) says how
+class, description, hosts, and keys, and [`agent`](cli.md#agent) says how
 `--egress` and `--cloud` name them.
 
 ```toml
@@ -428,6 +429,7 @@ deny = ["upload.cdn.example.com"]
 | `class` | Required: `downloads`, `uploads`, or `full`, from the table below |
 | `hosts` | Required, at least one host |
 | `deny` | Hosts refused although a list or the command line allows them; a denial wins |
+| `keys` | The variables of the cloud keys file that a `--cloud` session gets with this list, such as `["ANTHROPIC_API_KEY"]` ([Cloud providers](agents.md#cloud-providers)) |
 
 A host is a lowercase DNS name with a dot, without an address, a port,
 or a trailing dot. `*.example.com` admits `example.com` and every name

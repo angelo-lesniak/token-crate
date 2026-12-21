@@ -1,8 +1,10 @@
-"""The key files a session gets lines of: their line rules, the Git
-tokens file (`LLM_GIT_TOKENS_FILE`) and the forge host of each line, and
-the per-session copy that holds only the lines one session gets.
+"""The key files a session gets lines of: their mode and line rules, the
+cloud keys file (`LLM_CLOUD_KEYS_FILE`) and the allowlists' `keys`, the
+Git tokens file (`LLM_GIT_TOKENS_FILE`) and the forge host of each line,
+and the per-session copy that holds only the lines one session gets.
 
-A key file is read the way the entrypoint reads the cloud keys file: one
+A key file is refused when group or others have any access to it
+(`mode_problem`). It is read the way the entrypoint reads its copy: one
 NAME=value line per key, blank and `#` lines skipped, matching quotes
 around a value removed, nothing expanded, a carriage return refused. A
 refusal names the file, the line number, and the variable, never a value.
@@ -12,8 +14,10 @@ A value never reaches a message, a log, or an object's repr.
 from __future__ import annotations
 
 import itertools
+import os
 import re
 import shutil
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,6 +33,13 @@ SPELLING_LIMIT = 16
 # Where a session's copy of its Git token lines is mounted, read-only; the
 # entrypoint points the credential helper at it.
 GIT_TOKENS_MOUNT_TARGET = "/etc/tokencrate/git-tokens"
+# Where a `--cloud` session's copy of its cloud key lines is mounted,
+# read-only; the entrypoint exports its lines.
+CLOUD_KEYS_MOUNT_TARGET = "/etc/tokencrate/cloud-keys"
+# Group and others: read, write, or execute. Write counts with read: a
+# line someone else writes in reaches every session that gets the file's
+# lines (a token or key of their account, a provider's address).
+SHARED_BITS = 0o077
 
 
 @dataclass(frozen=True)
@@ -52,6 +63,18 @@ class SessionKeys:
     @property
     def names(self) -> tuple[str, ...]:
         return tuple(line.name for line in self.lines)
+
+
+def mode_problem(path: Path, label: str) -> str:
+    """Why a key file's mode is refused, or empty: group or others have
+    access (SHARED_BITS). The start refuses it, `doctor` reports it."""
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        return ""
+    if not mode & SHARED_BITS:
+        return ""
+    return f"{label} {path} is open to group or others (mode {mode:04o}); run: chmod 600 {path}"
 
 
 def read_lines(path: Path, label: str) -> list[KeyLine]:
@@ -105,6 +128,33 @@ def git_tokens(path: Path) -> list[KeyLine]:
             raise TokenCrateError(f"{label} line {line.number} sets {line.name} again (line {seen[line.name]})")
         seen[line.name] = line.number
     return lines
+
+
+def cloud_keys(path: Path) -> list[KeyLine]:
+    """The lines of the cloud keys file. A GIT_TOKEN_ line is refused, as
+    the entrypoint refuses it in the copy; the names the image owns are
+    the entrypoint's to refuse."""
+    label = "the cloud keys file"
+    lines = read_lines(path, label)
+    for line in lines:
+        if line.name.startswith(GIT_TOKEN_PREFIX):
+            raise TokenCrateError(
+                f"{label} line {line.number} sets {line.name}; a Git token belongs in the Git tokens file "
+                "(LLM_GIT_TOKENS_FILE)"
+            )
+    return lines
+
+
+def session_cloud_keys(path: Path, policy: allowlists.Policy) -> SessionKeys:
+    """A `--cloud` start's copy of the cloud keys file: in report mode,
+    which reaches every host, every line; otherwise the lines whose
+    variable a selected allowlist names in `keys`. A provider without a
+    line is left out, and the copy may hold none."""
+    lines = cloud_keys(path)
+    if policy.mode != "report":
+        wanted = set(policy.keys)
+        lines = [line for line in lines if line.name in wanted]
+    return SessionKeys("cloud-keys", CLOUD_KEYS_MOUNT_TARGET, tuple(lines))
 
 
 def spellings(name: str) -> list[str]:
@@ -167,8 +217,8 @@ def private_directory(directory: Path) -> Path:
 
 
 def write_copies(directory: Path, copies: tuple[SessionKeys, ...]) -> None:
-    """Write each copy into a fresh private directory (mode 0700, files
-    0600, as hygiene); none: no directory."""
+    """Write each copy, an empty one too, into a fresh private directory
+    (mode 0700, files 0600, as hygiene); no copy: no directory."""
     shutil.rmtree(directory, ignore_errors=True)
     if not copies:
         return

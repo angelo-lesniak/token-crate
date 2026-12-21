@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import SOURCE_ROOT
-from tokencrate import TokenCrateError, devices, doctor, env, features
+from tokencrate import TokenCrateError, devices, doctor, env, features, session
 from tokencrate.doctor import AmdFacts, Finding, HostFacts, NvidiaFacts, SetProblem, StorageFact
 from tokencrate.engine import Engine, EngineFacts, Selection
 from tokencrate.env import HostPath
@@ -625,6 +625,11 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(
             warnings(lines), ["[warn] the allowlists do not load (allowlist corp: class must be one of: downloads)"]
         )
+        # A start that reads a key file group or others may open refuses it.
+        problem = "the Git tokens file /k/t.env is open to group or others (mode 0644); run: chmod 600 /k/t.env"
+        lines = evaluate(healthy_facts(key_file_problems=[problem]))
+        self.assertEqual(warnings(lines), [f"[warn] {problem}"])
+        self.assertEqual(failures(lines), [])
 
     def test_port_in_use_fails_unless_our_own_llama_container_holds_it(self) -> None:
         lines = evaluate(healthy_facts(port="4300", port_in_use=True, own_container_holds_port=False))
@@ -1036,6 +1041,25 @@ class GatherTests(unittest.TestCase):
         )
         [problem] = [item for item in doctor.gather(settings).set_problems if item.setting == "LLM_FEATURES"]
         self.assertEqual(problem.message, "pi-web is a UI, not a feature; start it with: bash bin/tokencrate ui pi-web")
+
+    def test_gather_words_a_key_file_mode_as_the_start_refuses_it(self) -> None:
+        keys = self.tmp / "keys" / "cloud-keys.env"
+        tokens = self.tmp / "keys" / "git-tokens.env"
+        settings = self.settings(LLM_CLOUD_KEYS_FILE=str(keys), LLM_GIT_TOKENS_FILE=str(tokens))
+        self.assertEqual(doctor.gather(settings).key_file_problems, [])
+        keys.parent.mkdir()
+        for path, text in ((keys, "OPENAI_API_KEY=sk\n"), (tokens, "GIT_TOKEN_GITHUB_COM=dummy\n")):
+            path.write_text(text)
+            path.chmod(0o640)
+        problems = doctor.gather(settings).key_file_problems
+        for check in (session.cloud_keys_file, session.git_tokens_file):
+            with self.assertRaises(TokenCrateError) as refused:
+                check(settings, self.tmp / "project")
+            self.assertIn(str(refused.exception), problems)
+        self.assertEqual(len(problems), 2)
+        keys.chmod(0o600)
+        tokens.chmod(0o600)
+        self.assertEqual(doctor.gather(settings).key_file_problems, [])
 
     def test_gather_judges_the_port_with_the_bind_the_start_makes(self) -> None:
         # A loopback listener occupies the port the way a service would;

@@ -8,17 +8,19 @@ it checks the keys file, resolves the profile and the home, prepares the
 mounts, renders the image, and warns once, and returns a `Launch` whose
 `build` and `run` are the only way a start reaches Compose. Every `run`
 names its container, stops it on any unwind, and carries the Compose profiles,
-the access, the keys mount (`run_arguments`), and the GPU render node a
+the access, the key copies (`Launch.copies`), and the GPU render node a
 feature asks for (`render_node`) of the plan; a caller chooses only the
 command, whether to detach, and the terminal. Every terminal start, and
 a browser UI's with an allowlist (`--egress <lists>`, `--egress report`),
 runs inside `Launch.session`: its own network, shared only with its
 session proxy and port forwarder; the proxy relays the model services to
-a terminal session and forwards to the allowed hosts (`allowlists`). The cloud keys file is
-checked by `cloud_keys_file` and never read by the wrapper. The Git tokens
-file is read only for a start whose allowlists admit a host with a token
-line, and that start's agent container gets a copy of those lines alone
-(`keyfiles`), written into its session's private directory.
+a terminal session and forwards to the allowed hosts (`allowlists`). The
+cloud keys file is read only for a `--cloud` start, which gets a copy of
+the lines its allowlists name (`keyfiles.session_cloud_keys`); the Git
+tokens file only for a start whose allowlists admit a host with a token
+line, which gets a copy of those lines alone. Each copy is written into
+the session's private directory and mounted into its agent container
+alone (`keyfiles`).
 """
 
 from __future__ import annotations
@@ -55,10 +57,10 @@ CLOUD_NEEDS_EGRESS = (
 NO_MODEL_SERVER = "LLM_MODEL_SERVER is false"
 PROFILE_NEEDS_MODEL_SERVER = f"--profile names a local profile, and {NO_MODEL_SERVER}; omit it"
 UNSAFE_PATH_CHARACTERS = set(" \t\n,:$\"'")
-# Where `--cloud` mounts the keys file, read-only; the entrypoint exports
-# its lines and refuses to start without it when the start asked for it
-# (TOKENCRATE_CLOUD).
-KEYS_MOUNT_TARGET = "/etc/tokencrate/cloud-keys"
+# Where `--cloud` mounts the session's copy of the keys file, read-only;
+# the entrypoint exports its lines and refuses to start without it when
+# the start asked for it (TOKENCRATE_CLOUD).
+KEYS_MOUNT_TARGET = keyfiles.CLOUD_KEYS_MOUNT_TARGET
 MEMORY_MOUNT_TARGET = f"/home/agent/{MEMORY_DIRECTORY}"
 # The ports the session proxy relays the model services on, each to one
 # service (`allowlists.Relay`); the agent reaches them at the proxy's
@@ -86,10 +88,8 @@ OFFLINE_NEEDS_MODEL_SERVER = (
 
 
 def cloud_keys_file(settings: Settings, project: Path) -> Path:
-    """The file `--cloud` mounts: a regular file whose path a `-v`
-    argument can carry, outside every directory an agent container or an
-    image build reads, since those would carry it into every session. The
-    wrapper never opens it; the entrypoint reads it."""
+    """The file a `--cloud` start's copy comes from (`session_copies`),
+    with the checks of `checked_key_file`."""
     path = settings.cloud_keys_file
     if not os.path.exists(path):
         raise TokenCrateError(
@@ -107,15 +107,19 @@ def git_tokens_file(settings: Settings, project: Path) -> Path | None:
 
 
 def checked_key_file(settings: Settings, project: Path, path: Path, label: str) -> Path:
-    """A key file as a start may use it: a regular file whose path a `-v`
-    argument can carry, outside the project and every directory an agent
-    container or an image build reads."""
+    """A key file as a start may use it: a regular file that only its
+    owner may open (`keyfiles.mode_problem`), whose path a `-v` argument
+    can carry, outside the project and every directory an agent container
+    or an image build reads, since those would carry it into every
+    session."""
     try:
         info = os.stat(path)
     except OSError as error:
         raise TokenCrateError(f"{label} could not be read: {path} ({error.strerror})") from None
     if not stat.S_ISREG(info.st_mode):
         raise TokenCrateError(f"{label} is not a regular file: {path}")
+    if problem := keyfiles.mode_problem(path, label):
+        raise TokenCrateError(problem)
     if ":" in str(path) or "," in str(path):
         raise TokenCrateError(f"{label} path contains ':' or ',', which a mount cannot carry: {path}")
     places = [("the project", project)] + [(p.label, p.path) for p in settings.storage if p.refuses_keys]
@@ -126,25 +130,29 @@ def checked_key_file(settings: Settings, project: Path, path: Path, label: str) 
 
 
 def session_copies(
-    settings: Settings, project: Path, policy: allowlists.Policy | None
+    settings: Settings, project: Path, policy: allowlists.Policy | None, keys: Path | None = None
 ) -> tuple[keyfiles.SessionKeys, ...]:
-    """The key copies a start's agent container gets: the Git token lines
-    of the hosts its allowlists admit (`keyfiles.session_git_tokens`).
-    The Git tokens file is checked and read only for a filtered start;
-    without the file or a matching line there is no copy."""
+    """The key copies a start's agent container gets: with `keys` (the
+    checked cloud keys file of a `--cloud` start, which always has a
+    policy) the cloud key lines of its allowlists
+    (`keyfiles.session_cloud_keys`), possibly none; the Git token lines of
+    the hosts its allowlists admit (`keyfiles.session_git_tokens`). The
+    Git tokens file is checked and read only for a filtered start; without
+    the file or a matching line there is no copy of it."""
+    copies = (keyfiles.session_cloud_keys(keys, policy),) if keys and policy else ()
     if policy is None or policy.mode != "filtered" or not policy.hosts:
-        return ()
+        return copies
     path = git_tokens_file(settings, project)
     lines = keyfiles.session_git_tokens(path, policy) if path else ()
     if not lines:
-        return ()
-    return (keyfiles.SessionKeys("git-tokens", keyfiles.GIT_TOKENS_MOUNT_TARGET, lines),)
+        return copies
+    return (*copies, keyfiles.SessionKeys("git-tokens", keyfiles.GIT_TOKENS_MOUNT_TARGET, lines))
 
 
 def run_arguments(keys: Path | None) -> tuple[str, ...]:
-    """The arguments of the Compose `run` that mount the keys file: no
-    Compose file and no variable carries it."""
-    return ("-v", f"{keys}:{KEYS_MOUNT_TARGET}:ro", "-e", "TOKENCRATE_CLOUD=1") if keys else ()
+    """The `run` argument of a `--cloud` start: the entrypoint then needs
+    the copy of the keys file mounted (`Launch.copies`)."""
+    return ("-e", "TOKENCRATE_CLOUD=1") if keys else ()
 
 
 def warn_about(access: str, keys: Path | None, memory: str = "", copies: tuple[keyfiles.SessionKeys, ...] = ()) -> None:
@@ -152,19 +160,25 @@ def warn_about(access: str, keys: Path | None, memory: str = "", copies: tuple[k
     tokens gives away. The allowlist of a filtered start is printed when
     its proxy starts (`allowlists.start_lines`)."""
     egress = access != "offline"
-    if tokens := [name for copy in copies for name in copy.names if name.startswith(keyfiles.GIT_TOKEN_PREFIX)]:
+    if tokens := [name for copy in copies if copy.target == keyfiles.GIT_TOKENS_MOUNT_TARGET for name in copy.names]:
         warn(
             f"this session gets the Git tokens {', '.join(tokens)} for Git over HTTPS: every process in the "
             "session can read them and send them to any host its allowlist admits."
         )
     if keys:
-        # An allowlist limits where the session connects, not what it reads.
-        whole = " (all of them: the allowlist does not narrow the mounted file)" if access == "filtered" else ""
-        warn(
-            f"this session offers the cloud providers keyed in {keys}: prompts, file contents, and the "
-            f"conversation so far go to a cloud model you pick, and every process in the session can read the "
-            f"keys{whole}."
-        )
+        names = [name for copy in copies if copy.target == KEYS_MOUNT_TARGET for name in copy.names]
+        if names or access == "report":
+            # Report mode reaches every host, so it gets every line.
+            given = "every line" if access == "report" else f"the lines {', '.join(names)}"
+            warn(
+                f"this session gets {given} of {keys}: prompts, file contents, and the conversation so far go "
+                "to a cloud model you pick, and every process in the session can read those keys."
+            )
+        else:
+            warn(
+                f"this session gets no line of {keys}: its allowlists name no variable that the file sets "
+                "(allowlists list prints each list's --cloud keys)."
+            )
     if keys and memory:
         warn(
             f"the notes the {memory} memory puts in a prompt go to the cloud model with each request, and what "
@@ -560,8 +574,8 @@ def wait_for_proxy(engine: Engine, container: str, ports: set[int]) -> None:
 @dataclass(frozen=True)
 class Launch:
     """One planned agent container start: the service and Compose profiles, the
-    mounted project and home, the access and the keys file it was granted,
-    and the variables every Compose call of the start carries."""
+    mounted project and home, the access, the keys file its cloud key copy
+    comes from, and the variables every Compose call of the start carries."""
 
     agent: str
     service: str
@@ -871,8 +885,8 @@ def plan(
     resolved project directory (`resolve_project_directory`, or a scratch
     directory the wrapper made). `egress` is the value of `--egress` with
     `--cloud`'s joined to it (`allowlists.resolve`; empty: offline). With
-    `cloud` the start gets the keys file, which needs a route out;
-    `egress` alone mounts no keys. A terminal start runs on a network of
+    `cloud` the start gets a copy of the keys file's lines its allowlists
+    name, which needs a route out; `egress` alone mounts no keys. A terminal start runs on a network of
     its own beside its session proxy (`Launch.session`), which relays the
     model services to it. `skill_request` holds `--skills` and
     `--skill-sets` (`SkillRequest`). `checked_ui` adds a UI to the image
@@ -892,7 +906,7 @@ def plan(
         raise TokenCrateError(CLOUD_NEEDS_EGRESS)
     keys = cloud_keys_file(settings, project) if cloud else None
     policy = allowlists.resolve(settings.root, egress) if egress else None
-    copies = session_copies(settings, project, policy)
+    copies = session_copies(settings, project, policy, keys)
     access = policy.mode if policy else "offline"
     if access == "offline" and ui is None and not settings.model_server:
         raise TokenCrateError(OFFLINE_NEEDS_MODEL_SERVER)
@@ -942,7 +956,7 @@ def plan(
     if keys and not settings.model_server:
         print(
             f"No local model ({NO_MODEL_SERVER}): pi starts on its default model of the first provider "
-            "keyed in the file; /model picks another.",
+            "keyed in the session's lines; /model picks another.",
             flush=True,
         )
     if node:

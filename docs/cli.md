@@ -404,20 +404,23 @@ line, checked like the cloud keys file below, and warns that every
 process in the session can read it ([Git over
 HTTPS](agents.md#git-over-https)).
 
-`--cloud` (pi only) also mounts the cloud keys file that
-`LLM_CLOUD_KEYS_FILE` names, read-only, into this one session. Its value
-takes the form of `--egress`, so `--cloud anthropic` is `--cloud
---egress anthropic`; with both values the session reaches both.
+`--cloud` (pi only) also mounts, read-only into this one session, a
+copy of the lines of the cloud keys file that `LLM_CLOUD_KEYS_FILE`
+names whose variables its allowlists name, or every line with `report`.
+Its value takes the form of `--egress`, so `--cloud anthropic` is
+`--cloud --egress anthropic`; with both values the session reaches both.
 `--cloud` without a value needs `--egress <value>`. Put the value after
 the agent's name: in `agent --cloud pi` the flag has none. The wrapper
-warns that every process in the session can read every key in the file
-and that the conversation and file contents sent to a cloud model leave
-this machine. `--cloud` refuses a file that is missing, not a regular
-file, carries `:` or `,` in its path, or lies inside the project, a
-storage directory, `config/`, `local/features/`, `services/`, or
-`build/agents/pi/`, which containers mount or image builds read. The
-entrypoint then refuses a line it cannot use, naming it;
-[Cloud providers](agents.md#cloud-providers) states the line rule.
+names the variables the session gets and warns that every process in
+the session can read those keys and that the conversation and file
+contents sent to a cloud model leave this machine. `--cloud` refuses a
+file that is missing, not a regular file, open to group or others
+(`chmod 600` fixes it), carries `:` or `,` in its path, or lies inside
+the project, a storage directory, `config/`, `local/features/`,
+`services/`, or `build/agents/pi/`, which containers mount or image
+builds read, and a line it cannot use, naming it; [Cloud
+providers](agents.md#cloud-providers) states the line rule and which
+lines a session gets.
 `--egress` alone hands the container no cloud key.
 
 `--memory project|global` needs the `memory` feature ([Memory between
@@ -497,7 +500,7 @@ bin/tokencrate allowlists learn <name> [--dir path] [--since when] [--replace]
 
 `list` prints every allowlist under `config/allowlists` and
 `local/allowlists` (marked `[local]`) with its class, description, hosts,
-and denied hosts. [Allowlists](privacy.md#allowlists) says what a class
+denied hosts, and the cloud keys a `--cloud` session gets with it. [Allowlists](privacy.md#allowlists) says what a class
 means and how to write a list; `--egress` and `--cloud` name lists for
 one start ([`agent`](#agent)).
 

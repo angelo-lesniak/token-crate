@@ -1,5 +1,6 @@
-"""The key file line rules, the Git tokens file, the hosts a session's
-allowlists give it tokens for, and the per-session copy (`keyfiles`)."""
+"""The key file mode and line rules, the cloud keys a session's
+allowlists name, the Git tokens file, the hosts a session's allowlists
+give it tokens for, and the per-session copy (`keyfiles`)."""
 
 from __future__ import annotations
 
@@ -15,8 +16,8 @@ from tokencrate.allowlists import Grant, Policy
 DUMMY = "dummy-not-a-token-4f1e"
 
 
-def policy(*hosts: str, deny: tuple[str, ...] = (), mode: str = "filtered") -> Policy:
-    return Policy(mode, (Grant("test", "full", hosts, deny),) if hosts else ())
+def policy(*hosts: str, deny: tuple[str, ...] = (), mode: str = "filtered", keys: tuple[str, ...] = ()) -> Policy:
+    return Policy(mode, (Grant("test", "full", hosts, deny, keys=keys),) if hosts else ())
 
 
 class KeyFileTests(unittest.TestCase):
@@ -52,6 +53,66 @@ class KeyFileTests(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaisesRegex(TokenCrateError, message):
                 keyfiles.read_lines(self.write(text), "the file")
+
+    def test_a_mode_that_lets_group_or_others_in_is_named_with_chmod_600(self) -> None:
+        self.write("A=x\n")
+        for mode in (0o600, 0o400, 0o700, 0o000):
+            self.file.chmod(mode)
+            self.assertEqual(keyfiles.mode_problem(self.file, "the file"), "", oct(mode))
+        for mode in (0o644, 0o640, 0o604, 0o620, 0o602, 0o610, 0o601, 0o666):
+            self.file.chmod(mode)
+            self.assertEqual(
+                keyfiles.mode_problem(self.file, "the file"),
+                f"the file {self.file} is open to group or others (mode {mode:04o}); run: chmod 600 {self.file}",
+            )
+        self.assertEqual(keyfiles.mode_problem(self.tmp / "missing", "the file"), "")
+
+    def test_a_cloud_session_gets_the_lines_its_allowlists_name(self) -> None:
+        self.write(f"# keys\nANTHROPIC_API_KEY='{DUMMY}'\nOPENAI_API_KEY={DUMMY}\nPI_WARDEN_ENABLED=1\n")
+        for found, names in (
+            (policy("api.anthropic.com", keys=("ANTHROPIC_API_KEY",)), ["ANTHROPIC_API_KEY"]),
+            (policy("api.x.ai", keys=("XAI_API_KEY",)), []),
+            (policy("api.anthropic.com"), []),
+            (
+                Policy(
+                    "filtered",
+                    (
+                        Grant("a", "full", ("api.typesafe.ai",), keys=("PI_WARDEN_ENABLED", "TYPESAFE_API_KEY")),
+                        Grant("b", "full", ("api.openai.com",), keys=("OPENAI_API_KEY",)),
+                    ),
+                ),
+                ["OPENAI_API_KEY", "PI_WARDEN_ENABLED"],
+            ),
+            # Report mode reaches every host: every line, in the file's order.
+            (Policy("report"), ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "PI_WARDEN_ENABLED"]),
+        ):
+            with self.subTest(keys=found.keys, mode=found.mode):
+                copy = keyfiles.session_cloud_keys(self.file, found)
+                self.assertEqual((copy.filename, copy.target), ("cloud-keys", keyfiles.CLOUD_KEYS_MOUNT_TARGET))
+                self.assertEqual(list(copy.names), names)
+                self.assertNotIn(DUMMY, repr(copy))
+        (line,) = keyfiles.session_cloud_keys(self.file, policy("a.example", keys=("ANTHROPIC_API_KEY",))).lines
+        self.assertEqual((line.number, line.value), (2, DUMMY))
+        # The entrypoint's line rules, and a Git token line, refuse the
+        # start naming the line, never the value.
+        for text, message in (
+            (f"OPENAI_API_KEY={DUMMY}\r\n", "the cloud keys file line 1 has a carriage return"),
+            (
+                f"# x\nGIT_TOKEN_GITHUB_COM={DUMMY}\n",
+                "the cloud keys file line 2 sets GIT_TOKEN_GITHUB_COM; a Git token",
+            ),
+            (f"export OPENAI_API_KEY={DUMMY}\n", "the cloud keys file line 1 is not NAME=value"),
+        ):
+            with self.subTest(text=text):
+                self.write(text)
+                with self.assertRaisesRegex(TokenCrateError, message) as raised:
+                    keyfiles.session_cloud_keys(self.file, Policy("report"))
+                self.assertNotIn(DUMMY, str(raised.exception))
+        # A copy without a line is still written: the entrypoint of a
+        # --cloud start needs it mounted.
+        private = self.tmp / "agent-x.private"
+        keyfiles.write_copies(private, (keyfiles.SessionKeys("cloud-keys", keyfiles.CLOUD_KEYS_MOUNT_TARGET, ()),))
+        self.assertEqual((private / "cloud-keys").read_text(), "")
 
     def test_a_line_object_never_shows_its_value(self) -> None:
         (line,) = keyfiles.read_lines(self.write(f"GIT_TOKEN_GITHUB_COM={DUMMY}\n"), "the file")

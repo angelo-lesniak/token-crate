@@ -568,7 +568,8 @@ def cmd_allowlists_list(context: Context, _options: Options, _names: list[str]) 
     for name, entry in allowlists.catalog(context.settings.root).items():
         private = " [local]" if entry.origin == "local" else ""
         deny = f"; deny {', '.join(entry.deny)}" if entry.deny else ""
-        print(f"{name}{private} [{entry.kind}] - {entry.description}: {', '.join(entry.hosts)}{deny}")
+        keys = f"; --cloud keys {', '.join(entry.keys)}" if entry.keys else ""
+        print(f"{name}{private} [{entry.kind}] - {entry.description}: {', '.join(entry.hosts)}{deny}{keys}")
     print(
         "Named by --egress or --cloud for one start, with features (their egress key) and hosts; "
         "private allowlists go below local/allowlists."

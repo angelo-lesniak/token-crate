@@ -2,3 +2,4 @@ schema = 1
 description = "Mistral's API, as pi's bundled provider catalogue calls it"
 class = "full"
 hosts = ["api.mistral.ai"]
+keys = ["MISTRAL_API_KEY"]

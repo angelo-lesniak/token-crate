@@ -55,6 +55,10 @@ class AllowlistTests(unittest.TestCase):
         self.assertEqual(features.load_feature(self.root, "search").egress, ("search-providers",))
         for name in lists:
             self.assertFalse(features.entry_directories(self.root, name), f"{name} is also a feature")
+        # Each provider's list names the variable pi reads for its key.
+        for name, key in (("anthropic", "ANTHROPIC_API_KEY"), ("gemini", "GEMINI_API_KEY"), ("xai", "XAI_API_KEY")):
+            self.assertEqual(lists[name].keys, (key,), name)
+        self.assertEqual(lists["pypi"].keys, ())
 
     def test_a_host_is_a_lowercase_dns_name_and_a_wildcard_names_its_owner(self) -> None:
         for value in ("api.nuget.org", "*.data.mcr.microsoft.com", "xn--bcher-kva.example", "a-1.b2.example"):
@@ -150,6 +154,13 @@ class AllowlistTests(unittest.TestCase):
             ("bad", LIST.format(kind="full", hosts='["a.example"]') + "ports = [1]\n", "ports"),
             ("bad", LIST.format(kind="full", hosts='["a.example"]') + 'deny = ["x"]\n', "'x' is not a host name"),
             ("Bad", LIST.format(kind="full", hosts='["a.example"]'), "unsafe allowlist filename"),
+            ("bad", LIST.format(kind="full", hosts='["a.example"]') + 'keys = ["lower"]\n', "keys entry is not"),
+            (
+                "bad",
+                LIST.format(kind="full", hosts='["a.example"]') + 'keys = ["GIT_TOKEN_A_COM"]\n',
+                "keys entry is not a cloud keys variable other than GIT_TOKEN_",
+            ),
+            ("bad", LIST.format(kind="full", hosts='["a.example"]') + 'keys = "A_KEY"\n', "keys must be a list"),
         ):
             with self.subTest(name=name, message=message):
                 path = self.write(name, text)
@@ -234,6 +245,17 @@ class AllowlistTests(unittest.TestCase):
         self.assertEqual(allowlists.start_lines(policy, Path("/log"))[1], [])
         policy = allowlists.resolve(self.root, "pypi,pypi.org,api.example.com")
         self.assertEqual(policy.grants[-1], allowlists.Grant("named hosts", "", ("api.example.com",)))
+        # The keys of every list, named or a feature's, each once; a named
+        # host brings none, whatever list holds it.
+        self.write(
+            "corp2", LIST.format(kind="full", hosts='["api.corp.example"]') + 'keys = ["CORP_KEY", "BRAVE_API_KEY"]\n'
+        )
+        policy = allowlists.resolve(self.root, "anthropic,search,corp2,api.openai.com")
+        self.assertEqual(
+            policy.keys,
+            ("ANTHROPIC_API_KEY", "EXA_API_KEY", "BRAVE_API_KEY", "TAVILY_API_KEY", "JINA_API_KEY", "CORP_KEY"),
+        )
+        self.assertEqual(allowlists.resolve(self.root, "report,anthropic").keys, ())
 
     def test_the_static_rules_use_defined_acls_in_the_order_that_is_the_policy(self) -> None:
         # services/egress/squid.conf holds the rules, session_conf what

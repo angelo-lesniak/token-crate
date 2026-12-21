@@ -12,8 +12,9 @@ environment handed to a subprocess so Compose reads the file's value. The
 Hugging Face token is moved out of the settings, this process's environment
 and the environment of every subprocess into `Settings.hf_token`, which the
 downloader reads. Provider keys are not settings at all: they live in the
-file `LLM_CLOUD_KEYS_FILE` names, which the wrapper never reads (`agents`),
-and Git tokens in the file `LLM_GIT_TOKENS_FILE` names (`keyfiles`).
+file `LLM_CLOUD_KEYS_FILE` names, and Git tokens in the file
+`LLM_GIT_TOKENS_FILE` names; a session gets a copy of only its lines of
+each (`keyfiles`).
 The container identity (`HOST_UID`, `HOST_GID`) is the calling user, never
 a setting. `Settings.storage` is the one list of the host paths the
 wrapper owns or mounts with the rules that apply to each.

@@ -734,21 +734,21 @@ class CliTests(unittest.TestCase):
         self.assertIn("--file compose/agent-session.yaml --file compose/agent-filtered.yaml --profile ui", ui_run)
         self.assertNotIn("compose/agent-filtered.yaml", forward_run)
         self.assertIn("report mode: this session reaches every public host name through its proxy", egress)
-        # --cloud mounts the keys file on the UI run alone, with the overlay,
-        # and the forwarder run gets neither.
+        # --cloud mounts the session's copy of the keys file on the UI run
+        # alone, with the overlay, and the forwarder run gets neither.
         keys = self.scratch.tmp / "cloud-keys.env"
         keys.write_text("OPENAI_API_KEY=sk-test\n")
         keys.chmod(0o600)
         with self.scratch.ui_listener():
             cloud = self.succeed(*ui_start, "--cloud", "report", **{**common, "LLM_CLOUD_KEYS_FILE": str(keys)})
         _proxy_run, ui_run, forward_run = (line for line in cloud.splitlines() if " run --detach " in line)
-        self.assertIn(f"key_file={keys} ", ui_run)
+        self.assertIn("cloud_keys=OPENAI_API_KEY,0o600/0o700 ", ui_run)
         self.assertIn("--file compose/agent-session.yaml --file compose/agent-filtered.yaml --profile ui", ui_run)
-        self.assertIn("-e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 agent-ui", ui_run)
-        self.assertIn("key_file= ", forward_run)
+        self.assertIn("-e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 -v ", ui_run)
+        self.assertIn("cloud_keys= ", forward_run)
         self.assertNotIn("compose/agent-filtered.yaml", forward_run)
         self.assertNotIn("sk-test", cloud)
-        self.assertIn(f"offers the cloud providers keyed in {keys}", cloud)
+        self.assertIn(f"this session gets every line of {keys}", cloud)
         # The engine's labels are what the check reads: the UI and its
         # forwarder are its target list.
         check = self.succeed("smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", **common)
@@ -884,7 +884,7 @@ class CliTests(unittest.TestCase):
                 )
                 self.assertIn("profile= ", session)
                 self.assertIn("model_list=models-cloud-only.json ", session)
-                self.assertIn(f"key_file={keys} ", session)
+                self.assertIn("cloud_keys=OPENAI_API_KEY,0o600/0o700 ", session)
                 self.assertIn("compose/agent-filtered.yaml", session)
         self.assertEqual(json.loads((pi_lists / "models-cloud-only.json").read_text()), {"providers": {}})
         self.assertEqual((pi_lists / "models.json").read_text(), local)
@@ -895,7 +895,7 @@ class CliTests(unittest.TestCase):
         check = self.succeed("smoke", "--agent", "pi", "--egress", "report", **off)
         self.assertIn("profile= ", check)
         self.assertIn("model_list=models-cloud-only.json ", check)
-        self.assertIn("key_file= ", check)
+        self.assertIn("cloud_keys= ", check)
         self.assertIn("compose/agent-filtered.yaml", check)
         # A local start mounts the local list again, with no `up` in between.
         local_session = self.succeed(

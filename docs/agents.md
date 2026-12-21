@@ -140,34 +140,64 @@ It does not block hooks or the other keys.
 `agent pi --cloud <allowlist>` and `ui <name> --cloud <allowlist>`
 offer cloud models beside the local profile; the value names the
 provider's [allowlist](privacy.md#allowlists), such as `anthropic`, or
-`report`. The keys live in the file that `LLM_CLOUD_KEYS_FILE` names; the
-wrapper mounts it read-only into that one session or UI and never opens
-it. Start from the template, which lists the variables the pinned pi
-reads for single-key providers:
+`report`. The keys live in the file that `LLM_CLOUD_KEYS_FILE` names.
+Start from the template, which lists the variables the pinned pi reads
+for single-key providers, and make the file private to you:
 
 ```bash
 cp cloud-keys.env.example local/cloud-keys.env
+chmod 600 local/cloud-keys.env
 bash bin/tokencrate agent pi --cloud anthropic --dir ~/src/my-project
 ```
 
+A start refuses the file while group or others can read, write, or
+execute it, with a line that names the file and `chmod 600`; `doctor`
+warns about it too. Write access counts because a line that someone
+else adds reaches your sessions.
+
+A session gets only some lines of the file. The wrapper reads the file
+and mounts a copy of those lines read-only into that one session or UI:
+
+- With allowlists, the lines whose variables the allowlists name in
+  their `keys` ([Allowlists](privacy.md#allowlists)), whether a value
+  names the list or a feature brings it: `--cloud anthropic` gets
+  `ANTHROPIC_API_KEY` alone. `allowlists list` prints each list's keys.
+- With `report`, which reaches every host, every line.
+- A host that the value names itself brings no line. For a provider or
+  a setting that no shipped list names, write a private allowlist with
+  its hosts and `keys`, such as `TYPESAFE_API_KEY` and
+  `PI_WARDEN_ENABLED` for pi-warden.
+
+A provider whose line the file lacks is left out of the copy and the
+start goes on without it; the start's warning names the variables the
+session gets, or says that it gets none. The copy is written into the
+session's private directory under `build/sessions/` (mode `0700`, the
+file `0600`), mounted into the session's agent or UI container and not
+into its proxy, and goes when the session ends. When the wrapper is
+killed, the next `up`, `agent`, `smoke --agent`, or `ui` start removes
+the session it left with its copies, and `down` removes every copy.
+
 Each line is `NAME=value` with an upper-case name; blank lines and
 lines starting with `#` are skipped, and matching quotes around a value
-are removed. The container's entrypoint exports each key without
-expanding anything. It refuses a line with a carriage return and a name
-the agent image owns, such as `PATH`, `LD_*`, `TOKENCRATE_*`, a
-telemetry switch, the `memory` feature's `PI_MEMORY_*`, or a proxy
-variable such as `HTTPS_PROXY` or `NO_PROXY`; the refusal names the
-line and the variable, and the `case` list in
-[`entrypoint.sh`](../services/agents/entrypoint.sh) is the full set.
+are removed. The start refuses a line that breaks these rules, a line
+with a carriage return, and a `GIT_TOKEN_` line, naming the line and the
+variable, never the value. The container's entrypoint exports each key
+of the copy without expanding anything. It refuses a name the agent
+image owns, such as `PATH`, `LD_*`, `TOKENCRATE_*`, a telemetry switch,
+the `memory` feature's `PI_MEMORY_*`, or a proxy variable such as
+`HTTPS_PROXY` or `NO_PROXY`; the refusal names the variable, and the
+`case` list in [`entrypoint.sh`](../services/agents/entrypoint.sh) is
+the full set.
 
 A session starts on the local profile; pick a cloud model with `/model`,
 or start on one with `-- --model <provider>/<model>`. The `roles` feature's
 orchestrator and reviewer run on the session's model, its scout and
 worker on the local profile, unless `work/PROJECT.md` names a model for
-the role ([Long projects](projects.md)). A provider is offered as soon as its key variable
-is set, with the regional and plan variants that read the same
-variable, and answers when the `--cloud` value reaches its host;
-`HF_TOKEN` in the file enables pi's Hugging Face provider.
+the role ([Long projects](projects.md)). A provider is offered as soon as the session
+gets its key variable, with the regional and plan variants that read
+the same variable, and answers when the `--cloud` value reaches its
+host; `HF_TOKEN` among the session's lines enables pi's Hugging Face
+provider.
 The wrapper does not set up a provider that needs a login or a second
 variable, such as pi's ChatGPT subscription (`openai-codex`).
 
@@ -176,17 +206,17 @@ Use `--cloud` only in a project you trust:
 - The whole conversation leaves the machine, the turns the local model
   answered included ([What leaves the
   machine](privacy.md#what-leaves-the-machine)).
-- Every process in the session can read every key in the file and use
+- Every process in the session can read every key of its copy and use
   the route out, so a project whose `AGENTS.md` or scripts ask for the
-  keys can send them to any host the session reaches. The `--cloud`
-  value limits where the session connects, not which keys it holds, and
-  a provider's API is itself a way out: data sent there with another
-  person's key reaches that person's account. A key printed into a
+  keys can send them to any host the session reaches; with `report`
+  that is every key in the file. A provider's API is itself a way out:
+  data sent there with another person's key reaches that person's
+  account. A key printed into a
   transcript stays in the project's agent home, which later sessions and
   browser UIs of that project mount.
-- A browser UI started with `--cloud` holds the keys until it stops
+- A browser UI started with `--cloud` holds its copy until it stops
   ([`ui`](cli.md#ui) says what stops it), and whatever reaches its port
-  can use them, every local process and every other browser UI
+  can use its keys, every local process and every other browser UI
   included. Run one such UI at a time and stop it when the work is
   done.
 
@@ -214,6 +244,7 @@ forge's allowlist or host:
 
 ```bash
 cp git-tokens.env.example local/git-tokens.env   # fill in GIT_TOKEN_GITHUB_COM
+chmod 600 local/git-tokens.env
 git clone https://github.com/<owner>/<repository>.git ~/src/my-project-agent
 bash bin/tokencrate agent pi --egress github --dir ~/src/my-project-agent
 ```
@@ -223,25 +254,30 @@ and `-` as `_`, so `github.com` is `GIT_TOKEN_GITHUB_COM`. The line
 rules of the cloud keys file apply ([Cloud
 providers](#cloud-providers)). The start refuses any other name, an
 empty token, and a variable set twice; the refusal names the line and
-the variable, never the token. The file has the location checks of the
-cloud keys file ([`agent`](cli.md#agent)).
+the variable, never the token. The file has the mode and location
+checks of the cloud keys file ([`agent`](cli.md#agent)), so give it
+mode `0600` too. A filtered start reads the whole file, so a line it
+refuses, or a variable whose host has more than 16 `.` or `-`, refuses
+every start with allowlists, also one that admits no forge.
 
 A session gets only the lines of the hosts its allowlists admit: a
 named host, or a wildcard's name and every name below it, minus the
-hosts the lists deny. A variable can stand for several hosts
-(`GIT_TOKEN_A_B_COM` for `a-b.com` and `a.b.com`); when the allowlists
-admit more than one of them, the start is refused, naming the variable
-and two of the hosts. The wrapper reads the file only for a start with
-allowlists, not for `report` or a session without `--egress`, and
-writes those lines into a copy that it mounts read-only into the
-session's agent or UI container, not into its proxy. The copy goes when
-the session ends. Without the file or a matching line, nothing is
-mounted.
+hosts the lists deny. A variable stands for every host whose name it
+spells, with each `_` read as `.` or `-`: `GIT_TOKEN_A_B_COM` serves
+both `a-b.com` and `a.b.com`, and the helper answers each with that
+token. When the allowlists admit more than one of those hosts, the
+start is refused, naming the variable and two of the hosts. The wrapper
+reads the file only for a start with allowlists, not for `report` or a
+session without `--egress`, and writes those lines into a copy that is
+handled like the cloud keys copy ([Cloud
+providers](#cloud-providers)). Without the file or a matching line,
+nothing is mounted.
 
 Git in the container asks a credential helper of the image, which
 answers an `https` request for a host of the copy with the user name
 `tokencrate` and the token as the password; nothing puts a token in the
-environment. The helper ignores `store` and `erase`. The cloud keys
+environment. A forge URL with a port, such as
+`https://git.example.com:8443/`, gets no token. The helper ignores `store` and `erase`. The cloud keys
 file refuses a `GIT_TOKEN_` line.
 
 Every process in the session can read the token and send it to any

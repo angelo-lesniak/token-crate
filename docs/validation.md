@@ -254,12 +254,13 @@ directory and write `local/cloud-keys.env` with one placeholder key
    no key value in the output; with `--egress anthropic` instead, no
    Anthropic model.
 2. `bash bin/tokencrate agent pi --cloud anthropic --dir <project-a>` with no
-   keys file, a directory at its path, or the file below the project,
-   and `bash bin/tokencrate agent pi --cloud --dir <project-a>`: a
-   one-sentence refusal each, before the pre-flight.
+   keys file, a directory at its path, the file below the project, or
+   the file with mode `0644`, and `bash bin/tokencrate agent pi --cloud
+   --dir <project-a>`: a one-sentence refusal each, before the
+   pre-flight.
 3. `bash bin/tokencrate ui pi-web --cloud anthropic --dir <project-a>`, then
-   inspect the UI container with the engine: the keys file mounted
-   read-only, `TOKENCRATE_CLOUD=1`, addresses on the `ui` network and
+   inspect the UI container with the engine: the session's copy of the
+   keys file mounted read-only, `TOKENCRATE_CLOUD=1`, addresses on the `ui` network and
    its session network, and no key value in the document.
    `bash bin/tokencrate smoke --agent pi` reports every UI address and
    forwarder as `not reachable`, and 0 failures.

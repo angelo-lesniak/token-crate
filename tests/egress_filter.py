@@ -67,9 +67,10 @@ containment check `smoke --agent` in its own session):
           the retired --egress all and --cloud all, the retired
           --no-peers, and an offline terminal start without the model
           server are refused
-    T16   filtered UI with --cloud: a planted key is in no proxy log,
-          container log or document, or wrapper output; another provider
-          gets 403
+    T16   filtered UI with --cloud anthropic and a keys file of two
+          providers: its copy and every process environment hold the
+          Anthropic key alone; a planted key is in no proxy log, container
+          log or document, or wrapper output; another provider gets 403
     CLOUD terminal (`agent pi --cloud <provider>`): one real prompt is
           answered through the provider's allowlist and logged, and no
           key value appears in output, log, or agent home
@@ -80,7 +81,8 @@ LLM_CLOUD_KEYS_FILE exists (EGRESS_CLOUD_PROVIDER, default anthropic,
 names the allowlist and pi's provider; EGRESS_CLOUD_MODEL the model); the
 file is read only to search outputs for its values and never printed.
 With `--cloud-dummy` CLOUD writes its own keys file with an invalid key
-instead, and expects the provider's 401 through the tunnel. `--dns-log`
+for the provider and another provider's instead, and expects the
+provider's 401 through the tunnel. `--dns-log`
 runs CoreDNS (DNS_LOG_IMAGE) on the stack's default network, appends it as
 `dns_nameservers` to the filtered UI's session.conf, reconfigures the
 proxy for T6 and T7, and restores and removes both after. The module
@@ -110,7 +112,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tokencrate import agenthome, egresslog, env, session  # noqa: E402
+from tokencrate import agenthome, allowlists, egresslog, env, keyfiles, session  # noqa: E402
 from tokencrate import engine as engines  # noqa: E402
 
 PASS, FAIL, SKIP, MANUAL = "PASS", "FAIL", "SKIP", "MANUAL"
@@ -154,7 +156,17 @@ LITERALS = (
 CLOUD_PROVIDER = os.environ.get("EGRESS_CLOUD_PROVIDER", "anthropic")
 CLOUD_MODEL = os.environ.get("EGRESS_CLOUD_MODEL", "claude-haiku-4-5")
 PROVIDER_HOSTS = {"anthropic": "api.anthropic.com", "openai": "api.openai.com"}
-PROVIDER_KEYS = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY"}
+# The variable whose line of the keys file each provider's allowlist gives
+# a --cloud session (its `keys`).
+PROVIDER_KEYS = {
+    name: entry.keys[0] for name, entry in allowlists.catalog(ROOT).items() if name in PROVIDER_HOSTS and entry.keys
+}
+# The names of the variables of the session's copy and of every process
+# environment in the container, each once; never a value.
+SESSION_KEY_NAMES = f"""cut -d= -f1 {keyfiles.CLOUD_KEYS_MOUNT_TARGET} | sort -u | paste -sd, -
+for p in /proc/[0-9]*; do tr '\\0' '\\n' < "$p/environ" 2>/dev/null; done \\
+  | sed -n 's/^\\([A-Z_]*_API_KEY\\)=.*/\\1/p' | sort -u | paste -sd, -
+"""
 
 # What the container's proxy answered for "$@" (a later -x wins): the
 # CONNECT answer unless the tunnel opened, else the response; 000 when
@@ -1106,16 +1118,22 @@ def refusals(run: Run) -> tuple[str, str]:
     return verdict.result("every start without an allowlist or a proxy's purpose refused, nothing started")
 
 
-@check("T16", "no key or token text in the proxy's logs or the wrapper's output; one provider only")
+@check("T16", "the provider's key alone, and no key text in the proxy's logs or the wrapper's output")
 def no_keys(run: Run) -> tuple[str, str]:
     verdict = Verdict()
     canary = f"sk-ant-tokencrate-canary-{secrets.token_hex(12)}"
+    other = f"sk-tokencrate-canary-{secrets.token_hex(12)}"
     keys = run.scratch / "keys" / "cloud-keys.env"
     keys.parent.mkdir(mode=0o700)
-    keys.write_text(f"ANTHROPIC_API_KEY={canary}\n", encoding="utf-8")
+    keys.write_text(f"ANTHROPIC_API_KEY={canary}\nOPENAI_API_KEY={other}\n", encoding="utf-8")
     keys.chmod(0o600)
-    lists = f"{TEST_LIST},anthropic"
-    ui = run.start_ui(UI, "--cloud", "--egress", lists, extra={"LLM_CLOUD_KEYS_FILE": str(keys)})
+    ui = run.start_ui(UI, "--cloud", "anthropic", "--egress", TEST_LIST, extra={"LLM_CLOUD_KEYS_FILE": str(keys)})
+    names = run.shell(ui.container, SESSION_KEY_NAMES)
+    copy, environment = ((names.stdout.splitlines() + ["", ""])[:2]) if names.returncode == 0 else ("?", "?")
+    verdict.expect(copy == "ANTHROPIC_API_KEY", f"the session's copy holds ANTHROPIC_API_KEY alone ({copy})")
+    verdict.expect(
+        environment == "ANTHROPIC_API_KEY", f"the container's processes hold ANTHROPIC_API_KEY alone ({environment})"
+    )
     curl = ("-H", f"Authorization: Bearer {canary}", "-H", f"x-api-key: {canary}", "-U", f"{canary}:{canary}")
     for url in (f"http://example.com/{canary}?key={canary}", f"http://iana.org/{canary}?key={canary}"):
         run.through_proxy(ui.container, url, *curl)
@@ -1130,8 +1148,9 @@ def no_keys(run: Run) -> tuple[str, str]:
         places[f"{container} logs"] = logs.stdout + logs.stderr
         places[f"{container} document"] = json.dumps(run.inspect(container))
     places["the wrapper's output"] = "\n".join(run.outputs)
+    places["the key names"] = names.stdout + names.stderr
     for name, text in places.items():
-        verdict.expect(canary not in text, f"no key text in {name}")
+        verdict.expect(canary not in text and other not in text, f"no key text in {name}")
     return verdict.result(f"the planted key appears in none of {len(places)} places")
 
 
@@ -1142,8 +1161,10 @@ def real_cloud(run: Run) -> tuple[str, str]:
     if run.cloud_dummy:
         keys = run.scratch / "cloud-dummy" / "cloud-keys.env"
         keys.parent.mkdir(mode=0o700)
+        # Two providers' keys: the session gets its provider's line alone.
         keys.write_text(
-            f"{PROVIDER_KEYS[CLOUD_PROVIDER]}=sk-dummy-not-a-key-{secrets.token_hex(12)}\n", encoding="utf-8"
+            "".join(f"{name}=sk-dummy-not-a-key-{secrets.token_hex(12)}\n" for name in PROVIDER_KEYS.values()),
+            encoding="utf-8",
         )
         keys.chmod(0o600)
     elif not keys.is_file():

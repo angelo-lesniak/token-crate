@@ -20,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import SOURCE_ROOT, Scratch, tool_path
-from tokencrate import TokenCrateError, agenthome, agents, env, profiles, publish, runtime, session
+from tokencrate import TokenCrateError, agenthome, agents, env, keyfiles, profiles, publish, runtime, session
 from tokencrate.features import Feature
 
 LLAMA_ADDRESS = "10.89.0.3"
@@ -256,7 +256,7 @@ class ProjectDirectoryTests(unittest.TestCase):
 
 
 class CloudKeysFileTests(unittest.TestCase):
-    """The file `agent --cloud` mounts: checked, never read, by the wrapper."""
+    """The key files a session's copies come from: their checks."""
 
     def setUp(self) -> None:
         self.scratch = Scratch()
@@ -283,15 +283,26 @@ class CloudKeysFileTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "contains ':' or ','"):
             session.cloud_keys_file(self.settings(LLM_CLOUD_KEYS_FILE=str(odd)), self.scratch.project)
 
-    def test_the_file_is_accepted_whatever_its_mode(self) -> None:
-        # Other local users are outside the threat model (SECURITY.md).
+    def test_a_file_that_group_or_others_may_open_is_refused(self) -> None:
+        # B-010: read or write by group or others; one line naming chmod 600.
         settings = self.settings()
-        path = settings.cloud_keys_file
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("OPENAI_API_KEY=sk\n")
-        for mode in (0o644, 0o660, 0o400):
-            path.chmod(mode)
-            self.assertEqual(session.cloud_keys_file(settings, self.scratch.project), path)
+        for path, check, label in (
+            (settings.cloud_keys_file, session.cloud_keys_file, "the cloud keys file"),
+            (settings.git_tokens_file, session.git_tokens_file, "the Git tokens file"),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("OPENAI_API_KEY=sk\n" if "cloud" in label else "GIT_TOKEN_GITHUB_COM=dummy\n")
+            for mode in (0o644, 0o640, 0o604, 0o620, 0o602, 0o660, 0o610):
+                with self.subTest(label=label, mode=oct(mode)):
+                    path.chmod(mode)
+                    message = f"{label} {path} is open to group or others (mode {mode:04o}); run: chmod 600 {path}"
+                    with self.assertRaises(TokenCrateError) as caught:
+                        check(settings, self.scratch.project)
+                    self.assertEqual(str(caught.exception), message)
+            for mode in (0o600, 0o400, 0o700):
+                with self.subTest(label=label, mode=oct(mode)):
+                    path.chmod(mode)
+                    self.assertEqual(check(settings, self.scratch.project), path)
 
     def test_the_file_is_refused_inside_a_directory_a_container_reads(self) -> None:
         # Every offline session mounts the storage directories and the
@@ -324,9 +335,11 @@ class CloudKeysFileTests(unittest.TestCase):
             session.git_tokens_file(settings, self.scratch.project)
         path.rmdir()
         path.write_text("GIT_TOKEN_GITHUB_COM=dummy\n")
+        path.chmod(0o600)
         self.assertEqual(session.git_tokens_file(settings, self.scratch.project), path)
         odd = self.scratch.tmp / "a,b.env"
         odd.write_text("")
+        odd.chmod(0o600)
         with self.assertRaisesRegex(TokenCrateError, "the Git tokens file path contains ':' or ','"):
             session.git_tokens_file(self.settings(LLM_GIT_TOKENS_FILE=str(odd)), self.scratch.project)
         for label, directory in (
@@ -338,6 +351,7 @@ class CloudKeysFileTests(unittest.TestCase):
                 directory.mkdir(parents=True, exist_ok=True)
                 inside = directory / "git-tokens.env"
                 inside.write_text("")
+                inside.chmod(0o600)
                 with self.assertRaisesRegex(TokenCrateError, f"the Git tokens file lies inside {label}"):
                     session.git_tokens_file(self.settings(LLM_GIT_TOKENS_FILE=str(inside)), self.scratch.project)
                 inside.unlink()
@@ -591,8 +605,12 @@ class LaunchTests(unittest.TestCase):
             )
         self.assertEqual(launch.access, "report")
         self.assertEqual(launch.keys, keys)
-        self.assertIn(f"keyed in {keys}", stderr.getvalue())
+        self.assertEqual([(copy.filename, copy.names) for copy in launch.copies], [("cloud-keys", ("A_API_KEY",))])
+        self.assertIn(f"this session gets every line of {keys}", stderr.getvalue())
         launch.run(self.engine, "tokencrate-agent-000000000000", "-e", "X=1", detach=True, proxy=PROXY)
+        private = keyfiles.private_directory(
+            session.session_names(settings.build_dir, "tokencrate-agent-000000000000").directory
+        )
         self.assertEqual(
             self.run_arguments(0),
             (
@@ -603,12 +621,12 @@ class LaunchTests(unittest.TestCase):
                 "X=1",
                 "--name",
                 "tokencrate-agent-000000000000",
-                "-v",
-                f"{keys}:{session.KEYS_MOUNT_TARGET}:ro",
                 "-e",
                 "TOKENCRATE_CLOUD=1",
                 "-e",
                 "TOKENCRATE_EGRESS_REPORT=1",
+                "-v",
+                f"{private}/cloud-keys:{session.KEYS_MOUNT_TARGET}:ro",
                 "agent-pi",
             ),
         )
@@ -1010,7 +1028,7 @@ class CloudSessionTests(unittest.TestCase):
         self.scratch.render_fixture(self.PROFILE)
         self.project = str(self.scratch.project)
         self.keys = self.scratch.tmp / "cloud-keys.env"
-        self.keys.write_text("ANTHROPIC_API_KEY=sk-ant-test\n")
+        self.keys.write_text("# two providers\nANTHROPIC_API_KEY=sk-ant-test\nOPENAI_API_KEY=sk-openai-test\n")
         self.keys.chmod(0o600)
         self.running = {"FAKE_ENGINE_LLAMA_RUNNING": "true", "LLM_CLOUD_KEYS_FILE": str(self.keys)}
 
@@ -1034,25 +1052,42 @@ class CloudSessionTests(unittest.TestCase):
         for flags, overlay in (((), False), (("--egress", "report"), True)):
             with self.subTest(flags=flags):
                 output = self.succeed(*self.agent(*flags))
-                self.assertIn("env_keys= key_file= ", output)
+                self.assertIn("env_keys= cloud_keys= ", output)
                 self.assertEqual("compose/agent-filtered.yaml" in output, overlay)
                 self.assertNotIn("TOKENCRATE_CLOUD", output)
-                self.assertNotIn("offers the cloud provider", output)
+                self.assertNotIn("this session gets", output)
 
-    def test_cloud_mounts_the_keys_file_read_only_names_the_container_and_implies_egress(self) -> None:
+    def test_cloud_mounts_a_copy_of_its_providers_lines_read_only_and_implies_egress(self) -> None:
         output = self.succeed(*self.agent("--cloud", "report"))
         self.assertIn("compose/agent-filtered.yaml", output)
-        self.assertIn(f"this session offers the cloud providers keyed in {self.keys}", output)
-        self.assertIn("every process in the session can read the keys", output)
-        # Only the `run` mounts the file, with its own `-v`; the build before
+        self.assertIn(f"this session gets every line of {self.keys}", output)
+        self.assertIn("every process in the session can read those keys", output)
+        # Only the `run` mounts the copy, with its own `-v`; the build before
         # it sees none, and no key is ever in the engine's environment.
-        self.assertIn(f"env_keys= key_file={self.keys} ", output)
+        # Report mode reaches every host, so it gets every line.
+        self.assertIn("env_keys= cloud_keys=ANTHROPIC_API_KEY,OPENAI_API_KEY,0o600/0o700 ", output)
         self.assertRegex(
             output,
-            rf"run --rm -T --name tokencrate-agent-[0-9a-f]{{12}} -v {self.keys}:{session.KEYS_MOUNT_TARGET}:ro "
-            "-e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 agent-pi pi",
+            r"run --rm -T --name tokencrate-agent-([0-9a-f]{12}) -e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 "
+            rf"-v \S+/build/sessions/agent-\1\.private/cloud-keys:{session.KEYS_MOUNT_TARGET}:ro agent-pi pi",
         )
+        # A provider's allowlist gets its line alone; one without a line, none.
+        output = self.succeed(*self.agent("--cloud", "anthropic"))
+        self.assertIn("cloud_keys=ANTHROPIC_API_KEY,0o600/0o700 ", output)
+        self.assertIn(f"this session gets the lines ANTHROPIC_API_KEY of {self.keys}", output)
+        output = self.succeed(*self.agent("--cloud", "anthropic,openai,pypi"))
+        self.assertIn("cloud_keys=ANTHROPIC_API_KEY,OPENAI_API_KEY,0o600/0o700 ", output)
+        output = self.succeed(*self.agent("--cloud", "gemini"))
+        self.assertIn("cloud_keys=0o600/0o700 ", output)
+        self.assertIn(f"this session gets no line of {self.keys}: its allowlists name no variable", output)
+        output = self.succeed(*self.agent("--cloud", "--egress", "pypi,api.anthropic.com"))
+        self.assertIn("cloud_keys=0o600/0o700 ", output)
         self.assertNotIn("sk-ant-test", output)
+        self.assertNotIn("sk-openai-test", output)
+        self.assertEqual(list((self.scratch.root / "build" / "sessions").iterdir()), [])
+        # A Git token line in the file refuses the start, naming the line.
+        self.keys.write_text("ANTHROPIC_API_KEY=sk-ant-test\nGIT_TOKEN_GITHUB_COM=sk-ant-test\n")
+        self.expect_failure("the cloud keys file line 2 sets GIT_TOKEN_GITHUB_COM", *self.agent("--cloud", "anthropic"))
 
     def test_the_terminal_is_attached_only_when_the_session_runs_in_one(self) -> None:
         # Under a pipe (a script, cron, CI) Compose gets -T and attaches no
@@ -1129,20 +1164,21 @@ class CloudSessionTests(unittest.TestCase):
                 "report",
                 **common,
             )
-        self.assertIn(f"this session offers the cloud providers keyed in {self.keys}", output)
+        self.assertIn(f"this session gets every line of {self.keys}", output)
         proxy_run, ui_run, forward_run = (line for line in output.splitlines() if " run --detach " in line)
         self.assertIn("--file compose/agent-session.yaml --file compose/agent-filtered.yaml --profile ui", ui_run)
+        private = self.scratch.root / "build" / "sessions" / "ui-pi-web.private"
         self.assertRegex(
             ui_run,
             r"run --detach --no-deps -T --name tokencrate-ui-pi-web "
             + re.escape(
-                f"-v {self.keys}:{session.KEYS_MOUNT_TARGET}:ro -e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 "
-                "agent-ui"
+                "-e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 "
+                f"-v {private}/cloud-keys:{session.KEYS_MOUNT_TARGET}:ro agent-ui"
             ),
         )
-        self.assertIn(f"key_file={self.keys} ", ui_run)
+        self.assertIn("cloud_keys=ANTHROPIC_API_KEY,OPENAI_API_KEY,0o600/0o700 ", ui_run)
         for other in (proxy_run, forward_run):
-            self.assertIn("key_file= ", other)
+            self.assertIn("cloud_keys= ", other)
             self.assertNotIn("TOKENCRATE_CLOUD", other)
         self.assertNotIn("compose/agent-filtered.yaml", forward_run)
         self.assertNotIn("sk-ant-test", output)
@@ -1151,6 +1187,7 @@ class CloudSessionTests(unittest.TestCase):
         dummy = "dummy-not-a-token-77d0"
         tokens = self.scratch.tmp / "git-tokens.env"
         tokens.write_text(f"GIT_TOKEN_GITHUB_COM={dummy}\nGIT_TOKEN_GITLAB_COM={dummy}\n")
+        tokens.chmod(0o600)
         with_tokens = {"LLM_GIT_TOKENS_FILE": str(tokens)}
         output = self.succeed(*self.agent("--egress", "github"), **with_tokens)
         (proxy_run,) = (line for line in output.splitlines() if " run --detach " in line)
@@ -1187,7 +1224,7 @@ class CloudSessionTests(unittest.TestCase):
             with self.subTest(flags=flags):
                 check = self.succeed("smoke", "--agent", "pi", "--profile", self.PROFILE, *flags)
                 self.assertEqual("compose/agent-filtered.yaml" in check, bool(flags))
-                self.assertIn("env_keys= key_file= ", check)
+                self.assertIn("env_keys= cloud_keys= ", check)
                 self.assertNotIn("TOKENCRATE_CLOUD", check)
         self.expect_failure("--egress applies to smoke --agent", "smoke", "--egress", "--profile", self.PROFILE)
 
@@ -1352,6 +1389,7 @@ class SessionProxyTests(unittest.TestCase):
         tokens = self.settings.git_tokens_file
         tokens.parent.mkdir(parents=True, exist_ok=True)
         tokens.write_text(f"GIT_TOKEN_GITHUB_COM='{dummy}'\nGIT_TOKEN_GITLAB_COM={dummy}\n")
+        tokens.chmod(0o600)
         launch, out, err = self.plan(egress="github,pypi")
         self.assertEqual([copy.names for copy in launch.copies], [("GIT_TOKEN_GITHUB_COM",)])
         self.assertIn("this session gets the Git tokens GIT_TOKEN_GITHUB_COM for Git over HTTPS", err)
@@ -1659,9 +1697,10 @@ class SessionProxyTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "runs inside Launch.session"):
             launch.run(self.engine, "tokencrate-agent-x")
 
-    def test_cloud_needs_an_allowlist_and_says_the_whole_file_is_mounted(self) -> None:
+    def test_cloud_needs_an_allowlist_and_names_the_lines_its_copy_holds(self) -> None:
+        dummy = "sk-dummy-not-a-key-51e0"
         keys = self.scratch.tmp / "keys.env"
-        keys.write_text("A_API_KEY=x\n")
+        keys.write_text(f"A_API_KEY=x\nANTHROPIC_API_KEY='{dummy}'\nOPENAI_API_KEY={dummy}\n")
         keys.chmod(0o600)
         self.settings = env.load(
             self.scratch.root,
@@ -1671,12 +1710,40 @@ class SessionProxyTests(unittest.TestCase):
             with self.assertRaisesRegex(TokenCrateError, "^--cloud needs a route out: .*--cloud anthropic"):
                 self.plan(cloud=True)
             checked.assert_not_called()
-        _, _, err = self.plan(cloud=True, egress="anthropic")
-        self.assertIn("can read the keys (all of them: the allowlist does not narrow the mounted file).", err)
-        # With every host reachable there is no allowlist to speak of.
-        _, _, err = self.plan(cloud=True, egress="report")
-        self.assertIn("every process in the session can read the keys.", err)
+        launch, _, err = self.plan(cloud=True, egress="anthropic")
+        self.assertIn(f"this session gets the lines ANTHROPIC_API_KEY of {keys}: prompts", err)
+        self.assertIn("every process in the session can read those keys.", err)
+        private = self.settings.build_dir / "sessions" / "agent-x.private"
+        seen: list[tuple[str, int]] = []
+
+        def compose(*args, **kwargs):
+            if "agent-pi" in args:
+                copy = private / "cloud-keys"
+                seen.append((copy.read_text(), stat.S_IMODE(copy.stat().st_mode)))
+
+        self.engine.compose.side_effect = compose
+        out, start_err = self.start(launch)
+        # The copy holds the line with its quotes removed, as the entrypoint reads it.
+        self.assertEqual(seen, [(f"ANTHROPIC_API_KEY={dummy}\n", 0o600)])
+        self.assertIn(f"{private}/cloud-keys:{session.KEYS_MOUNT_TARGET}:ro", self.engine.compose.call_args.args)
+        self.assertNotIn(f"{private}", str(self.proxy_call()))
+        self.assertNotIn(dummy, out + err + start_err + str(launch) + str(self.engine.compose.call_args_list))
+        self.assertFalse(private.exists())
+        self.engine.compose.side_effect = None
+        # A feature brings its list's keys, as a list named itself does.
+        launch, _, _ = self.plan(cloud=True, egress="search,openai")
+        self.assertEqual([copy.names for copy in launch.copies], [("OPENAI_API_KEY",)])
+        # With every host reachable, every line.
+        launch, _, err = self.plan(cloud=True, egress="report")
+        self.assertEqual([copy.names for copy in launch.copies], [("A_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")])
+        self.assertIn(f"this session gets every line of {keys}", err)
         self.assertNotIn("allowlist", err)
+        # A line the entrypoint could not read refuses the start before it,
+        # naming the line, never the value.
+        keys.write_text(f"ANTHROPIC_API_KEY={dummy}\r\n")
+        with self.assertRaises(TokenCrateError) as caught:
+            self.plan(cloud=True, egress="anthropic")
+        self.assertEqual(str(caught.exception), "the cloud keys file line 1 has a carriage return; use LF line endings")
 
     def test_the_check_gets_the_session_proxy_and_the_other_sessions(self) -> None:
         def item(name: str, service: str, address: str) -> dict:

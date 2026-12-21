@@ -19,7 +19,8 @@ readonly LOCAL_SKILLS="$PREFIX/opt/tokencrate/skills-local"
 # line) and the files it seeds into the agent home.
 readonly IMAGE_PACKAGES="$PREFIX/opt/tokencrate/pi-packages.txt"
 readonly HOME_SEED="$PREFIX/opt/tokencrate/home-seed"
-# Bound read-only by the `run -v` of a `--cloud` start (`agent pi --cloud`,
+# The session's copy of the cloud keys file (the lines its allowlists name),
+# bound read-only by the `run -v` of a `--cloud` start (`agent pi --cloud`,
 # `ui <name> --cloud`), which also sets TOKENCRATE_CLOUD; absent otherwise.
 readonly CLOUD_KEYS="$PREFIX/etc/tokencrate/cloud-keys"
 # Bound read-only by the `run -v` of a start whose allowlists admit a host
@@ -216,7 +217,7 @@ fi
 [[ -n "${GIT_AUTHOR_EMAIL:-}" ]] || unset GIT_AUTHOR_EMAIL GIT_COMMITTER_EMAIL
 export USER=agent LOGNAME=agent
 
-# --- Cloud-provider keys: only a `--cloud` start mounts this file, and only
+# --- Cloud-provider keys: only a `--cloud` start mounts this copy, and only
 # --- it sets TOKENCRATE_CLOUD. It is read the way the wrapper reads .env:
 # --- one NAME=value line per key, matching quotes removed, nothing
 # --- expanded, blank and # lines skipped. The names this script sets
@@ -228,7 +229,9 @@ export USER=agent LOGNAME=agent
 # --- pi --memory` sets, and the proxy settings, which would move a filtered
 # --- session's requests off its allowlist proxy or past it) are refused;
 # --- every other name is the user's choice. Lower-case names fail the
-# --- NAME check already.
+# --- NAME check already. The wrapper checked the file's lines before it
+# --- wrote the copy, whose line numbers are not the file's, so the refusal
+# --- of a name names the variable alone.
 if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
   [[ -f "$CLOUD_KEYS" ]] || die "the cloud keys file is not mounted as a regular file at $CLOUD_KEYS"
   number=0
@@ -243,9 +246,9 @@ if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
         | PI_CODING_AGENT_DIR | XDG_* | PI_SKIP_VERSION_CHECK | PI_OFFLINE | PI_LENS_* | PILENS_* | DOTNET_* | NUGET_* | NPM_CONFIG_* | NODE_OPTIONS \
         | PI_MEMORY_* | PI_WEB_* | NEXT_* | SKILLS_API_URL | PI_OAUTH_CALLBACK_HOST \
         | HTTP_PROXY | HTTPS_PROXY | NO_PROXY | ALL_PROXY | NODE_USE_ENV_PROXY | PLAYWRIGHT_MCP_PROXY_*)
-        die "cloud keys file line $number sets $name, which the agent image owns" ;;
+        die "the cloud keys file sets $name, which the agent image owns" ;;
       GIT_TOKEN_*)
-        die "cloud keys file line $number sets $name; a Git token belongs in the Git tokens file (LLM_GIT_TOKENS_FILE)" ;;
+        die "the cloud keys file sets $name; a Git token belongs in the Git tokens file (LLM_GIT_TOKENS_FILE)" ;;
     esac
     value=${line#*=}
     value=${value%"${value##*[![:space:]]}"}

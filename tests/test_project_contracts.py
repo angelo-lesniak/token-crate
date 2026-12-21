@@ -27,7 +27,19 @@ except ImportError:
     ) from None
 
 from tests.support import HOME_IN_CONTAINER, home_tmpfs_directories
-from tokencrate import PROJECT_ROOT, agenthome, engine, env, features, profiles, runtime, session, stacks, uis
+from tokencrate import (
+    PROJECT_ROOT,
+    agenthome,
+    allowlists,
+    engine,
+    env,
+    features,
+    profiles,
+    runtime,
+    session,
+    stacks,
+    uis,
+)
 from tokencrate.cli import USAGE
 from tokencrate.env import PIN_KEYS
 
@@ -1094,6 +1106,11 @@ class ProjectContractTests(unittest.TestCase):
             self.assertTrue(not line.strip() or line.startswith("#"), f"cloud-keys.env.example line: {line}")
         names = re.findall(r"^# ([A-Z][A-Z0-9_]*)=", read_text("cloud-keys.env.example"), re.MULTILINE)
         self.assertIn("ANTHROPIC_API_KEY", names)
+        # Every variable a shipped allowlist gives a --cloud session is one
+        # the template names.
+        for path in sorted((PROJECT_ROOT / "config" / allowlists.ALLOWLISTS_DIR).glob("*.toml")):
+            for key in allowlists.read_allowlist(path, "config").keys:
+                self.assertIn(key, names, f"allowlist {path.stem} names {key}, which cloud-keys.env.example does not")
 
     def test_no_test_builds_its_path_from_a_system_directory(self) -> None:
         # A CI runner installs node, rg, and the tested Python outside

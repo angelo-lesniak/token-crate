@@ -184,7 +184,8 @@ class EntrypointTests(unittest.TestCase):
         for content, message in (
             ("not a key line\n", "line 1 is not NAME=value"),
             ("OPENAI_API_KEY=sk\r\n", "line 1 has a carriage return"),
-            ("# fine\nPATH=/evil\n", "line 2 sets PATH, which the agent image owns"),
+            # The copy's line numbers are not the file's: a name refusal names the variable alone.
+            ("# fine\nPATH=/evil\n", "the cloud keys file sets PATH, which the agent image owns"),
             ("TOKENCRATE_PROFILE=other\n", "sets TOKENCRATE_PROFILE"),
             # The judge's address, which only the wrapper passes.
             ("TOKENCRATE_JUDGE_URL=http://example.invalid\n", "sets TOKENCRATE_JUDGE_URL"),
@@ -275,12 +276,13 @@ class EntrypointTests(unittest.TestCase):
         copy.unlink()
         copy.mkdir()
         self.assertIn("the Git tokens copy is not mounted as a regular file", self.run_entrypoint("pi", "true").stderr)
-        # The cloud keys file refuses a Git token line, naming the line.
+        # The cloud keys copy refuses a Git token line, naming the variable
+        # (the wrapper refuses it in the file first, naming the line).
         copy.rmdir()
         (self.prefix / "etc" / "tokencrate" / "cloud-keys").write_text(f"# x\nGIT_TOKEN_GITHUB_COM={dummy}\n")
         refused = self.run_entrypoint("pi", "true", TOKENCRATE_CLOUD="1")
         self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("cloud keys file line 2 sets GIT_TOKEN_GITHUB_COM; a Git token belongs in", refused.stderr)
+        self.assertIn("the cloud keys file sets GIT_TOKEN_GITHUB_COM; a Git token belongs in", refused.stderr)
         self.assertNotIn(dummy, refused.stderr)
 
     def test_a_cloud_session_keeps_subagents_without_a_model_of_their_own_on_the_profile(self) -> None:

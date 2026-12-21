@@ -440,18 +440,22 @@ against its reason.
   requests, or when work the host does now (an SSH remote, UDP, the LAN)
   must run in a session.
 - **`--cloud` takes an `--egress` value and has no default.** A bare
-  `--cloud` is refused: an allowlist limits where the session connects
-  while the keys file stays mounted whole ([Cloud
-  providers](docs/agents.md#cloud-providers)), and a default would need
-  the provider table the wrapper does not keep.
+  `--cloud` is refused: the allowlists decide where the session connects
+  and which lines of the keys file it gets ([Cloud
+  providers](docs/agents.md#cloud-providers)), and a default would have
+  to pick a provider for the user.
   Reconsider a default when [Validation](docs/validation.md#status)
   dates a real-key answer through an allowlist on every engine column.
-- **Cloud keys in a file the wrapper never reads.** The wrapper checks
-  the file, never its contents, and keeps no provider table, because
-  pi's variable names change with `PI_VERSION`
-  ([Cloud providers](docs/agents.md#cloud-providers)). Reconsider when a
-  sidecar that injects the credential is proven on both engines with a
-  real key.
+- **A session gets only its allowlists' cloud key lines.** For a
+  `--cloud` start the wrapper reads the keys file and mounts a copy of
+  the lines whose variables the session's allowlists name in `keys`, or
+  every line with `report`, so a session for one provider cannot read
+  another provider's key. The allowlists are the one provider table:
+  pi's variable names change with `PI_VERSION`, and a contract test
+  holds each list's `keys` to `cloud-keys.env.example` ([Cloud
+  providers](docs/agents.md#cloud-providers)). The key files are refused
+  while group or others may open them. Reconsider when a sidecar that
+  injects the credential is proven on both engines with a real key.
 - **No repository skills.** Every skill an agent sees is a selected
   skill of a skill source or a private skill below
   `LLM_LOCAL_SKILLS_DIR`; generic advice belongs to a skill source, and

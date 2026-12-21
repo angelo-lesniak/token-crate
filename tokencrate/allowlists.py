@@ -1,7 +1,9 @@
 """Allowlists: the hosts a filtered session reaches through its proxy.
 
 An *allowlist* (config/allowlists/<name>.toml, local/allowlists/<name>.toml)
-names hosts with a class that says what reaching them gives away. `--egress`
+names hosts with a class that says what reaching them gives away, and the
+lines of the cloud keys file a `--cloud` session reaching them gets (`keys`,
+a provider's key variable; `keyfiles.session_cloud_keys`). `--egress`
 and `--cloud` take `report` (every host, logged) or a comma-separated list
 of allowlists, features (their `egress` key), and hosts; `resolve` turns
 that value into a `Policy`, and
@@ -44,6 +46,9 @@ ALL_RETIRED = (
     "session proxy, logged). SSH remotes, other ports, UDP, LAN, and host services stay on the host"
 )
 LIST_NAME_RE = features.EGRESS_NAME_RE
+# A `keys` entry: a variable of the cloud keys file, spelled the way the
+# entrypoint accepts one; a Git token belongs in the Git tokens file.
+KEY_NAME_RE = re.compile(r"^(?!GIT_TOKEN_)[A-Z][A-Z0-9_]*$")
 LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 # A lowercase DNS name with at least one dot and a top-level label that
 # starts with a letter, as every top-level domain does, so no IPv4 literal
@@ -140,6 +145,7 @@ class Allowlist:
     hosts: tuple[str, ...]
     deny: tuple[str, ...] = ()
     origin: str = "config"
+    keys: tuple[str, ...] = ()
 
 
 def read_allowlist(path: Path, origin: str) -> Allowlist:
@@ -149,7 +155,7 @@ def read_allowlist(path: Path, origin: str) -> Allowlist:
     context = f"allowlist {name}"
     if name in RESERVED:
         raise TokenCrateError(f"{context}: {name} is a reserved --egress value")
-    document = read_toml(path, {"schema", "description", "class", "hosts", "deny"}, context)
+    document = read_toml(path, {"schema", "description", "class", "hosts", "deny", "keys"}, context)
     description = read_description(document, context)
     kind = document.get("class")
     if kind not in CLASSES:
@@ -161,7 +167,8 @@ def read_allowlist(path: Path, origin: str) -> Allowlist:
     deny = [
         host(item, context, allow=False) for item in names_list(document, "deny", context, re.compile(".+"), "host")
     ]
-    return Allowlist(name, description, kind, minimal(hosts), minimal(deny), origin)
+    keys = names_list(document, "keys", context, KEY_NAME_RE, "cloud keys variable other than GIT_TOKEN_*")
+    return Allowlist(name, description, kind, minimal(hosts), minimal(deny), origin, keys)
 
 
 def catalog(root: Path) -> dict[str, Allowlist]:
@@ -203,6 +210,7 @@ class Grant:
     hosts: tuple[str, ...]
     deny: tuple[str, ...] = ()
     via: tuple[str, ...] = ()
+    keys: tuple[str, ...] = ()
 
     @property
     def label(self) -> str:
@@ -224,6 +232,11 @@ class Policy:
     @property
     def deny(self) -> tuple[str, ...]:
         return minimal([name for grant in self.grants for name in grant.deny])
+
+    @property
+    def keys(self) -> tuple[str, ...]:
+        """The cloud keys variables of the grants' lists, each once."""
+        return tuple(dict.fromkeys(name for grant in self.grants for name in grant.keys))
 
 
 def tokens(value: str) -> list[str]:
@@ -255,7 +268,7 @@ def resolve(root: Path, value: str) -> Policy:
         lists = catalog(root) if lists is None else lists
         if token in lists:
             entry = lists[token]
-            grants.setdefault(token, Grant(token, entry.kind, entry.hosts, entry.deny))
+            grants.setdefault(token, Grant(token, entry.kind, entry.hosts, entry.deny, keys=entry.keys))
             continue
         if not features.entry_directories(root, token):
             raise TokenCrateError(f"unknown allowlist or feature: {token} (run: bash bin/tokencrate allowlists list)")
@@ -266,8 +279,8 @@ def resolve(root: Path, value: str) -> Policy:
             if name not in lists:
                 raise TokenCrateError(f"feature {token}: egress names an unknown allowlist: {name}")
             entry = lists[name]
-            previous = grants.get(name, Grant(name, entry.kind, entry.hosts, entry.deny))
-            grants[name] = Grant(name, entry.kind, entry.hosts, entry.deny, (*previous.via, token))
+            previous = grants.get(name, Grant(name, entry.kind, entry.hosts, entry.deny, keys=entry.keys))
+            grants[name] = Grant(name, entry.kind, entry.hosts, entry.deny, (*previous.via, token), entry.keys)
     if "report" in named:
         return Policy("report")
     # A named host a selected list already admits keeps that list's class.

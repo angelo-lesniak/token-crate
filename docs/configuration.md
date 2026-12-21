@@ -171,8 +171,8 @@ cannot write, once in [`logs`](cli.md#logs), on a line that starts with
 | `data/metrics/<YYYY-MM-DD>.csv`, `.csv.gz` | The [metrics collector](#metrics-collector)'s samples, one file per UTC day; only the llama container mounts the directory |
 | `local/skills/<skill>/SKILL.md` | Private skills (`LLM_LOCAL_SKILLS_DIR`), read-only in agents |
 | `local/features/<name>/`, `local/uis/<name>/`, `local/skill-sets/<set>.toml`, `local/stacks/<name>.toml`, `local/allowlists/<name>.toml` | Private [features, UIs, stacks](features.md), skill sets, and [allowlists](privacy.md#allowlists), beside the shipped ones in `config/` |
-| `local/cloud-keys.env` | The cloud keys file (`LLM_CLOUD_KEYS_FILE`); mounted only by `agent --cloud` and `ui --cloud` |
-| `local/git-tokens.env` | The Git tokens file (`LLM_GIT_TOKENS_FILE`); never mounted: a session gets a copy of its hosts' lines ([Git over HTTPS](agents.md#git-over-https)) |
+| `local/cloud-keys.env` | The cloud keys file (`LLM_CLOUD_KEYS_FILE`), mode `0600`; never mounted: a `--cloud` session gets a copy of its allowlists' lines ([Cloud providers](agents.md#cloud-providers)) |
+| `local/git-tokens.env` | The Git tokens file (`LLM_GIT_TOKENS_FILE`), mode `0600`; never mounted: a session gets a copy of its hosts' lines ([Git over HTTPS](agents.md#git-over-https)) |
 | `build/models.ini`, `build/agents/` | Generated router profiles, agent model lists, and one `build/agents/pi/<digest>/` directory per feature selection |
 | `build/sessions/<session>/` | The rendered configuration of a running session proxy; removed with the session, and by `down` |
 | `build/sessions/<session>.private/` | The session's copy of its Git token lines (mode `0600` in a `0700` directory), mounted into its agent or UI container alone; removed with the session, and by `down` |

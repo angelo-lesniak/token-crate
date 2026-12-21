@@ -33,8 +33,9 @@ are not supported:
 
 - The llama API, browser UIs, the display viewer, and published ports
   have no password and answer every local process.
-- The wrapper accepts `.env` and the cloud keys file whatever their
-  owner and mode.
+- The wrapper accepts `.env` whatever its owner and mode. It refuses
+  the cloud keys file and the Git tokens file when group or others have
+  any access to them ([Credentials](#credentials)).
 
 ### The container shares the host's kernel
 
@@ -73,9 +74,10 @@ gives the practice and how to bring the agent's work over.
   other session. Browser UIs share one network, so while one UI has a
   route out, every other running UI reaches the outside through it
   ([Networks](docs/privacy.md#networks)).
-- Every process in a `--cloud` session can read every key in the cloud
-  keys file and send it to any host that the session reaches ([Cloud
-  providers](docs/agents.md#cloud-providers)).
+- Every process in a `--cloud` session can read the cloud keys that the
+  session gets, the lines of its allowlists' providers or with `report`
+  the whole file, and send them to any host that the session reaches
+  ([Cloud providers](docs/agents.md#cloud-providers)).
 - Every process in a session whose allowlists admit a forge host with a
   Git token can read that token and send it to any host the allowlists
   admit; a push can start the forge's CI with the agent's code ([Git
@@ -107,7 +109,9 @@ says how the host reads it.
 Keep cloud provider keys in the file
 [Cloud providers](docs/agents.md#cloud-providers) describes, and Git
 tokens in the file [Git over HTTPS](docs/agents.md#git-over-https)
-describes, each a token for one repository. Keep the
+describes, each a token for one repository. Give both files mode
+`0600`: a start refuses either file while group or others can open it.
+Keep the
 Hugging Face token in `.env`. Never place credentials in profiles,
 weights, skill-source, skill-set, or allowlist manifests, feature or UI
 directories, image build arguments, logs, or reports.

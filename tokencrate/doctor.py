@@ -16,7 +16,7 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import TokenCrateError, allowlists, devices, features, skills
+from . import TokenCrateError, allowlists, devices, features, keyfiles, skills
 from .engine import (
     COMPOSE_PLUGIN_DROPS_CDI,
     INSTALL_PODMAN_COMPOSE,
@@ -155,6 +155,8 @@ class HostFacts:
     set_problems: list[SetProblem] = field(default_factory=list)
     # Why the allowlists, or a feature's `egress` key, do not load.
     allowlist_problem: str = ""
+    # The key files a start refuses for their mode (`keyfiles.mode_problem`).
+    key_file_problems: list[str] = field(default_factory=list)
     port: str = "4207"
     port_in_use: bool = False
     own_container_holds_port: bool = False
@@ -327,6 +329,11 @@ def _allowlist_problem(settings: Settings) -> str:
     return ""
 
 
+def _key_file_problems(settings: Settings) -> list[str]:
+    files = (("the cloud keys file", settings.cloud_keys_file), ("the Git tokens file", settings.git_tokens_file))
+    return [problem for label, path in files if (problem := keyfiles.mode_problem(path, label))]
+
+
 def _running_containers(engine: EngineFacts | None, settings: Settings) -> list[dict]:
     """This project's running containers, or none when the engine cannot list them."""
     if engine is None or not engine.reachable:
@@ -363,6 +370,7 @@ def gather(settings: Settings) -> HostFacts:
         storage=_storage_facts(settings),
         set_problems=_set_problems(settings),
         allowlist_problem=_allowlist_problem(settings),
+        key_file_problems=_key_file_problems(settings),
         port=settings.port,
         port_in_use=bool(loopback_bind_error(settings.port)),
         own_container_holds_port=any(
@@ -734,11 +742,13 @@ def _storage_findings(facts: HostFacts) -> list[Finding]:
 
 def _setting_findings(facts: HostFacts) -> list[Finding]:
     """Warnings: the stack starts without features or skills; the first
-    agent start refuses a name it cannot find, and every start with an
-    allowlist a catalogue that does not load."""
+    agent start refuses a name it cannot find, every start with an
+    allowlist a catalogue that does not load, and a start that reads a key
+    file one that group or others may open."""
     findings = [Finding("warn", f"{problem.setting} {problem.message}") for problem in facts.set_problems]
     if facts.allowlist_problem:
         findings.append(Finding("warn", f"the allowlists do not load ({facts.allowlist_problem})"))
+    findings += [Finding("warn", problem) for problem in facts.key_file_problems]
     return findings
 
 

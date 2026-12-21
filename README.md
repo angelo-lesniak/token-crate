@@ -111,12 +111,13 @@ template:
 ```bash
 echo LLM_MODEL_SERVER=false >> .env
 cp cloud-keys.env.example local/cloud-keys.env
+chmod 600 local/cloud-keys.env
 ```
 
 Set your provider's key in `local/cloud-keys.env`; the template lists
 the variable each provider reads. A `--cloud` session sends the whole
 conversation, the project files the agent reads included, to the
-provider, and every process in it can read every key in the file:
+provider, and every process in it can read the keys it gets:
 start it only in a project you trust ([Cloud
 providers](docs/agents.md#cloud-providers)). Replace `anthropic`
 below with your provider's allowlist; `bash bin/tokencrate allowlists

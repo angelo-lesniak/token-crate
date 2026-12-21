@@ -178,8 +178,9 @@ for service in agent-pi agent-ui; do
 done
 unset TOKENCRATE_RENDER_NODE TOKENCRATE_RENDER_GROUP
 
-# `agent --cloud`: the `run -v` binds the key file read-only, on top of the
-# service's own volumes. Only its path reaches the command line, never a key.
+# `agent --cloud`: the `run -v` binds the session's copy of the keys file
+# read-only, on top of the service's own volumes. Only its path reaches the
+# command line, never a key.
 key_file="$TEST_ROOT/cloud-keys"
 printf 'ANTHROPIC_API_KEY=sk-fixture-not-a-key\n' > "$key_file"
 run_args=(-v "$key_file:/etc/tokencrate/cloud-keys:ro")
