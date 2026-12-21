@@ -76,6 +76,10 @@ gives the practice and how to bring the agent's work over.
 - Every process in a `--cloud` session can read every key in the cloud
   keys file and send it to any host that the session reaches ([Cloud
   providers](docs/agents.md#cloud-providers)).
+- Every process in a session whose allowlists admit a forge host with a
+  Git token can read that token and send it to any host the allowlists
+  admit; a push can start the forge's CI with the agent's code ([Git
+  over HTTPS](docs/agents.md#git-over-https)).
 - An app that the agent serves through `--publish` runs in your browser
   when you open it, and your browser has the internet. Such an app can
   send project data out even from a session without a route out.
@@ -101,7 +105,9 @@ says how the host reads it.
 ## Credentials
 
 Keep cloud provider keys in the file
-[Cloud providers](docs/agents.md#cloud-providers) describes. Keep the
+[Cloud providers](docs/agents.md#cloud-providers) describes, and Git
+tokens in the file [Git over HTTPS](docs/agents.md#git-over-https)
+describes, each a token for one repository. Keep the
 Hugging Face token in `.env`. Never place credentials in profiles,
 weights, skill-source, skill-set, or allowlist manifests, feature or UI
 directories, image build arguments, logs, or reports.

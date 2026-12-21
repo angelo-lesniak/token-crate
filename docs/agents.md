@@ -124,9 +124,10 @@ agent's repository apart from your own working copy:
 
    The fetch runs Git's upload-pack on the agent's repository.
    Upload-pack runs fewer of the repository's options and hooks, but
-   Git's manual says that it still carries some risk. Pushing to a
-   remote would avoid it, but TokenCrate gives a session no Git
-   credential, so the agent cannot push.
+   Git's manual says that it still carries some risk. A push through a
+   forge avoids it: clone the agent's repository from the forge over
+   HTTPS, let the agent push there with a token ([Git over
+   HTTPS](#git-over-https)), and fetch its branch from the forge.
 
 As an option, set `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=core.fsmonitor`,
 and `GIT_CONFIG_VALUE_0=false` in a file under `~/.config/environment.d/`:
@@ -201,6 +202,60 @@ default model of the first provider with a key, `/model` or `-- --model
 the session's model. What needs the local model is refused: the judge
 service, the metrics collector (`LLM_DASHBOARD=true`), and the commands
 [CLI reference](cli.md) lists.
+
+## Git over HTTPS
+
+A session pushes and fetches over HTTPS with a token from the Git tokens
+file (`LLM_GIT_TOKENS_FILE`), to a forge host that its `--egress`
+allowlists admit. The forge must accept the token as the password of
+HTTPS basic auth, as GitHub does. SSH remotes stay on the host
+([Egress](privacy.md#egress)). Start from the template and name the
+forge's allowlist or host:
+
+```bash
+cp git-tokens.env.example local/git-tokens.env   # fill in GIT_TOKEN_GITHUB_COM
+git clone https://github.com/<owner>/<repository>.git ~/src/my-project-agent
+bash bin/tokencrate agent pi --egress github --dir ~/src/my-project-agent
+```
+
+Each line is `GIT_TOKEN_<HOST>=<token>`: the host upper-cased, with `.`
+and `-` as `_`, so `github.com` is `GIT_TOKEN_GITHUB_COM`. The line
+rules of the cloud keys file apply ([Cloud
+providers](#cloud-providers)). The start refuses any other name, an
+empty token, and a variable set twice; the refusal names the line and
+the variable, never the token. The file has the location checks of the
+cloud keys file ([`agent`](cli.md#agent)).
+
+A session gets only the lines of the hosts its allowlists admit: a
+named host, or a wildcard's name and every name below it, minus the
+hosts the lists deny. A variable can stand for several hosts
+(`GIT_TOKEN_A_B_COM` for `a-b.com` and `a.b.com`); when the allowlists
+admit more than one of them, the start is refused, naming the variable
+and two of the hosts. The wrapper reads the file only for a start with
+allowlists, not for `report` or a session without `--egress`, and
+writes those lines into a copy that it mounts read-only into the
+session's agent or UI container, not into its proxy. The copy goes when
+the session ends. Without the file or a matching line, nothing is
+mounted.
+
+Git in the container asks a credential helper of the image, which
+answers an `https` request for a host of the copy with the user name
+`tokencrate` and the token as the password; nothing puts a token in the
+environment. The helper ignores `store` and `erase`. The cloud keys
+file refuses a `GIT_TOKEN_` line.
+
+Every process in the session can read the token and send it to any
+host the allowlists admit, the forge included, so limit what the token
+can do:
+
+- Use a fine-grained token for one repository, with contents
+  permission only, no `workflows` permission, and a short expiry.
+- A push that triggers CI runs the agent's code with the secrets the
+  repository gives push events. Push to a branch or repository whose CI
+  has no secrets.
+- A token printed into a transcript stays in the project's agent home.
+  A browser UI started with a forge's allowlist holds the token until it
+  stops.
 
 ## Skills
 

@@ -111,6 +111,10 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.cloud_keys_file, self.tmp / "keys.env")
         self.write_env("")
         self.assertEqual(env.load(self.tmp, {}).cloud_keys_file, self.tmp / "local" / "cloud-keys.env")
+        # The Git tokens file is one too, beside it by default.
+        self.assertEqual(env.load(self.tmp, {}).git_tokens_file, self.tmp / "local" / "git-tokens.env")
+        self.write_env("LLM_GIT_TOKENS_FILE=tokens.env\n")
+        self.assertEqual(env.load(self.tmp, {}).git_tokens_file, self.tmp / "tokens.env")
 
     def test_a_duplicate_key_and_a_byte_order_mark_are_handled(self) -> None:
         self.write_env("LLM_PORT=4210\nLLM_PORT=4211\n")
@@ -284,7 +288,14 @@ class SettingsTests(unittest.TestCase):
         by_label = {place.label: place for place in settings.storage}
         self.assertEqual(
             {place.key for place in settings.storage if place.key},
-            {"LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE"},
+            {
+                "LLM_WEIGHTS_DIR",
+                "LLM_AGENTS_DIR",
+                "LLM_SKILLS_DIR",
+                "LLM_LOCAL_SKILLS_DIR",
+                "LLM_CLOUD_KEYS_FILE",
+                "LLM_GIT_TOKENS_FILE",
+            },
         )
         # What agent containers mount must not contain the checkout, is
         # protected from projects and from the keys file, and is what

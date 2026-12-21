@@ -367,8 +367,8 @@ another. After symbolic links are resolved, the project directory must:
 - lie below your home directory or an `LLM_PROJECT_ROOTS` entry, without
   being that directory itself or the root;
 - not be, contain, or lie inside the TokenCrate checkout, a storage
-  directory, or the cloud keys file, because the next start trusts what
-  those contain;
+  directory, the cloud keys file, or the Git tokens file, because the
+  next start trusts what those contain;
 - carry no space, comma, colon, dollar sign, or quote, which a Compose
   mount cannot express.
 
@@ -398,7 +398,11 @@ and what it does not. When the session ends, the wrapper prints on
 standard error the hosts the session reached and was refused, and the
 log file ([Session proxy](privacy.md#session-proxy)). No value reaches
 an SSH Git remote, another port, UDP, the local network, or a service
-on the host: do that work on the host.
+on the host: do that work on the host. A start with allowlists that
+admit a host of the Git tokens file gets a copy of that host's token
+line, checked like the cloud keys file below, and warns that every
+process in the session can read it ([Git over
+HTTPS](agents.md#git-over-https)).
 
 `--cloud` (pi only) also mounts the cloud keys file that
 `LLM_CLOUD_KEYS_FILE` names, read-only, into this one session. Its value
@@ -414,7 +418,7 @@ storage directory, `config/`, `local/features/`, `services/`, or
 `build/agents/pi/`, which containers mount or image builds read. The
 entrypoint then refuses a line it cannot use, naming it;
 [Cloud providers](agents.md#cloud-providers) states the line rule.
-`--egress` alone hands the container no key.
+`--egress` alone hands the container no cloud key.
 
 `--memory project|global` needs the `memory` feature ([Memory between
 sessions](agents.md#memory-between-sessions)) and works with any

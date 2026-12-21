@@ -15,7 +15,10 @@ a browser UI's with an allowlist (`--egress <lists>`, `--egress report`),
 runs inside `Launch.session`: its own network, shared only with its
 session proxy and port forwarder; the proxy relays the model services to
 a terminal session and forwards to the allowed hosts (`allowlists`). The cloud keys file is
-checked by `cloud_keys_file` and never read by the wrapper.
+checked by `cloud_keys_file` and never read by the wrapper. The Git tokens
+file is read only for a start whose allowlists admit a host with a token
+line, and that start's agent container gets a copy of those lines alone
+(`keyfiles`), written into its session's private directory.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from . import TokenCrateError, allowlists, devices, features, profiles, runtime, skills, warn
+from . import TokenCrateError, allowlists, devices, features, keyfiles, profiles, runtime, skills, warn
 from .agenthome import GLOBAL_MEMORY, MEMORY_DIRECTORY, agent_home_name, persistent_directories
 from .devices import DRI_DIRECTORY, DRM_CLASS
 from .engine import Engine
@@ -88,24 +91,54 @@ def cloud_keys_file(settings: Settings, project: Path) -> Path:
     image build reads, since those would carry it into every session. The
     wrapper never opens it; the entrypoint reads it."""
     path = settings.cloud_keys_file
-    try:
-        info = os.stat(path)
-    except FileNotFoundError:
+    if not os.path.exists(path):
         raise TokenCrateError(
             f"no cloud keys file at {path}; write one NAME=value line per provider key there "
             "(.env.example describes it), or set LLM_CLOUD_KEYS_FILE"
-        ) from None
+        )
+    return checked_key_file(settings, project, path, "the cloud keys file")
+
+
+def git_tokens_file(settings: Settings, project: Path) -> Path | None:
+    """The Git tokens file (LLM_GIT_TOKENS_FILE) with the cloud keys
+    file's checks, or None when there is none."""
+    path = settings.git_tokens_file
+    return checked_key_file(settings, project, path, "the Git tokens file") if os.path.exists(path) else None
+
+
+def checked_key_file(settings: Settings, project: Path, path: Path, label: str) -> Path:
+    """A key file as a start may use it: a regular file whose path a `-v`
+    argument can carry, outside the project and every directory an agent
+    container or an image build reads."""
+    try:
+        info = os.stat(path)
+    except OSError as error:
+        raise TokenCrateError(f"{label} could not be read: {path} ({error.strerror})") from None
     if not stat.S_ISREG(info.st_mode):
-        raise TokenCrateError(f"the cloud keys file is not a regular file: {path}")
+        raise TokenCrateError(f"{label} is not a regular file: {path}")
     if ":" in str(path) or "," in str(path):
-        raise TokenCrateError(f"the cloud keys file path contains ':' or ',', which a mount cannot carry: {path}")
+        raise TokenCrateError(f"{label} path contains ':' or ',', which a mount cannot carry: {path}")
     places = [("the project", project)] + [(p.label, p.path) for p in settings.storage if p.refuses_keys]
-    for label, directory in places:
+    for place, directory in places:
         if path.is_relative_to(directory):
-            raise TokenCrateError(
-                f"the cloud keys file lies inside {label} ({directory}), which agent containers read; move it"
-            )
+            raise TokenCrateError(f"{label} lies inside {place} ({directory}), which agent containers read; move it")
     return path
+
+
+def session_copies(
+    settings: Settings, project: Path, policy: allowlists.Policy | None
+) -> tuple[keyfiles.SessionKeys, ...]:
+    """The key copies a start's agent container gets: the Git token lines
+    of the hosts its allowlists admit (`keyfiles.session_git_tokens`).
+    The Git tokens file is checked and read only for a filtered start;
+    without the file or a matching line there is no copy."""
+    if policy is None or policy.mode != "filtered" or not policy.hosts:
+        return ()
+    path = git_tokens_file(settings, project)
+    lines = keyfiles.session_git_tokens(path, policy) if path else ()
+    if not lines:
+        return ()
+    return (keyfiles.SessionKeys("git-tokens", keyfiles.GIT_TOKENS_MOUNT_TARGET, lines),)
 
 
 def run_arguments(keys: Path | None) -> tuple[str, ...]:
@@ -114,11 +147,16 @@ def run_arguments(keys: Path | None) -> tuple[str, ...]:
     return ("-v", f"{keys}:{KEYS_MOUNT_TARGET}:ro", "-e", "TOKENCRATE_CLOUD=1") if keys else ()
 
 
-def warn_about(access: str, keys: Path | None, memory: str = "") -> None:
-    """What a start with a route out, or with the keys file, gives away.
-    The allowlist of a filtered start is printed when its proxy starts
-    (`allowlists.start_lines`)."""
+def warn_about(access: str, keys: Path | None, memory: str = "", copies: tuple[keyfiles.SessionKeys, ...] = ()) -> None:
+    """What a start with a route out, with the keys file, or with Git
+    tokens gives away. The allowlist of a filtered start is printed when
+    its proxy starts (`allowlists.start_lines`)."""
     egress = access != "offline"
+    if tokens := [name for copy in copies for name in copy.names if name.startswith(keyfiles.GIT_TOKEN_PREFIX)]:
+        warn(
+            f"this session gets the Git tokens {', '.join(tokens)} for Git over HTTPS: every process in the "
+            "session can read them and send them to any host its allowlist admits."
+        )
     if keys:
         # An allowlist limits where the session connects, not what it reads.
         whole = " (all of them: the allowlist does not narrow the mounted file)" if access == "filtered" else ""
@@ -555,6 +593,9 @@ class Launch:
     # proxy logs.
     build_dir: Path = Path()
     logs: Path = Path()
+    # The key copies of a proxied start (`session_copies`), written into
+    # its session's private directory and mounted into its container.
+    copies: tuple[keyfiles.SessionKeys, ...] = ()
 
     @property
     def forwarding(self) -> bool:
@@ -596,9 +637,11 @@ class Launch:
         for a start without them. The network is internal. The proxy
         forwards (filtered, report), relays (`relays`), or both; it is
         refused unless it listens on every port and its bridge passes
-        `runtime.require_isolated_bridge`. When the start ends, the
-        container `name`, the proxy, the network, and the configuration
-        go (`end_session`); after the yield, `keep` leaves them for a
+        `runtime.require_isolated_bridge`. The start's key copies
+        (`copies`) are written into the private directory beside the
+        configuration, which the proxy does not mount. When the start ends, the
+        container `name`, the proxy, the network, the configuration, and the
+        copies go (`end_session`); after the yield, `keep` leaves them for a
         detached UI, whose `ui stop` and replacement remove them. A
         failure before the yield always removes them."""
         if not self.proxied:
@@ -611,6 +654,7 @@ class Launch:
         try:
             shutil.rmtree(names.directory, ignore_errors=True)
             names.directory.mkdir(parents=True)
+            keyfiles.write_copies(keyfiles.private_directory(names.directory), self.copies)
             engine.create_network(names.network)
             self.start_proxy(engine, names, log)
             runtime.require_isolated_bridge(
@@ -709,6 +753,11 @@ class Launch:
         client is gone with the wrapper's exception, the container is
         not."""
         overlays, variables, arguments = self.placement(proxy)
+        if self.copies:
+            if not self.proxied:
+                raise TokenCrateError("a start with key copies runs inside Launch.session")
+            private = keyfiles.private_directory(session_names(self.build_dir, name).directory)
+            arguments += keyfiles.mount_arguments(private, self.copies)
         try:
             return engine.compose(
                 "run",
@@ -769,7 +818,7 @@ class Launch:
 def end_session(engine: Engine, network: str, containers: list[dict], directory: Path, *, network_id: str = "") -> None:
     """Remove a session's containers (`Engine.remove_containers`), then its
     network, which the engine refuses while a container is on it, and its
-    configuration. Every step runs; the first that failed is raised after
+    configuration with its private directory of key copies. Every step runs; the first that failed is raised after
     the last (`down` removes what is left by its label). With
     `network_id`, the network goes by that ID and the configuration only
     if this call removed it, so a network and directory that a new start
@@ -794,6 +843,7 @@ def end_session(engine: Engine, network: str, containers: list[dict], directory:
             errors.append(error)
         if removed:
             shutil.rmtree(directory, ignore_errors=True)
+            shutil.rmtree(keyfiles.private_directory(directory), ignore_errors=True)
     finally:
         signal.signal(signal.SIGINT, interrupt)
     if errors:
@@ -842,6 +892,7 @@ def plan(
         raise TokenCrateError(CLOUD_NEEDS_EGRESS)
     keys = cloud_keys_file(settings, project) if cloud else None
     policy = allowlists.resolve(settings.root, egress) if egress else None
+    copies = session_copies(settings, project, policy)
     access = policy.mode if policy else "offline"
     if access == "offline" and ui is None and not settings.model_server:
         raise TokenCrateError(OFFLINE_NEEDS_MODEL_SERVER)
@@ -886,7 +937,7 @@ def plan(
                 allowlists.Relay("judge", RELAY_PORTS["judge"], "judge" if offline else found, runtime.JUDGE_PORT)
             )
     arguments = memory_arguments(settings, home, memory) if memory else ()
-    warn_about(access, keys, memory)
+    warn_about(access, keys, memory, copies)
     peers = FILTERED_UI if ui is not None and proxied else ""
     if keys and not settings.model_server:
         print(
@@ -916,4 +967,5 @@ def plan(
         peers,
         settings.build_dir,
         settings.agents_dir / "egress" / agent_home_name(project),
+        copies,
     )

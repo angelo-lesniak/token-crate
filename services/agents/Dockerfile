@@ -65,7 +65,9 @@ RUN apt-get update \
 
 COPY services/agents/entrypoint.sh /usr/local/bin/tokencrate-agent-entrypoint
 COPY services/agents/agent-check.sh /usr/local/bin/tokencrate-agent-check
-RUN chmod 0755 /usr/local/bin/tokencrate-agent-entrypoint /usr/local/bin/tokencrate-agent-check
+COPY services/agents/git-credential.sh /usr/local/bin/tokencrate-git-credential
+RUN chmod 0755 /usr/local/bin/tokencrate-agent-entrypoint /usr/local/bin/tokencrate-agent-check \
+        /usr/local/bin/tokencrate-git-credential
 
 ENTRYPOINT ["/usr/local/bin/tokencrate-agent-entrypoint"]
 CMD ["pi"]

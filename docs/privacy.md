@@ -294,7 +294,10 @@ mounted project to any host.
 
 No value reaches an SSH Git remote, another port, UDP, an address on
 the local network, or a service on the host. Do that work on the host:
-push and pull over SSH there, for example.
+push and pull over SSH there, for example. Git over HTTPS goes through
+the proxy like any other request: with an allowlist that admits the
+forge's host, a session pushes with a token of the Git tokens file
+([Git over HTTPS](agents.md#git-over-https)).
 
 A session started with an allowlist reaches only the hosts its
 `--egress` and `--cloud` values name, through a [session
@@ -305,8 +308,8 @@ proxy settings fail.
 
 The proxy decides by host name and port alone and never decrypts a
 connection, so the allowlist limits where the session connects, not
-what it sends. An agent can still exfiltrate the mounted project and the
-keys file through any listed host that accepts uploads or relays
+what it sends. An agent can still exfiltrate the mounted project, the
+keys file, and its Git tokens through any listed host that accepts uploads or relays
 requests, and can still download and run code from any listed registry.
 An allowlist's [class](#allowlists) labels what its hosts let data do;
 nothing enforces it. A host that shares a content delivery network with
@@ -367,7 +370,7 @@ browser UI appends to one across its launches. After a `report` session,
 
 When a terminal session with a forward proxy ends, the wrapper prints on
 standard error what the session's own lines of the log hold: the bytes
-sent and received, up to ten hosts reached with the bytes to and from
+sent and received, refused requests included, up to ten hosts reached with the bytes to and from
 each, up to ten hosts refused with their requests, each list largest
 first, and the log file. A session that sent no request prints one line
 that says so; a log that cannot be read, one line that names it. The
@@ -385,7 +388,9 @@ proxy forwarded to counts as reached whether or not it answered.
 
 The proxy holds no credentials: a `--cloud` session reads its keys from
 the keys file mounted into it ([Cloud
-providers](agents.md#cloud-providers)). A credential forwarder in the
+providers](agents.md#cloud-providers)), and Git reads a session's
+tokens from the copy mounted into it ([Git over
+HTTPS](agents.md#git-over-https)). A credential forwarder in the
 proxy, which would add the keys to requests so that they never enter
 the session, is deferred and not built.
 

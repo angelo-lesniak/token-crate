@@ -12,7 +12,8 @@ environment handed to a subprocess so Compose reads the file's value. The
 Hugging Face token is moved out of the settings, this process's environment
 and the environment of every subprocess into `Settings.hf_token`, which the
 downloader reads. Provider keys are not settings at all: they live in the
-file `LLM_CLOUD_KEYS_FILE` names, which the wrapper never reads (`agents`).
+file `LLM_CLOUD_KEYS_FILE` names, which the wrapper never reads (`agents`),
+and Git tokens in the file `LLM_GIT_TOKENS_FILE` names (`keyfiles`).
 The container identity (`HOST_UID`, `HOST_GID`) is the calling user, never
 a setting. `Settings.storage` is the one list of the host paths the
 wrapper owns or mounts with the rules that apply to each.
@@ -36,7 +37,14 @@ TOKEN_KEY = "HF_TOKEN"
 # Host paths, resolved from the repository root when relative and to their
 # real path always, so the mounts below them and the symbolic-link checks
 # above them see one spelling of a directory.
-PATH_KEYS = ("LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE")
+PATH_KEYS = (
+    "LLM_WEIGHTS_DIR",
+    "LLM_AGENTS_DIR",
+    "LLM_SKILLS_DIR",
+    "LLM_LOCAL_SKILLS_DIR",
+    "LLM_CLOUD_KEYS_FILE",
+    "LLM_GIT_TOKENS_FILE",
+)
 # The switches the wrapper itself reads (Compose reads the rest as text):
 # a misspelling must not silently mean false.
 BOOLEAN_KEYS = ("LLM_MODEL_SERVER", "LLM_DASHBOARD", "LLM_JUDGE_SERVER")
@@ -214,9 +222,9 @@ class HostPath:
     checkout, whose `.env` would otherwise reach every container),
     `writable` by them (what `doctor` checks, read access otherwise),
     `created_by_init`, `refuses_projects` (a project must not contain it
-    or lie inside it), and `refuses_keys` (the cloud keys file must not
-    lie inside it, since containers or image builds read it). `key` is
-    the setting that names it, if one does."""
+    or lie inside it), and `refuses_keys` (the cloud keys and Git
+    tokens files must not lie inside it, since containers or image builds
+    read it). `key` is the setting that names it, if one does."""
 
     label: str
     path: Path
@@ -262,6 +270,10 @@ class Settings:
     @property
     def cloud_keys_file(self) -> Path:
         return Path(self.values["LLM_CLOUD_KEYS_FILE"])
+
+    @property
+    def git_tokens_file(self) -> Path:
+        return Path(self.values["LLM_GIT_TOKENS_FILE"])
 
     @property
     def default_profile(self) -> str:
@@ -346,6 +358,7 @@ class Settings:
             HostPath("the services directory", root / "services", refuses_keys=True),
             HostPath("the rendered pi images", root / "build" / "agents" / "pi", refuses_keys=True),
             HostPath("the cloud keys file", self.cloud_keys_file, "LLM_CLOUD_KEYS_FILE", refuses_projects=True),
+            HostPath("the Git tokens file", self.git_tokens_file, "LLM_GIT_TOKENS_FILE", refuses_projects=True),
             HostPath("the reports directory", root / "reports", created_by_init=True),
         )
 

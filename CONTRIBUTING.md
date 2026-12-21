@@ -63,8 +63,9 @@ Docker Engine weekly and for changes to the paths in
 `.github/workflows/integration.yml`. That workflow's `integration
 (podman)` job runs `up` on the CPU fixture, `smoke --agent pi`,
 [`tests/egress_filter.py`](tests/egress_filter.py),
-[`tests/egress_learn.py`](tests/egress_learn.py), and
-[`tests/egress_summary.py`](tests/egress_summary.py) with rootless
+[`tests/egress_learn.py`](tests/egress_learn.py),
+[`tests/egress_summary.py`](tests/egress_summary.py), and
+[`tests/egress_git_token.py`](tests/egress_git_token.py) with rootless
 Podman in the `quay.io/podman/stable` image, which the job pins, and the
 podman-compose version of `requirements-dev.txt`.
 
@@ -421,7 +422,12 @@ against its reason.
   session of nearly two hours that reached 144K tokens of context ran
   through the relay with no request error and no measurable added delay.
   No value bypasses the proxy: `report` is the widest, and SSH remotes,
-  other ports, UDP, the LAN, and host services stay on the host. A
+  other ports, UDP, the LAN, and host services stay on the host. Git
+  over HTTPS is a supported session path: a session whose allowlists
+  admit a forge host gets a copy of that host's line of the Git tokens
+  file, beside the cloud keys file rather than in it, and Git reads it
+  through a credential helper, never the environment ([Git over
+  HTTPS](docs/agents.md#git-over-https)). A
   container with a route of its own would sit on the default network,
   whose gateway on Docker is the host, would need the model and the
   judge pinned by address, and on rootless Podman could send UDP into

@@ -314,6 +314,42 @@ class CloudKeysFileTests(unittest.TestCase):
                 with self.assertRaisesRegex(TokenCrateError, f"lies inside {label}"):
                     session.cloud_keys_file(self.settings(LLM_CLOUD_KEYS_FILE=str(path)), self.scratch.project)
 
+    def test_the_git_tokens_file_has_the_same_checks_and_may_be_missing(self) -> None:
+        settings = self.settings()
+        self.assertIsNone(session.git_tokens_file(settings, self.scratch.project))
+        path = settings.git_tokens_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.mkdir()
+        with self.assertRaisesRegex(TokenCrateError, "the Git tokens file is not a regular file"):
+            session.git_tokens_file(settings, self.scratch.project)
+        path.rmdir()
+        path.write_text("GIT_TOKEN_GITHUB_COM=dummy\n")
+        self.assertEqual(session.git_tokens_file(settings, self.scratch.project), path)
+        odd = self.scratch.tmp / "a,b.env"
+        odd.write_text("")
+        with self.assertRaisesRegex(TokenCrateError, "the Git tokens file path contains ':' or ','"):
+            session.git_tokens_file(self.settings(LLM_GIT_TOKENS_FILE=str(odd)), self.scratch.project)
+        for label, directory in (
+            ("the project", self.scratch.project),
+            ("the agents directory", self.scratch.storage / "agents"),
+            ("the services directory", self.scratch.root / "services"),
+        ):
+            with self.subTest(label=label):
+                directory.mkdir(parents=True, exist_ok=True)
+                inside = directory / "git-tokens.env"
+                inside.write_text("")
+                with self.assertRaisesRegex(TokenCrateError, f"the Git tokens file lies inside {label}"):
+                    session.git_tokens_file(self.settings(LLM_GIT_TOKENS_FILE=str(inside)), self.scratch.project)
+                inside.unlink()
+        # A project that contains the file is refused, as for the keys file.
+        secrets = self.scratch.home / "work" / "secrets"
+        secrets.mkdir(parents=True)
+        (secrets / "git-tokens.env").write_text("")
+        with self.assertRaisesRegex(TokenCrateError, "contains or lies inside the Git tokens file"):
+            session.resolve_project_directory(
+                self.settings(LLM_GIT_TOKENS_FILE=str(secrets / "git-tokens.env")), str(secrets)
+            )
+
 
 class LaunchTests(unittest.TestCase):
     """The one pre-flight and the runs it allows, against a mocked engine;
@@ -471,6 +507,22 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(
             stderr.getvalue().splitlines()[-1], f"TokenCrate: this session's proxy log could not be read: {log}"
         )
+
+    def test_a_replaced_log_is_read_whole_and_a_second_interrupt_keeps_the_status(self) -> None:
+        log = self.settings.agents_dir / "egress" / agenthome.agent_home_name(self.scratch.project) / "agent-x.jsonl"
+        log.parent.mkdir(parents=True)
+        line = {"time": "1796766298.465", "method": "CONNECT", "host": "example.com", "port": "443"}
+        line.update(status="200", result="TCP_TUNNEL", sent="10", received="20")
+        log.write_text(json.dumps(line) + "\n", encoding="utf-8")
+        # Shorter than where the session started: replaced, so read whole.
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            agents.egress_summary(self.settings, log, log.stat().st_size + 100)
+        self.assertIn("reached 1 host:\n    example.com", stderr.getvalue())
+        with (
+            mock.patch.object(agents.egresslog, "session_lines", side_effect=KeyboardInterrupt),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            agents.egress_summary(self.settings, log, 0)
 
     def test_only_a_start_with_a_forward_proxy_has_a_proxy_log(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()):
@@ -1095,6 +1147,41 @@ class CloudSessionTests(unittest.TestCase):
         self.assertNotIn("compose/agent-filtered.yaml", forward_run)
         self.assertNotIn("sk-ant-test", output)
 
+    def test_git_tokens_reach_the_agent_or_ui_container_alone_as_a_copy(self) -> None:
+        dummy = "dummy-not-a-token-77d0"
+        tokens = self.scratch.tmp / "git-tokens.env"
+        tokens.write_text(f"GIT_TOKEN_GITHUB_COM={dummy}\nGIT_TOKEN_GITLAB_COM={dummy}\n")
+        with_tokens = {"LLM_GIT_TOKENS_FILE": str(tokens)}
+        output = self.succeed(*self.agent("--egress", "github"), **with_tokens)
+        (proxy_run,) = (line for line in output.splitlines() if " run --detach " in line)
+        (agent_run,) = (line for line in output.splitlines() if " run --rm " in line)
+        self.assertIn("git_tokens=GIT_TOKEN_GITHUB_COM,0o600/0o700 ", agent_run)
+        self.assertIn("git_tokens= ", proxy_run)
+        self.assertIn("this session gets the Git tokens GIT_TOKEN_GITHUB_COM", output)
+        self.assertNotIn(dummy, output)
+        self.assertEqual(list((self.scratch.root / "build" / "sessions").iterdir()), [])
+        common = {"FAKE_ENGINE_UI": "pi-web", "FAKE_ENGINE_UI_PORT": str(self.scratch.ui_port), **with_tokens}
+        port = str(self.scratch.ui_port)
+        with self.scratch.ui_listener():
+            output = self.succeed(
+                "ui",
+                "pi-web",
+                "--profile",
+                self.PROFILE,
+                "--dir",
+                self.project,
+                "--port",
+                port,
+                "--egress",
+                "github",
+                **common,
+            )
+        proxy_run, ui_run, forward_run = (line for line in output.splitlines() if " run --detach " in line)
+        self.assertIn("git_tokens=GIT_TOKEN_GITHUB_COM,0o600/0o700 ", ui_run)
+        for other in (proxy_run, forward_run):
+            self.assertIn("git_tokens= ", other)
+        self.assertNotIn(dummy, output)
+
     def test_the_containment_check_carries_no_key(self) -> None:
         for flags in ((), ("--egress", "report")):
             with self.subTest(flags=flags):
@@ -1259,6 +1346,60 @@ class SessionProxyTests(unittest.TestCase):
         self.assertEqual(agent.kwargs["overlays"], ("agent-session", "agent-filtered", "agent-llama"))
         self.assertIn("TOKENCRATE_EGRESS_REPORT=1", agent.args)
         self.assertIn("report mode: this session reaches every public host name through its proxy", err)
+
+    def test_a_filtered_session_gets_a_private_copy_of_its_hosts_git_tokens_alone(self) -> None:
+        dummy = "dummy-not-a-token-9c2a"
+        tokens = self.settings.git_tokens_file
+        tokens.parent.mkdir(parents=True, exist_ok=True)
+        tokens.write_text(f"GIT_TOKEN_GITHUB_COM='{dummy}'\nGIT_TOKEN_GITLAB_COM={dummy}\n")
+        launch, out, err = self.plan(egress="github,pypi")
+        self.assertEqual([copy.names for copy in launch.copies], [("GIT_TOKEN_GITHUB_COM",)])
+        self.assertIn("this session gets the Git tokens GIT_TOKEN_GITHUB_COM for Git over HTTPS", err)
+        private = self.settings.build_dir / "sessions" / "agent-x.private"
+        seen: list[tuple[str, int, int]] = []
+
+        def compose(*args, **kwargs):
+            if "agent-pi" in args:
+                copy = private / "git-tokens"
+                seen.append((copy.read_text(), stat.S_IMODE(copy.stat().st_mode), stat.S_IMODE(private.stat().st_mode)))
+
+        self.engine.compose.side_effect = compose
+        out, err = self.start(launch)
+        self.assertEqual(seen, [(f"GIT_TOKEN_GITHUB_COM={dummy}\n", 0o600, 0o700)])
+        mount = f"{private}/git-tokens:{session.keyfiles.GIT_TOKENS_MOUNT_TARGET}:ro"
+        agent = self.engine.compose.call_args
+        self.assertIn(mount, agent.args)
+        # The proxy gets neither the copy nor its directory.
+        proxy = self.proxy_call()
+        self.assertNotIn(mount, proxy.args)
+        self.assertNotIn(str(private), str(proxy.kwargs))
+        self.assertNotIn(dummy, out + err + str(launch) + str(self.engine.compose.call_args_list))
+        self.assertFalse(private.exists())
+        # A detached UI keeps it until its session ends.
+        self.engine.compose.side_effect = None
+        launch = dataclasses.replace(launch, service="agent-ui")
+        self.start(launch, "tokencrate-ui-pi-web", keep=True)
+        kept = self.settings.build_dir / "sessions" / "ui-pi-web.private"
+        self.assertTrue((kept / "git-tokens").is_file())
+        session.end_session(self.engine, "session-ui-pi-web", [], self.settings.build_dir / "sessions" / "ui-pi-web")
+        self.assertFalse(kept.exists())
+        # No host with a line, report mode, or no file: no copy and no mount.
+        for egress in ("pypi", "report,github"):
+            with self.subTest(egress=egress):
+                launch, _, err = self.plan(egress=egress)
+                self.assertEqual(launch.copies, ())
+                self.assertNotIn("Git tokens", err)
+        tokens.write_text("not a token line\n")
+        launch, _, _ = self.plan(egress="report")
+        self.assertEqual(launch.copies, ())
+        with self.assertRaisesRegex(TokenCrateError, "the Git tokens file line 1 is not NAME=value"):
+            self.plan(egress="github")
+        tokens.unlink()
+        launch, _, _ = self.plan(egress="github")
+        self.assertEqual(launch.copies, ())
+        self.start(launch)
+        self.assertFalse(any("git-tokens" in item for item in self.engine.compose.call_args.args))
+        self.assertFalse(private.exists())
 
     def test_an_offline_session_reaches_every_service_through_a_relay_on_agents(self) -> None:
         self.settings = env.load(

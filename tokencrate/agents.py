@@ -107,13 +107,18 @@ def log_size(path: Path) -> int:
 def egress_summary(settings: Settings, log: Path, start: int) -> None:
     """Print on stderr what the session's proxy logged from byte `start`
     on (`egresslog.session_lines`), so a scripted session's stdout stays
-    the agent's. It never raises: the session's status is the agent's."""
+    the agent's; a log now shorter than `start` was replaced, and is read
+    from its start. It never raises, a second Ctrl-C included: the
+    session's status is the agent's."""
     try:
+        if log_size(log) < start:
+            start = 0
         summary = egresslog.read_log(log, Path(os.path.realpath(settings.agents_dir)), start=start)
         for line in egresslog.session_lines(summary, log):
             print(line, file=sys.stderr, flush=True)
-    except Exception:
-        # A closed stderr, or a reader defect: the session has ended either way.
+    except (Exception, KeyboardInterrupt):
+        # A closed stderr, a reader defect, or Ctrl-C while it prints: the
+        # session has ended either way.
         pass
 
 

@@ -34,14 +34,21 @@ if "HF_TOKEN" in os.environ:
 
 def credentials():
     """Every non-empty credential-shaped variable in the engine environment,
-    where none may be, and the host path of the keys file an `agent
-    --cloud` run mounts with `run -v` (never read: only its path travels)."""
+    where none may be, the host path of the keys file an `agent
+    --cloud` run mounts with `run -v` (never read: only its path travels),
+    and the variable names of the Git tokens copy a run mounts (read for
+    its names, never a value)."""
     names = sorted(key for key, value in os.environ.items() if key.endswith(("_API_KEY", "_TOKEN")) and value)
     mounted = ""
+    tokens = []
     for flag, value in zip(arguments, arguments[1:], strict=False):
         if flag == "-v" and value.endswith(":/etc/tokencrate/cloud-keys:ro"):
             mounted = value.split(":", 1)[0]
-    return f"env_keys={','.join(names)} key_file={mounted}"
+        if flag == "-v" and value.endswith(":/etc/tokencrate/git-tokens:ro"):
+            copy = Path(value.split(":", 1)[0])
+            mode = oct(copy.stat().st_mode & 0o777) + "/" + oct(copy.parent.stat().st_mode & 0o777)
+            tokens = [line.split("=", 1)[0] for line in copy.read_text().splitlines()] + [mode]
+    return f"env_keys={','.join(names)} key_file={mounted} git_tokens={','.join(tokens)}"
 
 
 def stdin_kind():

@@ -16,7 +16,8 @@ cannot be overridden this way.
 The wrapper reads `KEY=VALUE` lines and uses each value literally:
 matching quotes are removed and nothing is expanded. It refuses a value
 it cannot use literally (an unquoted `$` or ` #`, or a leading `~`), a
-key set twice, and an empty `LLM_*_DIR` or `LLM_CLOUD_KEYS_FILE`; each
+key set twice, and an empty `LLM_*_DIR`, `LLM_CLOUD_KEYS_FILE`, or
+`LLM_GIT_TOKENS_FILE`; each
 refusal names the key and the rule. A key that `.env.example` does not
 list is reported as ignored at every start. The comma-separated lists
 (`LLM_FEATURES`, `LLM_SKILL_SETS`, `LLM_SKILLS`, and the flags that
@@ -42,6 +43,7 @@ so select a local Docker context or Podman connection first.
 | `LLM_DEFAULT_PROFILE` | The next `up` for the profile loaded at start; the next command for the commands that use it without `--profile` |
 | `LLM_FEATURES`, `LLM_SKILL_SETS`, `LLM_SKILLS`, `LLM_PROJECT_ROOTS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `UMASK`, `LLM_AGENT_TMPFS_SIZE`, `LLM_AGENT_MEMORY_LIMIT`, the [agent settings files](agents.md#agent-configuration), and the [allowlists](privacy.md#allowlists) | The next `agent`, `ui`, or `smoke --agent` start; running sessions keep their values |
 | `LLM_CLOUD_KEYS_FILE` and the file's contents | The next `agent --cloud` or `ui --cloud` start |
+| `LLM_GIT_TOKENS_FILE` and the file's contents | The next `agent`, `ui`, or `smoke --agent` start with allowlists |
 | `LLM_WEIGHTS_DIR`, `LLM_AGENTS_DIR`, `LLM_SKILLS_DIR`, `LLM_LOCAL_SKILLS_DIR`, `CONTAINER_ENGINE` | The next command; a running llama container keeps its mounts until `up` recreates it. Between `up` and `down`, a `CONTAINER_ENGINE` other than the one in `build/stack.json` is refused until `down` |
 | `HF_TOKEN` | The next `weights fetch`, `weights draft`, or `up --weights` |
 
@@ -170,8 +172,10 @@ cannot write, once in [`logs`](cli.md#logs), on a line that starts with
 | `local/skills/<skill>/SKILL.md` | Private skills (`LLM_LOCAL_SKILLS_DIR`), read-only in agents |
 | `local/features/<name>/`, `local/uis/<name>/`, `local/skill-sets/<set>.toml`, `local/stacks/<name>.toml`, `local/allowlists/<name>.toml` | Private [features, UIs, stacks](features.md), skill sets, and [allowlists](privacy.md#allowlists), beside the shipped ones in `config/` |
 | `local/cloud-keys.env` | The cloud keys file (`LLM_CLOUD_KEYS_FILE`); mounted only by `agent --cloud` and `ui --cloud` |
+| `local/git-tokens.env` | The Git tokens file (`LLM_GIT_TOKENS_FILE`); never mounted: a session gets a copy of its hosts' lines ([Git over HTTPS](agents.md#git-over-https)) |
 | `build/models.ini`, `build/agents/` | Generated router profiles, agent model lists, and one `build/agents/pi/<digest>/` directory per feature selection |
 | `build/sessions/<session>/` | The rendered configuration of a running session proxy; removed with the session, and by `down` |
+| `build/sessions/<session>.private/` | The session's copy of its Git token lines (mode `0600` in a `0700` directory), mounted into its agent or UI container alone; removed with the session, and by `down` |
 | `build/locks/` | Locks for the steps that start or stop containers; never delete them ([CLI reference](cli.md) says why) |
 | `build/stack.json` | The engine and project of the running containers, written by `up` and removed by `down` |
 | `reports/` | Smoke, bench, and stats reports |
@@ -227,8 +231,8 @@ saved sessions, UI state, and memory store permanently.
    `docker builder prune --all`. Both also remove what other projects
    left.
 4. Copy any sessions under `LLM_AGENTS_DIR` and model files you still
-   need, then delete the storage directories and the cloud keys file
-   that `.env` names, and the checkout.
+   need, then delete the storage directories, the cloud keys file and
+   the Git tokens file that `.env` names, and the checkout.
 
 The base images `pins.env` pins and the CDI specification
 `/etc/cdi/nvidia.yaml` from [Start here](../README.md#start-here)

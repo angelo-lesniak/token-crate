@@ -22,6 +22,11 @@ readonly HOME_SEED="$PREFIX/opt/tokencrate/home-seed"
 # Bound read-only by the `run -v` of a `--cloud` start (`agent pi --cloud`,
 # `ui <name> --cloud`), which also sets TOKENCRATE_CLOUD; absent otherwise.
 readonly CLOUD_KEYS="$PREFIX/etc/tokencrate/cloud-keys"
+# Bound read-only by the `run -v` of a start whose allowlists admit a host
+# with a line in the Git tokens file: a copy of those lines alone, which
+# the credential helper the image ships reads; absent otherwise.
+readonly GIT_TOKENS="$PREFIX/etc/tokencrate/git-tokens"
+readonly GIT_CREDENTIAL="$PREFIX/usr/local/bin/tokencrate-git-credential"
 
 die() {
   printf 'TokenCrate agent: %s\n' "$*" >&2
@@ -201,6 +206,12 @@ if [[ -n "${GIT_AUTHOR_NAME:-}" && -n "${GIT_AUTHOR_EMAIL:-}" ]]; then
   git config --file "$git_config" user.name "$GIT_AUTHOR_NAME"
   git config --file "$git_config" user.email "$GIT_AUTHOR_EMAIL"
 fi
+# Git over HTTPS with the session's tokens: the helper answers a request
+# for a host of the mounted copy; no token enters the environment.
+if [[ -e "$GIT_TOKENS" ]]; then
+  [[ -f "$GIT_TOKENS" ]] || die "the Git tokens copy is not mounted as a regular file at $GIT_TOKENS"
+  git config --file "$git_config" credential.helper "$GIT_CREDENTIAL $GIT_TOKENS"
+fi
 [[ -n "${GIT_AUTHOR_NAME:-}" ]] || unset GIT_AUTHOR_NAME GIT_COMMITTER_NAME
 [[ -n "${GIT_AUTHOR_EMAIL:-}" ]] || unset GIT_AUTHOR_EMAIL GIT_COMMITTER_EMAIL
 export USER=agent LOGNAME=agent
@@ -233,6 +244,8 @@ if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
         | PI_MEMORY_* | PI_WEB_* | NEXT_* | SKILLS_API_URL | PI_OAUTH_CALLBACK_HOST \
         | HTTP_PROXY | HTTPS_PROXY | NO_PROXY | ALL_PROXY | NODE_USE_ENV_PROXY | PLAYWRIGHT_MCP_PROXY_*)
         die "cloud keys file line $number sets $name, which the agent image owns" ;;
+      GIT_TOKEN_*)
+        die "cloud keys file line $number sets $name; a Git token belongs in the Git tokens file (LLM_GIT_TOKENS_FILE)" ;;
     esac
     value=${line#*=}
     value=${value%"${value##*[![:space:]]}"}

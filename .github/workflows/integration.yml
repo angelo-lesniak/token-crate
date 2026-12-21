@@ -19,6 +19,7 @@ on:
       - tests/egress_filter.py
       - tests/egress_learn.py
       - tests/egress_summary.py
+      - tests/egress_git_token.py
       - tests/fixtures/**
       - .env.example
       - requirements-dev.txt
@@ -41,6 +42,7 @@ on:
       - tests/egress_filter.py
       - tests/egress_learn.py
       - tests/egress_summary.py
+      - tests/egress_git_token.py
       - tests/fixtures/**
       - .env.example
       - requirements-dev.txt
@@ -237,6 +239,9 @@ jobs:
 
       - name: Run the egress summary check
         run: python3 tests/egress_summary.py < /dev/null
+
+      - name: Run the Git token check
+        run: python3 tests/egress_git_token.py < /dev/null
 
       - name: Stop the containers
         if: always()

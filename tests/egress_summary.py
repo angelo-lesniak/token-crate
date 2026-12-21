@@ -85,7 +85,8 @@ def session(run: Run) -> tuple[dict[str, str], str, str, int | None]:
 
 
 def contract(run: Run, verdict: Verdict) -> None:
-    found, stdout, stderr, _status = session(run)
+    found, stdout, stderr, status = session(run)
+    verdict.expect(status == 0, f"the session exits with pi's status 0 ({status})")
     verdict.expect(found.get(REACHED[0], "")[:1] in ("2", "3"), f"{REACHED[0]} is reached ({found.get(REACHED[0])})")
     verdict.expect(found.get(REFUSED[0]) == "403", f"{REFUSED[0]} is refused ({found.get(REFUSED[0])})")
     logs = sorted(run.egress.glob("*.jsonl"))

@@ -235,6 +235,54 @@ class EntrypointTests(unittest.TestCase):
         keys.mkdir()
         self.assertIn("not mounted as a regular file", self.run_entrypoint("pi", "true").stderr)
 
+    def test_the_git_tokens_copy_answers_git_through_the_helper_and_never_the_environment(self) -> None:
+        dummy = "dummy-not-a-token-31b7"
+        helper = self.prefix / "usr" / "local" / "bin" / "tokencrate-git-credential"
+        helper.parent.mkdir(parents=True)
+        shutil.copy(SOURCE_ROOT / "services" / "agents" / "git-credential.sh", helper)
+        copy = self.prefix / "etc" / "tokencrate" / "git-tokens"
+        fill = (
+            'for request in "https github.com" "https GitHub.com" "http github.com" "https gitlab.com" '
+            '"https github.com:8443"; do set -- $request; '
+            'printf "protocol=%s\\nhost=%s\\n\\n" "$1" "$2" | git credential fill 2>/dev/null '
+            '| tr "\\n" " "; echo "| $1 $2"; done; '
+            "printf 'protocol=https\\nhost=github.com\\nusername=u\\npassword=p\\n\\n' | git credential approve; "
+            "printf 'protocol=https\\nhost=github.com\\n\\n' | git credential reject; "
+            'env | grep -c "^GIT_TOKEN_" || true; '
+            'git config --file "$GIT_CONFIG_GLOBAL" --get-all credential.helper || true'
+        )
+        quiet = {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1"}
+        without = self.run_entrypoint("pi", "bash", "-c", fill, **quiet)
+        self.assertEqual(without.returncode, 0, without.stderr)
+        self.assertNotIn("password=", without.stdout)
+        self.assertTrue(without.stdout.endswith("| https github.com:8443\n0\n"), without.stdout)
+        copy.write_text(f"GIT_TOKEN_GITHUB_COM={dummy}\n")
+        mounted = self.run_entrypoint("pi", "bash", "-c", fill, **quiet)
+        self.assertEqual(mounted.returncode, 0, mounted.stderr)
+        lines = mounted.stdout.splitlines()
+        answer = f"protocol=https host=github.com username=tokencrate password={dummy} "
+        self.assertEqual(lines[0], f"{answer}| https github.com")
+        self.assertEqual(
+            lines[1], f"protocol=https host=GitHub.com username=tokencrate password={dummy} | https GitHub.com"
+        )
+        for line in lines[2:5]:
+            self.assertNotIn("password=", line)
+        self.assertEqual(lines[5:], ["0", f"{helper} {copy}"])
+        self.assertEqual(copy.read_text(), f"GIT_TOKEN_GITHUB_COM={dummy}\n")
+        self.assertNotIn(dummy, mounted.stderr)
+        # A directory in its place (an engine creates one for a missing
+        # bind source) is refused.
+        copy.unlink()
+        copy.mkdir()
+        self.assertIn("the Git tokens copy is not mounted as a regular file", self.run_entrypoint("pi", "true").stderr)
+        # The cloud keys file refuses a Git token line, naming the line.
+        copy.rmdir()
+        (self.prefix / "etc" / "tokencrate" / "cloud-keys").write_text(f"# x\nGIT_TOKEN_GITHUB_COM={dummy}\n")
+        refused = self.run_entrypoint("pi", "true", TOKENCRATE_CLOUD="1")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("cloud keys file line 2 sets GIT_TOKEN_GITHUB_COM; a Git token belongs in", refused.stderr)
+        self.assertNotIn(dummy, refused.stderr)
+
     def test_a_cloud_session_keeps_subagents_without_a_model_of_their_own_on_the_profile(self) -> None:
         (self.prefix / "etc" / "tokencrate" / "cloud-keys").write_text("OPENAI_API_KEY=sk\n")
         for extra, expected in (

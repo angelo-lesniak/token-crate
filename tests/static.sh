@@ -30,6 +30,7 @@ shell_files=(
   bin/tokencrate
   services/agents/entrypoint.sh
   services/agents/agent-check.sh
+  services/agents/git-credential.sh
   services/llama/entrypoint.sh
   config/features/browser/playwright-cli
   config/features/display/tokencrate-display
