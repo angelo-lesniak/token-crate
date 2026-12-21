@@ -6,7 +6,8 @@ request to `LLM_AGENTS_DIR/egress/<project>-<hash>/<session>.jsonl`
 log: the hosts the proxy forwarded to, the hosts it refused, and the bytes
 each way; `read_logs` does so for every log below the agents directory.
 The Usage band of the stats page (`stats` and `stats --serve`) shows
-them, and `allowlists learn` lists the hosts that answered. Squid writes
+them, `allowlists learn` lists the hosts that answered, and a terminal
+session prints its own when it ends (`session_lines`). Squid writes
 the file, but the hosts in it are whatever the session asked for, so a
 line is taken only when it holds exactly the
 format's fields, each a string of the shape Squid prints; any other line is
@@ -23,9 +24,11 @@ import json
 import os
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from .stats.report import plural
 from .stats.transcripts import open_transcript
 
 # The fields of squid.conf's `logformat tokencrate`, all quoted strings.
@@ -55,6 +58,8 @@ SHAPES = {
 PROJECT_RE = re.compile(r"(.+)-[0-9a-f]{12}")
 # A log's name: the session container's name without `tokencrate-`.
 SESSION_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+# The most hosts a session's terminal summary names in each list.
+SUMMARY_HOSTS = 10
 
 
 @dataclass(frozen=True)
@@ -153,23 +158,25 @@ def byte_count(value: str | None) -> int | None:
     return 0 if value == "-" else int(value)
 
 
-def read_log(path: Path, root: Path, since: float | None = None) -> Summary | None:
+def read_log(path: Path, root: Path, since: float | None = None, start: int = 0) -> Summary | None:
     """The summary of the log at `path`, counting requests at or after
-    `since`; None for a file `open_transcript` refuses (not a regular file
-    below `root`, the resolved agents directory) and for a path that is not
+    `since` in the lines from byte `start` on; None for a file
+    `open_transcript` refuses (not a regular file below `root`, the
+    resolved agents directory) and for a path that is not
     `<project>-<hash>/<session>.jsonl`. A last line without its newline is
     one Squid is still writing and is left out."""
-    read = read_from(path, root, since)
+    read = read_from(path, root, since, start=start)
     return read[0] if read else None
 
 
 def read_from(
-    path: Path, root: Path, since: float | None, previous: tuple[Summary, int] | None = None
+    path: Path, root: Path, since: float | None, previous: tuple[Summary, int] | None = None, start: int = 0
 ) -> tuple[Summary, int] | None:
     """`read_log` from where an earlier read of the same file stopped:
     `previous` is that read's summary and the byte offset after its last
-    whole line, and neither is changed. Returns the summary and the new
-    offset. A line longer than LINE_LIMIT is skipped whole."""
+    whole line, and neither is changed; without it, from byte `start`.
+    Returns the summary and the new offset. A line longer than LINE_LIMIT
+    is skipped whole."""
     project, session = PROJECT_RE.fullmatch(path.parent.name), path.name.removesuffix(".jsonl")
     if not project or not path.name.endswith(".jsonl") or not SESSION_RE.fullmatch(session):
         return None
@@ -182,7 +189,7 @@ def read_from(
         )
         offset = previous[1]
     else:
-        summary, offset = Summary(project.group(1), session), 0
+        summary, offset = Summary(project.group(1), session), start
     try:
         with open_transcript(path, root) as handle:
             stream = handle.buffer
@@ -253,3 +260,58 @@ def read_logs(agents_dir: Path, since: float | None = None, cache: dict[Path, Ca
         if read and read[0].requests:
             summaries.append(read[0])
     return sorted(summaries, key=lambda summary: (-(summary.last_at or 0), summary.project, summary.session))
+
+
+def size_text(count: int) -> str:
+    """A byte count in decimal units: `512 B`, `12.3 kB`, `4.1 MB`."""
+    if count < 1000:
+        return f"{count:,} B"
+    value, unit = count / 1000, "kB"
+    for larger in ("MB", "GB"):
+        # Compared as printed: 999.95 kB prints as 1.0 MB, not 1,000.0 kB.
+        if round(value, 1) < 1000:
+            break
+        value, unit = value / 1000, larger
+    return f"{value:,.1f} {unit}"
+
+
+def host_lines(counts: Counter[str], value: Callable[[int], str], limit: int) -> list[str]:
+    """The hosts of `counts`, the largest first and then by name, at most
+    `limit` of them with `value` of each count, then how many more."""
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    shown = ranked[:limit]
+    width = min(max(len(host) for host, _ in shown), 40)
+    lines = [f"    {host.ljust(width)}  {value(count)}".rstrip() for host, count in shown]
+    if len(ranked) > limit:
+        lines.append(f"    and {plural(len(ranked) - limit, 'more host')}")
+    return lines
+
+
+def session_lines(summary: Summary | None, path: Path, limit: int = SUMMARY_HOSTS) -> list[str]:
+    """What a terminal session prints about its proxy log when it ends:
+    the bytes each way, the hosts reached with their bytes, the largest
+    first, and the hosts refused with their requests, the most first, at
+    most `limit` of each, then the log's path; one line when the log holds
+    no request or could not be read (`summary` None). A log that records
+    no bytes says so, as the stats page does."""
+    if summary is None:
+        return [f"TokenCrate: this session's proxy log could not be read: {path}"]
+    if not summary.requests:
+        return [f"TokenCrate: this session sent no request through its proxy (log: {path})"]
+    if not summary.sized:
+        sizes, value = "bytes not recorded", lambda _count: ""
+    else:
+        sizes, value = f"{size_text(summary.sent)} sent and {size_text(summary.received)} received", size_text
+        if summary.unsized:
+            sizes += f" ({plural(summary.unsized, 'request')} without bytes recorded)"
+    lines = [f"TokenCrate: this session's egress through its proxy, {sizes}:"]
+    lines.append(f"  reached {plural(len(summary.reached), 'host')}" + (":" if summary.reached else ""))
+    lines += host_lines(summary.reached, value, limit) if summary.reached else []
+    refused = sum(summary.refused.values())
+    lines.append(
+        f"  refused {plural(len(summary.refused), 'host')}" + (f", {plural(refused, 'request')}:" if refused else "")
+    )
+    lines += host_lines(summary.refused, lambda count: plural(count, "request"), limit) if refused else []
+    if summary.skipped:
+        lines.append(f"  {plural(summary.skipped, 'line')} of the log not in the proxy's format, skipped")
+    return [*lines, f"  log: {path}"]

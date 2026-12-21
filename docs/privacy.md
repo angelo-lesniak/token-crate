@@ -365,6 +365,16 @@ browser UI appends to one across its launches. After a `report` session,
 [`allowlists learn`](cli.md#allowlists) writes an allowlist from its log
 ([Allowlists](#allowlists)).
 
+When a terminal session with a forward proxy ends, the wrapper prints on
+standard error what the session's own lines of the log hold: the bytes
+sent and received, up to ten hosts reached with the bytes to and from
+each, up to ten hosts refused with their requests, each list largest
+first, and the log file. A session that sent no request prints one line
+that says so; a log that cannot be read, one line that names it. The
+summary never changes the session's exit status, and standard output
+stays the agent's, so a scripted session (`-- --mode rpc`) reads it
+unchanged.
+
 The hosts in a log are whatever the session asked for, so the Egress
 table of [`stats`](cli.md#stats) opens a log without following a link,
 only as a regular file below `LLM_AGENTS_DIR`, and counts a line only

@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import json
 import os
 import pty
 import re
@@ -398,6 +399,105 @@ class LaunchTests(unittest.TestCase):
         self.engine.command.assert_called_once_with("stop", "--time", "5", name, capture=True, check=False)
         # Neither the pre-flight nor the session holds the stack lock.
         self.engine.lock.assert_not_called()
+
+    def test_a_session_with_a_forward_proxy_prints_its_egress_on_stderr_when_it_ends(self) -> None:
+        project = session.resolve_project_directory(self.settings, str(self.scratch.project))
+        log = self.settings.agents_dir / "egress" / agenthome.agent_home_name(project) / "agent-000000000000.jsonl"
+        log.parent.mkdir(parents=True)
+
+        def request(host: str, result: str) -> str:
+            fields = {"time": "1796766298.465", "method": "CONNECT", "host": host, "port": "443"}
+            fields.update(status="200", result=result, sent="1500", received="2500")
+            return json.dumps(fields) + "\n"
+
+        # A start of the same name appends: its earlier lines are not this session's.
+        log.write_text(request("earlier.example", "TCP_TUNNEL"), encoding="utf-8")
+
+        def compose(*args: str, **_kwargs: object) -> mock.Mock:
+            if args[0] == "run":
+                with log.open("a", encoding="utf-8") as handle:
+                    handle.write(request("example.com", "TCP_TUNNEL") + request("localtest.me", "TCP_DENIED"))
+            return mock.Mock(returncode=3)
+
+        self.engine.compose.side_effect = compose
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as stdout,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            mock.patch.object(agents.secrets, "token_hex", return_value="000000000000"),
+            mock.patch.object(agents, "terminal_is_ours", return_value=False),
+            self.in_session(),
+        ):
+            status = agents.run_agent(
+                self.settings,
+                self.engine,
+                None,
+                "pi",
+                profile="",
+                project_dir=str(self.scratch.project),
+                egress="report",
+                arguments=["--mode", "rpc"],
+            )
+        # The agent's status, and its stdout untouched.
+        self.assertEqual((status, stdout.getvalue()), (3, ""))
+        text = stderr.getvalue()
+        self.assertIn(
+            "TokenCrate: this session's egress through its proxy, 3.0 kB sent and 5.0 kB received:\n"
+            "  reached 1 host:\n    example.com  4.0 kB\n"
+            f"  refused 1 host, 1 request:\n    localtest.me  1 request\n  log: {log}\n",
+            text,
+        )
+        self.assertNotIn("earlier.example", text)
+        # A log that went away is one line naming it, and the status stays.
+        log.unlink()
+        with (
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            mock.patch.object(agents.secrets, "token_hex", return_value="000000000000"),
+            mock.patch.object(agents, "terminal_is_ours", return_value=False),
+            mock.patch.object(agents, "log_size", return_value=0),
+            mock.patch.object(session.Launch, "session", return_value=contextlib.nullcontext(PROXY)),
+        ):
+            self.engine.compose.side_effect = lambda *args, **_: mock.Mock(returncode=0)
+            status = agents.run_agent(
+                self.settings,
+                self.engine,
+                None,
+                "pi",
+                profile="",
+                project_dir=str(self.scratch.project),
+                egress="report",
+                arguments=[],
+            )
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            stderr.getvalue().splitlines()[-1], f"TokenCrate: this session's proxy log could not be read: {log}"
+        )
+
+    def test_only_a_start_with_a_forward_proxy_has_a_proxy_log(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            offline = session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project)
+            report = session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project, egress="report")
+        self.assertIsNone(offline.log("tokencrate-agent-000000000000"))
+        self.assertEqual(report.log("tokencrate-agent-000000000000"), report.logs / "agent-000000000000.jsonl")
+
+    def test_a_session_whose_proxy_did_not_start_prints_no_egress(self) -> None:
+        failed = mock.MagicMock()
+        failed.__enter__.side_effect = TokenCrateError("the session proxy did not listen")
+        with (
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            mock.patch.object(session.Launch, "session", return_value=failed),
+            self.assertRaisesRegex(TokenCrateError, "did not listen"),
+        ):
+            agents.run_agent(
+                self.settings,
+                self.engine,
+                None,
+                "pi",
+                profile="",
+                project_dir=str(self.scratch.project),
+                egress="report",
+                arguments=[],
+            )
+        self.assertNotIn("egress", stderr.getvalue())
 
     def test_the_check_names_its_container_and_removes_its_scratch_after_the_stop(self) -> None:
         order: list[str] = []

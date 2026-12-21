@@ -39,7 +39,7 @@ from importlib.resources import files
 from string import Template
 
 from .. import TokenCrateError
-from ..egresslog import Summary
+from ..egresslog import Summary, size_text
 from .history import DEFAULT_RANGE, RANGES, bucket_for
 from .report import RECENT_HOURS, counts_text, plural, since_text
 from .tables import DEFINITIONS, build_tables, fit_verdict, percentile, share
@@ -399,19 +399,6 @@ def history_band(range_name: str, gpu: bool) -> str:
         f"<thead><tr>{columns}</tr></thead><tbody></tbody></table></div>\n"
         "</section>"
     )
-
-
-def size_text(count: int) -> str:
-    """A byte count in decimal units: `512 B`, `12.3 kB`, `4.1 MB`."""
-    if count < 1000:
-        return f"{count:,} B"
-    value, unit = count / 1000, "kB"
-    for larger in ("MB", "GB"):
-        # Compared as printed: 999.95 kB prints as 1.0 MB, not 1,000.0 kB.
-        if round(value, 1) < 1000:
-            break
-        value, unit = value / 1000, larger
-    return f"{value:,.1f} {unit}"
 
 
 def size_cell(count: int | None) -> str:

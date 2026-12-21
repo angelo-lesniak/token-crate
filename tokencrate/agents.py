@@ -16,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import allowlists, features, profiles, publish, stale
+from . import allowlists, egresslog, features, profiles, publish, stale
 from .engine import SERVICE_LABEL, Engine, addresses
 from .env import Settings
 from .session import RELAY_PORTS, SkillRequest, plan, resolve_project_directory
@@ -57,7 +57,9 @@ def run_agent(
     the build is content-addressed, and the session is the user's. With
     `ports`, the session's forwarder starts once the session has its
     address and goes when the session ends, however it ends
-    (`publish.forwarder`)."""
+    (`publish.forwarder`). Once a session with a forward proxy has
+    started, its end prints the hosts it reached and was refused on
+    stderr (`egress_summary`), however it ends."""
     stale.sweep(engine)
     publish.check(engine, ports)
     project = resolve_project_directory(settings, project_dir)
@@ -78,10 +80,41 @@ def run_agent(
     # Compose `run` replaces the image command, so name the agent binary
     # explicitly and append the user's arguments to it.
     name = f"tokencrate-agent-{secrets.token_hex(6)}"
-    with launch.session(engine, name) as proxy, publish.forwarder(engine, launch, name, ports) as options:
-        return launch.run(
-            engine, name, *options, proxy=proxy, command=(agent, *arguments), tty=terminal_is_ours()
-        ).returncode
+    log = launch.log(name)
+    start = log_size(log) if log else 0
+    started = False
+    try:
+        with launch.session(engine, name) as proxy, publish.forwarder(engine, launch, name, ports) as options:
+            started = True
+            return launch.run(
+                engine, name, *options, proxy=proxy, command=(agent, *arguments), tty=terminal_is_ours()
+            ).returncode
+    finally:
+        # After the session's end: the proxy has stopped, so its log is whole.
+        if log and started:
+            egress_summary(settings, log, start)
+
+
+def log_size(path: Path) -> int:
+    """Where a session's lines start in its proxy log: a log of the same
+    name is appended to."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def egress_summary(settings: Settings, log: Path, start: int) -> None:
+    """Print on stderr what the session's proxy logged from byte `start`
+    on (`egresslog.session_lines`), so a scripted session's stdout stays
+    the agent's. It never raises: the session's status is the agent's."""
+    try:
+        summary = egresslog.read_log(log, Path(os.path.realpath(settings.agents_dir)), start=start)
+        for line in egresslog.session_lines(summary, log):
+            print(line, file=sys.stderr, flush=True)
+    except Exception:
+        # A closed stderr, or a reader defect: the session has ended either way.
+        pass
 
 
 def peer_targets(engine: Engine, own: str) -> str:

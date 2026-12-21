@@ -566,6 +566,13 @@ class Launch:
         """The ports the session proxy listens on."""
         return {relay.port for relay in self.relays} | ({allowlists.FORWARD_PORT} if self.forwarding else set())
 
+    def log(self, name: str) -> Path | None:
+        """The proxy log of the start named `name`; None for a start whose
+        session proxy is no forward proxy, which writes none."""
+        if not (self.proxied and self.forwarding):
+            return None
+        return self.logs / f"{session_names(self.build_dir, name).rest}.jsonl"
+
     def network(self, name: str) -> str:
         """The network a port forwarder joins to reach the container `name`
         of this start (`publish.start`): its session network, which every
@@ -598,7 +605,7 @@ class Launch:
             yield None
             return
         names = session_names(self.build_dir, name)
-        log = self.logs / f"{names.rest}.jsonl" if self.forwarding else None
+        log = self.log(name)
         containers = [{"Id": name}, {"Id": names.container}]
         reached = False
         try:

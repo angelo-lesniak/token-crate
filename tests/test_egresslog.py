@@ -8,6 +8,7 @@ import os
 import re
 import unittest
 import unittest.mock
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -235,6 +236,98 @@ class EgressLogTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIsNone(egresslog.read_log(self.logs / name, root))
         self.assertEqual([summary.session for summary in egresslog.read_logs(self.agents_dir)], ["pi-web"])
+
+    def test_a_session_reads_its_log_from_where_the_log_stood_at_its_start(self) -> None:
+        path = self.write("agent-0123456789ab.jsonl", TUNNEL)
+        start = path.stat().st_size
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(REFUSED + "\n")
+        summary = egresslog.read_log(path, self.agents_dir.resolve(), start=start)
+        self.assertEqual((summary.requests, summary.reached, summary.refused), (1, {}, {"iana.org": 1}))
+
+
+class SessionLinesTests(unittest.TestCase):
+    PATH = Path("/agents/egress/project-0123456789ab/agent-0123456789ab.jsonl")
+
+    def summary(self, **values: object) -> egresslog.Summary:
+        return egresslog.Summary("project", "agent-0123456789ab", **values)
+
+    def test_hosts_reached_with_bytes_hosts_refused_with_requests_and_the_log(self) -> None:
+        summary = self.summary(
+            reached=Counter({"example.org": 4_800, "api.example.com": 9_400, "b.example": 4_800}),
+            refused=Counter({"localtest.me": 1, "iana.org": 3}),
+            sent=3_000,
+            received=11_200,
+            requests=8,
+        )
+        self.assertEqual(
+            egresslog.session_lines(summary, self.PATH),
+            [
+                "TokenCrate: this session's egress through its proxy, 3.0 kB sent and 11.2 kB received:",
+                "  reached 3 hosts:",
+                # The most bytes first, a tie by name.
+                "    api.example.com  9.4 kB",
+                "    b.example        4.8 kB",
+                "    example.org      4.8 kB",
+                "  refused 2 hosts, 4 requests:",
+                "    iana.org      3 requests",
+                "    localtest.me  1 request",
+                f"  log: {self.PATH}",
+            ],
+        )
+
+    def test_at_most_the_limit_of_hosts_each_then_how_many_more(self) -> None:
+        summary = self.summary(
+            reached=Counter({f"h{index:02}.example": 100 + index for index in range(13)}),
+            refused=Counter({f"r{index:02}.example": 1 + index for index in range(11)}),
+            requests=79,
+            skipped=2,
+        )
+        lines = egresslog.session_lines(summary, self.PATH)
+        self.assertEqual(lines[2:4], ["    h12.example  112 B", "    h11.example  111 B"])
+        self.assertEqual(
+            lines[11:14], ["    h03.example  103 B", "    and 3 more hosts", "  refused 11 hosts, 66 requests:"]
+        )
+        self.assertEqual(lines[14], "    r10.example  11 requests")
+        self.assertEqual(
+            lines[-4:],
+            [
+                "    r01.example  2 requests",
+                "    and 1 more host",
+                "  2 lines of the log not in the proxy's format, skipped",
+                f"  log: {self.PATH}",
+            ],
+        )
+        self.assertEqual(len(lines), 1 + 1 + 10 + 1 + 1 + 10 + 1 + 1 + 1)
+
+    def test_a_log_without_bytes_says_so_as_the_stats_page_does(self) -> None:
+        legacy = self.summary(reached=Counter({"example.com": 0}), requests=2, unsized=2)
+        self.assertEqual(
+            egresslog.session_lines(legacy, self.PATH),
+            [
+                "TokenCrate: this session's egress through its proxy, bytes not recorded:",
+                "  reached 1 host:",
+                "    example.com",
+                "  refused 0 hosts",
+                f"  log: {self.PATH}",
+            ],
+        )
+        mixed = self.summary(reached=Counter({"example.com": 8_096}), sent=3_057, received=5_039, requests=3, unsized=2)
+        self.assertEqual(
+            egresslog.session_lines(mixed, self.PATH)[0],
+            "TokenCrate: this session's egress through its proxy, 3.1 kB sent and 5.0 kB received "
+            "(2 requests without bytes recorded):",
+        )
+
+    def test_no_request_or_an_unreadable_log_is_one_line_naming_the_log(self) -> None:
+        self.assertEqual(
+            egresslog.session_lines(self.summary(), self.PATH),
+            [f"TokenCrate: this session sent no request through its proxy (log: {self.PATH})"],
+        )
+        self.assertEqual(
+            egresslog.session_lines(None, self.PATH),
+            [f"TokenCrate: this session's proxy log could not be read: {self.PATH}"],
+        )
 
 
 if __name__ == "__main__":

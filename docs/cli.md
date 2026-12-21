@@ -394,9 +394,11 @@ without a value is refused:
 `report` absorbs the allowlists and hosts. The start prints each
 allowlist with its class and the log file, and warns about lists of
 class `full`; [Egress](privacy.md#egress) says what an allowlist limits
-and what it does not. No value reaches an SSH Git remote, another port,
-UDP, the local network, or a service on the host: do that work on the
-host.
+and what it does not. When the session ends, the wrapper prints on
+standard error the hosts the session reached and was refused, and the
+log file ([Session proxy](privacy.md#session-proxy)). No value reaches
+an SSH Git remote, another port, UDP, the local network, or a service
+on the host: do that work on the host.
 
 `--cloud` (pi only) also mounts the cloud keys file that
 `LLM_CLOUD_KEYS_FILE` names, read-only, into this one session. Its value
