@@ -423,26 +423,29 @@ class WorkModelsTests(unittest.TestCase):
         self.assertIs(out["input"]["async"], False)
         out = self.call(
             {
-                "task": "the request",
                 "model": "reviewer",
-                "chain": [
-                    {"agent": "scout"},
-                    {
-                        "parallel": [
-                            {"agent": "worker", "task": "a"},
-                            {"agent": "worker", "task": "b", "model": "inherit"},
-                        ]
-                    },
-                ],
+                "options": {
+                    "chain": [
+                        {"agent": "scout", "task": "a"},
+                        {
+                            "parallel": [
+                                {"agent": "worker", "task": "b"},
+                                {"agent": "worker", "task": "c", "model": "inherit"},
+                            ]
+                        },
+                        {"agent": "scout"},
+                    ]
+                },
             },
             **keys,
         )
-        chain = out["input"]["chain"]
+        chain = out["input"]["options"]["chain"]
         self.assertNotIn("model", out["input"])
         self.assertEqual(chain[0]["model"], "anthropic/claude-opus-4-8:high")
         self.assertEqual(
             [item["model"] for item in chain[1]["parallel"]], ["anthropic/claude-opus-4-8:high", "inherit"]
         )
+        self.assertEqual(chain[2]["model"], "anthropic/claude-opus-4-8:high")
         out = self.call(
             {"tasks": [{"agent": "worker", "task": "a"}, {"agent": "scout", "task": "b", "model": "x/y"}]}, **keys
         )
@@ -511,40 +514,24 @@ class WorkModelsTests(unittest.TestCase):
             ],
         )
 
-    def test_another_tool_and_a_management_action_are_left_alone(self) -> None:
-        keys = {"worker-model": "anthropic/claude-haiku-4-5"}
-        out = self.call({"action": "list", "model": "x/y"}, **keys)
-        self.assertIsNone(out["result"])
-        self.assertEqual(out["input"], {"action": "list", "model": "x/y"})
-        files = {"work/PROJECT.md": project(**keys)}
-        out = self.drive(
-            [{"on": "tool_call", "tool": "bash", "input": {"agent": "worker", "model": "x/y"}}], files=files
-        )
-        self.assertEqual(out["calls"][0]["input"], {"agent": "worker", "model": "x/y"})
-        self.assertIsNone(out["calls"][0]["parent"])
+    def test_another_tool_is_left_alone_and_a_resumed_run_is_only_handed_the_root(self) -> None:
+        # pi-subagents refuses `async: false` and a model on a resume itself.
+        files = {"work/PROJECT.md": project(**{"worker-model": "anthropic/claude-haiku-4-5"})}
+        for tool in ("bash", "subagent_status", "subagent_resume"):
+            input = {"id": "r1", "message": "go on"}
+            call = self.drive([{"on": "tool_call", "tool": tool, "input": input}], files=files)["calls"][0]
+            self.assertIsNone(call["result"], tool)
+            self.assertEqual(call["input"], input, tool)
+            self.assertEqual(list(call["parent"] or {}), [ROOT] if tool == "subagent_resume" else [], tool)
 
-    def test_every_launch_runs_in_the_foreground_and_resume_and_append_step_launches_are_checked(self) -> None:
-        keys = {"worker-model": "anthropic/claude-haiku-4-5"}
-        haiku = "anthropic/claude-haiku-4-5:high"
-        out = self.call({"agent": "worker", "task": "t", "async": True}, **keys)
+    def test_every_launch_runs_in_the_foreground_and_an_empty_tasks_list_is_no_mode(self) -> None:
+        out = self.call({"agent": "worker", "task": "t", "async": True})
         self.assertIs(out["input"]["async"], False)
-        out = self.call({"action": "resume", "id": "r1", "chain": [{"agent": "worker", "task": "t"}]}, **keys)
-        self.assertEqual(out["input"]["chain"][0]["model"], haiku)
-        self.assertNotIn("async", out["input"])
-        out = self.call({"action": "append-step", "id": "r1", "step": {"agent": "worker", "task": "t"}}, **keys)
-        self.assertEqual(out["input"]["step"]["model"], haiku)
         for input in (
-            {"action": "resume", "id": "r1", "chain": [{"agent": "worker", "task": "t", "model": "x/y"}]},
-            {"action": "append-step", "id": "r1", "step": {"parallel": [{"agent": "worker", "model": "x/y"}]}},
-            # An empty `tasks` list leaves the call's other mode.
-            {"tasks": [], "chain": [{"agent": "worker", "task": "t", "model": "x/y"}]},
+            {"tasks": [], "options": {"chain": [{"agent": "worker", "task": "t", "model": "x/y"}]}},
             {"tasks": [], "agent": "worker", "task": "t", "model": "x/y"},
         ):
-            self.assertTrue(self.call(input, **keys)["result"]["block"], input)
-        # pi-subagents refuses a model on resume itself.
-        out = self.call({"action": "resume", "id": "r1", "message": "go on", "model": "x/y"}, **keys)
-        self.assertIsNone(out["result"])
-        self.assertEqual(out["input"]["model"], "x/y")
+            self.assertTrue(self.call(input)["result"]["block"], input)
 
     def test_an_agent_that_is_none_of_the_roles_is_blocked_in_a_work_project(self) -> None:
         for input in ({"agent": "fast", "task": "t"}, {"agent": "Worker", "task": "t"}, {"tasks": [{"task": "t"}]}):
@@ -581,15 +568,15 @@ class WorkModelsTests(unittest.TestCase):
             {"agent": "worker", "task": "t", "cwd": "../elsewhere"},
             {"agent": "worker", "task": "t", "cwd": "/"},
             {"tasks": [{"agent": "worker", "task": "t", "cwd": "../.."}]},
-            {"cwd": "src", "chain": [{"agent": "scout", "task": "t", "cwd": "../.."}]},
+            {"cwd": "src", "options": {"chain": [{"agent": "scout", "task": "t", "cwd": "../.."}]}},
             {"agent": "worker", "task": "t", "worktree": True},
-            {"tasks": [{"agent": "worker", "task": "t"}], "isolation": "worktree"},
+            {"tasks": [{"agent": "worker", "task": "t"}], "worktree": True},
         ):
             out = self.drive([{"on": "session_start"}, {"on": "tool_call", "input": input}], files=files)
             self.assertTrue(out["calls"][0]["result"]["block"], input)
-        for input in ({"agent": "worker", "task": "t", "cwd": "src/a"}, {"action": "status", "cwd": "/"}):
-            out = self.drive([{"on": "session_start"}, {"on": "tool_call", "input": input}], files=files)
-            self.assertIsNone(out["calls"][0]["result"], input)
+        inside = {"agent": "worker", "task": "t", "cwd": "src/a"}
+        out = self.drive([{"on": "session_start"}, {"on": "tool_call", "input": inside}], files=files)
+        self.assertIsNone(out["calls"][0]["result"])
 
     def test_the_root_hands_its_children_its_project_model_and_run_models_while_a_call_runs(self) -> None:
         keys = {"worker-model": "anthropic/claude-haiku-4-5"}
@@ -775,16 +762,11 @@ class WorkModelsTests(unittest.TestCase):
         launch = {
             "agent": "worker",
             "task": "t",
-            "agentScope": "project",
-            "sessionDir": "/tmp/s",
-            "options": {"agentScope": "both", "sessionDir": "/tmp/s", "timeoutMs": 5},
+            "options": {"agentScope": "both", "sessionDir": "/tmp/s", "skill": "x"},
         }
-        out = self.call(launch)
-        self.assertEqual(out["input"]["agentScope"], "user")
-        self.assertNotIn("sessionDir", out["input"])
-        self.assertEqual(out["input"]["options"], {"timeoutMs": 5})
-        self.assertEqual(self.call({"tasks": [{"agent": "scout", "task": "t"}]})["input"]["agentScope"], "user")
-        self.assertNotIn("agentScope", self.call({"action": "status", "id": "r1"})["input"])
+        self.assertEqual(self.call(launch)["input"]["options"], {"agentScope": "user", "skill": "x"})
+        out = self.call({"tasks": [{"agent": "scout", "task": "t"}]})
+        self.assertEqual(out["input"]["options"], {"agentScope": "user"})
         out = self.drive([{"on": "tool_call", "input": launch}])
         self.assertEqual(out["calls"][0]["input"], {**launch, "async": False})
 

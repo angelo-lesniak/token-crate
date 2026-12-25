@@ -233,13 +233,13 @@ The orcarouter GLM weights wait behind the [build gate](#build-gate) as
 
 Weights whose architecture the pinned llama.cpp build does not know
 declare `[requires] llama_build`: the first build that loads them, as
-`pins.env` spells it (`b12900`), or `unreleased`. The gate compares that
+`pins.env` spells it (`b13800`), or `unreleased`. The gate compares that
 build with the build number the `LLAMA_CPP_*_TAG` pins share;
 `unreleased` weights wait for every pin. While weights wait, each of
 their profiles:
 
 - is listed as waiting by `profiles check` and `profiles list` (`waits for
-  llama.cpp build b12900 (pinned: b12826)`); `doctor --profile` warns,
+  llama.cpp build b13800 (pinned: b13709)`); `doctor --profile` warns,
   and `pins check` names the waiting weights;
 - stays out of llama.cpp's preset file (`models.ini`) and the agent
   model lists that `up` renders;

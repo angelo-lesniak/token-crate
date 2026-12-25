@@ -367,7 +367,7 @@ gate checks the length.
 
 Write `brings` for what the model would otherwise probe for or install,
 with the major version where the API differs between versions, as in
-`brings = "Godot 4.7 with web export templates"`: on a web task with
+`brings = "Godot 4.8 with web export templates"`: on a web task with
 `browser`, Qwen3.8-27B tried to install packages in one of three
 sessions with the list and in all three without it. Leave out patch
 versions, paths, and the feature's pi tools, which the model sees in

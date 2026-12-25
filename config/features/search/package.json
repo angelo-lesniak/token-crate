@@ -3,6 +3,10 @@
   "private": true,
   "description": "The pi-web-access extension, pinned by the lockfile; pi provides the peer packages.",
   "dependencies": {
-    "pi-web-access": "0.48.0"
+    "pi-web-access": "0.49.0"
+  },
+  "overrides": {
+    "linkedom": "0.18.15",
+    "htmlparser2": "12.0.0"
   }
 }

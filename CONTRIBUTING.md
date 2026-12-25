@@ -226,9 +226,7 @@ Do not commit models, tokens, `.env`, `build/`, `data/`, `local/`, or
 
 `runtime`, `probe`, and the profile renderer rest on these observations
 of llama-server's router mode (`--models-preset`, `--models-max 1`),
-made on b12182 except the ones [Known
-gaps](docs/validation.md#known-gaps) names; repeat them after a
-change of the llama.cpp pins.
+made on b13709; repeat them after a change of the llama.cpp pins.
 
 - Readiness: `GET /health` answers `{"status":"ok"}` while the default
   profile is still `loading` in `GET /models`, so `up` polls `/models` for

@@ -33,7 +33,7 @@ const STATE_LIMIT = 6000;
 const TITLE_LIMIT = 100; // a title is the model's text and may be a paragraph
 const MAX_NUDGES = 5; // per prompt the user types
 
-// pi-subagents 0.90.0's getSubagentSessionRoot (src/extension/index.js);
+// pi-subagents 0.91.0's getSubagentSessionRoot (src/extension/index.js);
 // TokenCrate sets no defaultSessionDir, and a work launch no sessionDir.
 const childRoot = (launcher) => join(dirname(launcher), basename(launcher, ".jsonl"));
 
@@ -90,12 +90,12 @@ function subagentDefaultModel() {
 // outside it or a worktree, where a child finds no work/.
 function leaves(input, cwd, dir) {
   const shared = resolve(cwd, typeof input.cwd === "string" ? input.cwd : ".");
-  for (const { item } of launches(input)) {
+  for (const item of launches(input)) {
     const target = resolve(shared, typeof item.cwd === "string" && item !== input ? item.cwd : ".");
     if (!within(dir, target)) {
       return `subagent: cwd ${target} is outside the project (${dir}); a child of a work/ project runs in it.`;
     }
-    if ([item, input].some((launch) => launch.worktree === true || launch.isolation === "worktree")) {
+    if (item.worktree === true || input.worktree === true) {
       return "subagent: a child of a work/ project runs in the project, not in a worktree.";
     }
   }
@@ -217,11 +217,11 @@ export default function (pi) {
     },
   });
 
-  // pi-subagents 0.90.0 runs a `tasks` or `chain` call in the background
-  // unless the call says `async: false`, whatever asyncByDefault says
-  // (src/runs/foreground/subagent-executor.js l.5116: `asyncWorkflow =
-  // requestParams.async !== false`), and its tool description asks the
-  // model for async runs (src/extension/tool-description.js). A parent
+  // pi-subagents 0.91.0 runs a `tasks` or `options.chain` call in the
+  // background unless the call says `async: false`, whatever asyncByDefault
+  // says (src/runs/foreground/subagent-executor.js: `asyncWorkflow =
+  // requestParams.async !== false`), and the tool tells the model that a
+  // launch runs there (src/extension/core-tools.js). A parent
   // that keeps talking while its children run takes a third slot on a
   // two-slot profile, so every launch runs in the foreground, whatever the
   // call says. The tool runs with the input as handlers leave it, so the
@@ -231,13 +231,16 @@ export default function (pi) {
   // ships: under agentScope "both", the default, a project's own
   // .pi/agents/ or .agents/ file of a role's name wins, with its own model.
   // It keeps the default session directory, which tells its children from
-  // other sessions (childRoot).
+  // other sessions (childRoot). subagent_resume continues a finished run,
+  // always in the background and on that child's model: it is only handed
+  // the root session, like a launch.
   pi.on("tool_call", (event, ctx) => {
-    const input = event.input;
-    if (event.toolName !== "subagent" || !input || typeof input !== "object") return undefined;
-    if (input.action === undefined) input.async = false;
+    const { input, toolName } = event;
+    const launch = toolName === "subagent";
+    if (!launch && toolName !== "subagent_resume") return undefined;
+    if (launch) input.async = false;
     const { work, resolved } = refresh(ctx);
-    if (work) {
+    if (launch && work) {
       const reason =
         leaves(input, ctx?.cwd ?? process.cwd(), work.dir) ??
         applyModels(input, {
@@ -247,14 +250,8 @@ export default function (pi) {
           defaults,
         });
       if (reason) return { block: true, reason };
-      if (launches(input).length > 0) {
-        input.agentScope = "user";
-        delete input.sessionDir;
-        if (input.options && typeof input.options === "object") {
-          delete input.options.agentScope;
-          delete input.options.sessionDir;
-        }
-      }
+      input.options = { ...input.options, agentScope: "user" };
+      delete input.options.sessionDir;
     }
     own = ctx?.sessionManager?.getSessionFile();
     if (own) {
@@ -309,7 +306,7 @@ export default function (pi) {
   // A steer reaches the model before the run's next request only inside a
   // low-level run. Between turns pi compacts in prepareNextTurnWithContext
   // (_compactBeforeNextAssistantResponse) and polls steering again before
-  // turn_start, so the steer goes out at once. After agent_end, pi 1.7.0's
+  // turn_start, so the steer goes out at once. After agent_end, pi 1.11.0's
   // _handlePostAgentRun -> _checkCompaction -> _runAutoCompaction returns
   // agent.hasQueuedMessages(), and a queued steer would make _startRun call
   // agent.continue() for a run after the final answer. A compaction outside

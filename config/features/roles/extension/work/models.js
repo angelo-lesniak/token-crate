@@ -15,9 +15,6 @@ const LIST_LIMIT = 15;
 const CLOSEST = 3;
 // The agents of the roles feature; a work project launches no other.
 export const AGENTS = ["scout", "worker", "reviewer", "orchestrator"];
-// The calls that launch children: a launch, `resume` with a `chain` to
-// attach, and `append-step`.
-const LAUNCHING = [undefined, "resume", "append-step"];
 // A milestone review's brief, as `work.mjs brief M<n> reviewer` prints it,
 // has a `Verdict:` line with reports/M<n>.review.md and no `Task:` line
 // with a task file; with `--dir`, both paths are absolute and may hold
@@ -136,28 +133,19 @@ function briefTask(text, tasks) {
 
 const isMilestone = (text) => MILESTONE_VERDICT.test(text ?? "") && !TASK_LINE.test(text ?? "");
 
-// Each launch of a `subagent` call, as pi-subagents picks the mode: the
-// items of a non-empty `tasks` and the steps of a non-empty `chain`, a
-// step's `parallel` items included, else the call itself when it names an
-// agent; for `resume`, the chain it attaches; for `append-step`, its step.
-// A step without a task runs on the call's task.
-export function launches(input) {
-  const task = input.task ?? input.message;
-  const steps = (list) =>
-    list.filter(isObject).flatMap((step) =>
-      Array.isArray(step.parallel)
-        ? step.parallel.filter(isObject).map((item) => ({ item, task: item.task }))
-        : [{ item: step, task: step.task ?? task }],
-    );
-  if (input.action === "append-step") return isObject(input.step) ? steps([input.step]) : [];
-  const chain = Array.isArray(input.chain) ? steps(input.chain) : [];
-  if (input.action !== undefined) return chain;
-  const tasks = Array.isArray(input.tasks) ? input.tasks.filter(isObject).map((item) => ({ item, task: item.task })) : [];
-  if (tasks.length + chain.length > 0) return [...tasks, ...chain];
-  return input.agent ? [{ item: input, task: input.task }] : [];
-}
-
 const isObject = (value) => value !== null && typeof value === "object";
+const objects = (list) => (Array.isArray(list) ? list.filter(isObject) : []);
+
+// Each launch of a `subagent` call: the items of a non-empty `tasks` and the
+// steps of a non-empty `options.chain`, a step's `parallel` items included,
+// else the call itself when it names an agent.
+export function launches(input) {
+  const steps = objects(input.options?.chain);
+  const chain = steps.flatMap((step) => (Array.isArray(step.parallel) ? objects(step.parallel) : [step]));
+  const items = [...objects(input.tasks), ...chain];
+  if (items.length > 0) return items;
+  return input.agent ? [input] : [];
+}
 
 // Fills or checks the model of every launch of a `subagent` call in place.
 // A launch without a model gets the one PROJECT.md names for its task or
@@ -168,12 +156,11 @@ const isObject = (value) => value !== null && typeof value === "object";
 // `defaults[agent]` when given, else the agent file's. Returns the block
 // reason, or undefined.
 export function applyModels(input, { roles, tasks, sessionModels = [], defaults = {} }) {
-  if (!isObject(input) || !LAUNCHING.includes(input.action)) return undefined;
   const list = launches(input);
   if (list.length === 0) return undefined;
-  const stray = list.find(({ item }) => !AGENTS.includes(item.agent));
+  const stray = list.find((item) => !AGENTS.includes(item.agent));
   if (stray) {
-    return `subagent: agent ${JSON.stringify(stray.item.agent)} is not a role of this project; launch one of: ${AGENTS.join(", ")}.`;
+    return `subagent: agent ${JSON.stringify(stray.agent)} is not a role of this project; launch one of: ${AGENTS.join(", ")}.`;
   }
   const entryOf = (name) => roles[name] ?? (name === "milestone" ? roles.reviewer : undefined);
   // Two roles may name one model at different thinking levels: a value
@@ -215,24 +202,24 @@ export function applyModels(input, { roles, tasks, sessionModels = [], defaults 
     else item.model = model;
   };
 
-  // A call-level model with `tasks` or `chain` is each item's default:
+  // A call-level model with `tasks` or a chain is each item's default:
   // checked once, then moved onto the items that name none, which resolve
-  // it for their own role. pi-subagents refuses one on `resume`.
-  if (input.action === undefined && list[0].item !== input && input.model !== undefined) {
+  // it for their own role.
+  if (list[0] !== input && input.model !== undefined) {
     const value = String(input.model).trim();
     if (launchOf(value) === undefined) return blocked(input.model, allowed());
     delete input.model;
-    for (const { item } of list) if (item.model === undefined) item.model = value;
+    for (const item of list) if (item.model === undefined) item.model = value;
   }
-  for (const { item, task } of list) {
-    const name = item.agent === "reviewer" && isMilestone(task) ? "milestone" : item.agent;
+  for (const item of list) {
+    const name = item.agent === "reviewer" && isMilestone(item.task) ? "milestone" : item.agent;
     if (item.model !== undefined) {
       const value = launchOf(String(item.model).trim(), name);
       if (value === undefined) return blocked(item.model, allowed());
       set(item, value);
       continue;
     }
-    const own = briefTask(task, tasks)?.model;
+    const own = briefTask(item.task, tasks)?.model;
     // A task's model that check would reject, or an empty one, leaves the
     // role's model.
     set(item, (own && taskLaunchOf(own, name)) || launchOf(name, name));

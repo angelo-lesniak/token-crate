@@ -16,8 +16,8 @@ services:
   llama:
     build:
       args:
-      - LLAMA_CPP_TAG=server-b12826
-      - LLAMA_CPP_DIGEST=472fde764c6c0d48d76f6563aeef68fedb7bb3514b2e2b5b71997cae26412ccb
+      - LLAMA_CPP_TAG=server-b13709
+      - LLAMA_CPP_DIGEST=0bdbfe8a95b3dfb83830697b688eaf14dbd2ca890eab3eb88626d7d42e28d1e9
       context: <ROOT>
       dockerfile: services/llama/Dockerfile
     cap_drop:
@@ -31,7 +31,7 @@ services:
       LLAMA_ARG_OFFLINE: '1'
       LLAMA_CACHE: /tmp/llama-cache
       NVIDIA_VISIBLE_DEVICES: void
-    image: tokencrate/llama:server-b12826
+    image: tokencrate/llama:server-b13709
     init: true
     labels:
       io.tokencrate.config-sha256: ''
@@ -76,7 +76,7 @@ services:
       HOME: /tmp
       TOKENCRATE_PUBLISH: '8080'
       TOKENCRATE_PUBLISH_TARGET: llama
-    image: docker.io/library/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+    image: docker.io/library/node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
     init: true
     networks:
     - default
@@ -102,14 +102,14 @@ services:
   session-proxy:
     build:
       args:
-      - NODE_TAG=26.13.1-trixie-slim
-      - NODE_DIGEST=abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+      - NODE_TAG=26.15.1-trixie-slim
+      - NODE_DIGEST=a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
       - SQUID_VERSION=6.13-2+deb13u4
       context: <ROOT>
       dockerfile: services/egress/Dockerfile
     cap_drop:
     - ALL
-    image: tokencrate/session-proxy:node26.13.1-trixie-slim
+    image: tokencrate/session-proxy:node26.15.1-trixie-slim
     init: true
     labels:
       io.tokencrate.llama-address: ''
@@ -143,9 +143,9 @@ services:
       type: bind
 x-agent-build:
   args:
-    NODE_DIGEST: abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
-    NODE_TAG: 26.13.1-trixie-slim
-    PI_VERSION: 1.7.0
+    NODE_DIGEST: a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
+    NODE_TAG: 26.15.1-trixie-slim
+    PI_VERSION: 1.11.0
   context: .
 x-agent-common:
   cap_drop:
@@ -201,13 +201,13 @@ x-agent-mounts:
 x-agent-pi-image:
   build:
     args:
-    - NODE_TAG=26.13.1-trixie-slim
-    - NODE_DIGEST=abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
-    - PI_VERSION=1.7.0
+    - NODE_TAG=26.15.1-trixie-slim
+    - NODE_DIGEST=a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
+    - PI_VERSION=1.11.0
     context: .
     dockerfile: build/agents/pi/<FEATURES_TAG>/Dockerfile
     target: agent
-  image: tokencrate/agent-pi:1.7.0-node26.13.1-trixie-slim-<FEATURES_TAG>
+  image: tokencrate/agent-pi:1.11.0-node26.15.1-trixie-slim-<FEATURES_TAG>
 x-agent-pi-tmpfs:
 - /tmp:rw,exec,nosuid,nodev,mode=1777,size=1g
 - /run/tokencrate:rw,nosuid,nodev,mode=1777,size=64m
@@ -253,7 +253,7 @@ x-port-forward:
   command:
   - node
   - /etc/tokencrate/port-forward.js
-  image: docker.io/library/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+  image: docker.io/library/node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
   init: true
   pids_limit: 64
   read_only: true

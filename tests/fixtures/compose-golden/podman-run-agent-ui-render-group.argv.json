@@ -14,22 +14,22 @@
   "image",
   "-f",
   "{{.Id}}",
-  "tokencrate/agent-pi:1.7.0-node26.13.1-trixie-slim-<FEATURES_TAG>"
+  "tokencrate/agent-pi:1.11.0-node26.15.1-trixie-slim-<FEATURES_TAG>"
  ],
  [
   "build",
   "-f",
   "<ROOT>/build/agents/pi/<FEATURES_TAG>/Dockerfile",
   "-t",
-  "tokencrate/agent-pi:1.7.0-node26.13.1-trixie-slim-<FEATURES_TAG>",
+  "tokencrate/agent-pi:1.11.0-node26.15.1-trixie-slim-<FEATURES_TAG>",
   "--target",
   "agent",
   "--build-arg",
-  "NODE_TAG=26.13.1-trixie-slim",
+  "NODE_TAG=26.15.1-trixie-slim",
   "--build-arg",
-  "NODE_DIGEST=abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5",
+  "NODE_DIGEST=a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e",
   "--build-arg",
-  "PI_VERSION=1.7.0",
+  "PI_VERSION=1.11.0",
   "<ROOT>"
  ],
  [
@@ -147,7 +147,7 @@
   "--pids-limit",
   "512",
   "--init",
-  "tokencrate/agent-pi:1.7.0-node26.13.1-trixie-slim-<FEATURES_TAG>",
+  "tokencrate/agent-pi:1.11.0-node26.15.1-trixie-slim-<FEATURES_TAG>",
   "tokencrate-ui"
  ]
 ]

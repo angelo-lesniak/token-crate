@@ -117,7 +117,7 @@ cp "$GENERATED_CONFIG/models.json" "$config_dir/models.json"
 # (`-- --model provider/id` or /model), subagents without a model of
 # their own run on the profile, so only the roles that inherit the
 # session model go to the cloud. Without a profile the model list has no
-# local provider and no default is set: pi 1.7.0 then starts on its
+# local provider and no default is set: pi 1.11.0 then starts on its
 # default model of the first provider with a key (findInitialModel), and
 # every subagent inherits the session model.
 node -e '

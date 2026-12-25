@@ -59,12 +59,6 @@ No run covers:
 - a cloud answer through pi's interactive model picker or a pi-web
   session, a paid provider, and the reported cost: every
   recorded cloud answer came from a scripted prompt on a free model;
-- the [router
-  observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on)
-  on the pinned build, beyond the profile swaps and the requests with a
-  model that `smoke` and `bench` make; and on any build: readiness,
-  `POST /tokenize` without a model, a `/metrics` request loading a
-  profile, and the profile-file rules;
 - a reverse proxy in front of the loopback ports;
 - Git over HTTPS with a real token: a push or fetch with a fine-grained
   token, and a forge other than GitHub (the [egress contract

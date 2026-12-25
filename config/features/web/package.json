@@ -3,10 +3,10 @@
   "private": true,
   "description": "The TypeScript and Vue language tools of the web feature, pinned by this lockfile.",
   "dependencies": {
-    "@vue/language-server": "3.3.14",
-    "@vue/typescript-plugin": "3.3.14",
+    "@vue/language-server": "3.4.4",
+    "@vue/typescript-plugin": "3.4.4",
     "typescript": "6.0.3",
     "typescript-language-server": "6.1.0",
-    "vue-tsc": "3.3.14"
+    "vue-tsc": "3.4.4"
   }
 }

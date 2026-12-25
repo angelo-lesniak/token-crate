@@ -370,10 +370,10 @@ class ProjectContractTests(unittest.TestCase):
         downloads a chat request's image URLs itself, so that refusal alone
         keeps a terminal session off the `ui` network. It is the
         default of `--media-allow-private-urls` (and of the MCP proxy's
-        `--ui-mcp-proxy-allow-private-urls`) in b12826, read from its --help.
+        `--ui-mcp-proxy-allow-private-urls`) in b13709, read from its --help.
         Pinned: no Compose file, llama Dockerfile line, or rendered models.ini
         sets either switch or its LLAMA_ARG_ variable, and [server.extra]
-        cannot pass one; the build pin stays at b12826 or later; and the
+        cannot pass one; the build pin stays at b13709 or later; and the
         image build fails when --help stops saying the default is disabled
         (services/llama/Dockerfile), which catches an upstream change on a
         bump. No runtime test sends a private media URL: that needs a
@@ -397,7 +397,7 @@ class ProjectContractTests(unittest.TestCase):
         configuration = profiles.load(PROJECT_ROOT / "config", 0)
         rendered = [profiles.RenderedProfile(profile, True, [], "") for profile in configuration.profiles]
         self.assertNotRegex(profiles.build_config(rendered, configuration.weights_catalog, ""), private_urls)
-        self.assertGreaterEqual(env.pinned_llama_build(env.load_pins(PROJECT_ROOT / "pins.env")), 12826)
+        self.assertGreaterEqual(env.pinned_llama_build(env.load_pins(PROJECT_ROOT / "pins.env")), 13709)
 
     def test_pins_env_is_the_only_place_a_pinned_value_lives(self) -> None:
         for dockerfile in ("services/llama/Dockerfile", "services/agents/Dockerfile", "services/egress/Dockerfile"):

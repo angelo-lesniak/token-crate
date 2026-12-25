@@ -89,39 +89,21 @@ save_state() {
 }
 
 # The build output, assembled in the run directory from links to the files
-# the image ships, with fresh preview-mode secrets in the two files that
-# hold them. Next.js skips pi-web's Host and Origin checks for a request
-# that carries the published preview id, and pi-web replaces it only in
-# the prerender manifest, while Next.js reads it from server/preview-props.json.
+# the image ships. pi-web writes fresh preview-mode secrets over the
+# prerender manifest and server/preview-props.json before each start, by a
+# rename in both directories, and refuses to start when it cannot.
 link_entries() {
   local entry
   shopt -s nullglob dotglob
   for entry in "$1"/*; do
-    [[ "${entry##*/}" == "$3" ]] || ln -s "$entry" "$2/"
+    [[ "${entry##*/}" == "${3:-}" ]] || ln -s "$entry" "$2/"
   done
   shopt -u nullglob dotglob
 }
 rm -rf "$NEXT_DIR"
 mkdir -p "$NEXT_DIR/server"
 link_entries "$PACKAGE/.next-image" "$NEXT_DIR" server
-link_entries "$PACKAGE/.next-image/server" "$NEXT_DIR/server" preview-props.json
-rm "$NEXT_DIR/prerender-manifest.json"
-node - "$PACKAGE/.next-image" "$NEXT_DIR" <<'JS'
-const fs = require("fs");
-const crypto = require("crypto");
-const [image, live] = process.argv.slice(2);
-// The lengths Next.js generates at build time.
-const preview = {
-  previewModeId: crypto.randomBytes(16).toString("hex"),
-  previewModeSigningKey: crypto.randomBytes(32).toString("hex"),
-  previewModeEncryptionKey: crypto.randomBytes(32).toString("hex"),
-};
-const manifest = JSON.parse(fs.readFileSync(`${image}/prerender-manifest.json`, "utf8"));
-manifest.preview = { ...manifest.preview, ...preview };
-fs.writeFileSync(`${live}/prerender-manifest.json`, JSON.stringify(manifest));
-const props = JSON.parse(fs.readFileSync(`${image}/server/preview-props.json`, "utf8"));
-fs.writeFileSync(`${live}/server/preview-props.json`, JSON.stringify({ ...props, ...preview }));
-JS
+link_entries "$PACKAGE/.next-image/server" "$NEXT_DIR/server"
 
 regular_or_absent "$RETAINED_STATE"
 regular_or_absent "$RETAINED_STATE.tmp"

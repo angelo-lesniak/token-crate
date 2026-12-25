@@ -1,10 +1,10 @@
 schema = 1
 description = "Frontend design and MCP server building from anthropics/skills (Apache-2.0)"
 repository = "https://github.com/anthropics/skills"
-commit = "e4bb5d960d87126ff3b3a8af1a104b7db67560ba"
+commit = "719bc4d770751e89b8937629f83a2f87bcdef070"
 license = "Apache-2.0"
 
-# Pinned at main, 2026-11-16. The repository has no top-level licence;
+# Pinned at main, 2026-12-22. The repository has no top-level licence;
 # each skill directory carries its own LICENSE.txt, so pin only a skill
 # whose LICENSE.txt is Apache-2.0. Refresh with:
 #   bash bin/tokencrate skills status anthropic

@@ -1,7 +1,7 @@
 schema = 1
 description = "SkillCrate: documentation, orchestration, game design, and UX design skills (MIT)"
 repository = "https://github.com/angelo-lesniak/skill-crate"
-commit = "341b26f18598ebc9ed4526e7d34e4a74bf90cafd"
+commit = "c7d2593a6c099dd0480c2efa7ded29cd5a83a72f"
 license = "MIT"
 
 # Refresh with: bash bin/tokencrate skills status skill-crate, and recompute

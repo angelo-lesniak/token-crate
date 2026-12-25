@@ -35,7 +35,7 @@ upstream software under its own licenses:
 | `odin` | Odin compiler and its vendor libraries | zlib and the vendor libraries' own licenses |
 | `odin` | OLS | MIT |
 | `odin` | Debian's LLVM, SDL2, Vulkan, and shaderc packages | Their own licenses |
-| `godot` | Godot Engine's Linux editor and its non-threaded web export templates | MIT, with bundled third-party components under their own licenses (listed in [`COPYRIGHT.txt`](https://github.com/godotengine/godot/blob/4.7.2-stable/COPYRIGHT.txt)) |
+| `godot` | Godot Engine's Linux editor and its non-threaded web export templates | MIT, with bundled third-party components under their own licenses (listed in [`COPYRIGHT.txt`](https://github.com/godotengine/godot/blob/4.8-stable/COPYRIGHT.txt)) |
 | `pi-web` | pi-web (`@agegr/pi-web`), Next.js, React, xterm.js, node-pty, and the dependencies the lockfile names | MIT (dependencies also MPL-2.0 for web-push and Next.js's bundled `@vercel/og`, Apache-2.0 for sharp with libvips under LGPL-3.0-or-later, CC-BY-4.0, PSF-2.0, BlueOak-1.0.0, BSD-3-Clause, 0BSD) |
 | `guard` | `pi-warden`, `pi-typesafe`, `@typesafe-ai/sdk`, and the dependencies the lockfile names | MIT |
 | `guard` | A loop guard with detectors reimplemented from oh-my-pi, OpenHands, `@wkqco33/pi-loop-guard`, pi-warden, and Qwen Code | MIT; Apache-2.0 for the parts from Qwen Code |
