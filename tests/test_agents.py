@@ -26,6 +26,13 @@ from tokencrate.features import Feature
 LLAMA_ADDRESS = "10.89.0.3"
 # The session of a proxied start, as `Launch.session` yields it.
 PROXY = session.SessionProxy("tokencrate-proxy-agent-x", "tokencrate_session-agent-x", "10.90.0.2", "10.90.0.1")
+# What `session.prepare` returns for a start, where a test mocks it.
+PREPARED = {"TOKENCRATE_PROFILE": "p", "TOKENCRATE_FEATURES_TAG": "0123456789ab"}
+
+
+def built_names(building: mock.Mock) -> list[str]:
+    """The images a mocked `images.build` was asked for, without their tags."""
+    return [call.args[1].name.removeprefix("tokencrate/").partition(":")[0] for call in building.call_args_list]
 
 
 def llama_on_default_network(engine: mock.MagicMock) -> None:
@@ -389,11 +396,16 @@ class LaunchTests(unittest.TestCase):
         )
         self.engine = mock.MagicMock()
         self.engine.name = "docker"
+        self.engine.settings = self.settings
         self.engine.command.return_value.returncode = 0
         llama_on_default_network(self.engine)
-        self.prepared = mock.patch("tokencrate.session.prepare", return_value={"TOKENCRATE_PROFILE": "p"})
+        self.prepared = mock.patch("tokencrate.session.prepare", return_value=dict(PREPARED))
         self.prepared.start()
         self.addCleanup(self.prepared.stop)
+        # Whether an image needs a build is tests/test_images.py's.
+        building = mock.patch("tokencrate.images.build")
+        self.building = building.start()
+        self.addCleanup(building.stop)
         # The sweep before each start has tests of its own (tests/test_stale.py),
         # and so do the model services' findings (SessionProxyTests).
         for patched in (mock.patch("tokencrate.stale.sweep"), mock.patch("tokencrate.agents.model_findings")):
@@ -422,7 +434,7 @@ class LaunchTests(unittest.TestCase):
         sleep.assert_called_once()
 
     def test_an_interrupted_session_stops_its_named_container(self) -> None:
-        self.engine.compose.side_effect = [mock.Mock(), mock.Mock(), KeyboardInterrupt()]
+        self.engine.compose.side_effect = KeyboardInterrupt()
         with (
             self.assertRaises(KeyboardInterrupt),
             mock.patch.object(agents, "terminal_is_ours", return_value=True),
@@ -438,9 +450,8 @@ class LaunchTests(unittest.TestCase):
                 egress="",
                 arguments=["-p", "hi"],
             )
-        build, proxy_build, run = self.engine.compose.call_args_list
-        self.assertEqual(build.args, ("build", "agent-pi"))
-        self.assertEqual(proxy_build.args, ("build", "session-proxy"))
+        [run] = self.engine.compose.call_args_list
+        self.assertEqual(built_names(self.building), ["agent-pi", "session-proxy"])
         name = run.args[run.args.index("--name") + 1]
         self.assertRegex(name, r"^tokencrate-agent-[0-9a-f]{12}$")
         self.assertEqual(run.args, ("run", "--rm", "--name", name, "agent-pi", "pi", "-p", "hi"))
@@ -453,7 +464,7 @@ class LaunchTests(unittest.TestCase):
                 "render_node": "",
                 "check": False,
                 "stdin": None,
-                "TOKENCRATE_PROFILE": "p",
+                **PREPARED,
                 "TOKENCRATE_SESSION_NETWORK": PROXY.network_name,
                 "TOKENCRATE_LLAMA_ADDRESS": PROXY.address,
             },
@@ -579,7 +590,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_the_check_names_its_container_and_removes_its_scratch_after_the_stop(self) -> None:
         order: list[str] = []
-        self.engine.compose.side_effect = [mock.Mock(), mock.Mock(), KeyboardInterrupt()]
+        self.engine.compose.side_effect = KeyboardInterrupt()
         self.engine.command.side_effect = lambda *args, **kwargs: order.append(args[0]) or mock.Mock(returncode=0)
         with (
             mock.patch.object(agents.shutil, "rmtree", side_effect=lambda *a, **k: order.append("rmtree")) as rmtree,
@@ -593,7 +604,7 @@ class LaunchTests(unittest.TestCase):
         self.assertTrue(str(scratch.name).startswith("tokencrate-agent-check-"))
         self.assertEqual(rmtree.call_args_list[1].args[0].parent, self.settings.agents_dir / "egress")
         shutil.rmtree(scratch, ignore_errors=True)
-        run = self.engine.compose.call_args_list[2]
+        [run] = self.engine.compose.call_args_list
         name = run.args[run.args.index("--name") + 1]
         self.assertRegex(name, r"^tokencrate-agent-check-[0-9a-f]{12}$")
         self.assertEqual(run.args[:4], ("run", "--rm", "--no-deps", "-T"))
@@ -827,9 +838,6 @@ class RenderNodeTests(unittest.TestCase):
             self.assertIn("GPU render node: /dev/dri/renderD128, passed to the agent container.", stdout.getvalue())
             launch.run(engine, "tokencrate-agent-000000000000", proxy=PROXY)
             self.assertEqual(engine.compose.call_args.kwargs["render_node"], "/dev/dri/renderD128")
-            # The build needs no device.
-            launch.build(engine)
-            self.assertNotIn("render_node", engine.compose.call_args.kwargs)
             # A model service on the same GPU is a warning, not a refusal.
             self.assertNotIn("shares the AMD GPU", stderr.getvalue())
             settings = env.load(
@@ -1153,7 +1161,10 @@ class CloudSessionTests(unittest.TestCase):
     def test_cloud_refuses_before_the_session_without_a_usable_file(self) -> None:
         self.keys.unlink()
         self.expect_failure("no cloud keys file at", *self.agent("--cloud", "report"))
-        self.expect_failure("no cloud keys file at", "ui", "pi-web", "--dir", self.project, "--cloud", "report")
+        port = str(self.scratch.ui_port)
+        self.expect_failure(
+            "no cloud keys file at", "ui", "pi-web", "--dir", self.project, "--port", port, "--cloud", "report"
+        )
         self.expect_failure("--cloud is only valid with agent or ui", "bench", "--cloud")
         self.expect_failure("--egress is only valid with smoke --agent, agent, or ui", "bench", "--egress")
 
@@ -1266,8 +1277,8 @@ class SessionReadinessTests(unittest.TestCase):
         added = dataclasses.replace(next(p for p in configuration.profiles if p.name == "ci-small"), name="ci-added")
         configuration = dataclasses.replace(configuration, profiles=configuration.profiles + (added,))
         shutil.copy(settings.config_dir / "profiles/ci-small.toml", settings.config_dir / "profiles/ci-added.toml")
-        engine.compose.side_effect = TokenCrateError("injected build failure")
         with (
+            mock.patch("tokencrate.images.build", side_effect=TokenCrateError("injected build failure")),
             contextlib.redirect_stdout(io.StringIO()),
             self.assertRaisesRegex(TokenCrateError, "injected build failure"),
         ):
@@ -1298,7 +1309,7 @@ class SessionProxyTests(unittest.TestCase):
         )
         self.engine = mock.MagicMock()
         self.engine.name = "podman"
-        self.engine.settings.project_name = "tokencrate"
+        self.engine.settings = self.settings
         self.engine.network_subnets.return_value = ["10.90.0.0/24"]
         self.engine.network_document.return_value = {"network_interface": "podman9", "internal": True}
         self.engine.bridge_forwarding.return_value = ("0", "")
@@ -1314,9 +1325,12 @@ class SessionProxyTests(unittest.TestCase):
         addresses |= {("judge-forward-id", "default"): "10.89.0.4", ("judge-id", "agents"): "10.89.1.4"}
         self.engine.running_llama_id.return_value = "llama-id"
         self.engine.network_address.side_effect = lambda cid, network: addresses.get((cid, network), "10.90.0.2")
-        prepared = mock.patch("tokencrate.session.prepare", return_value={"TOKENCRATE_PROFILE": "p"})
+        prepared = mock.patch("tokencrate.session.prepare", return_value=dict(PREPARED))
         prepared.start()
         self.addCleanup(prepared.stop)
+        building = mock.patch("tokencrate.images.build")
+        self.building = building.start()
+        self.addCleanup(building.stop)
 
     def plan(self, agent: str = "pi", **options) -> tuple[session.Launch, str, str]:
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
@@ -1555,19 +1569,17 @@ class SessionProxyTests(unittest.TestCase):
     def test_a_proxied_start_builds_the_session_proxy_image(self) -> None:
         for egress in ("pypi", "report", ""):
             with self.subTest(egress=egress):
-                self.engine.reset_mock()
+                self.building.reset_mock()
                 launch, _, _ = self.plan(egress=egress)
                 launch.build(self.engine)
-                builds = [call for call in self.engine.compose.call_args_list if call.args[0] == "build"]
-                self.assertEqual([call.args[1] for call in builds], [launch.service, "session-proxy"])
-                self.assertEqual(builds[1].kwargs["compose_profiles"], ("session-proxy",))
+                self.assertEqual(built_names(self.building), ["agent-pi", "session-proxy"])
         # An offline browser UI has no session proxy.
         ui = Feature("pi-web", SOURCE_ROOT, "config/uis/pi-web", "x", kind="ui")
-        self.engine.reset_mock()
+        self.building.reset_mock()
         with mock.patch.object(session, "selected_features", return_value=[]):
             launch, _, _ = self.plan(ui=ui)
         launch.build(self.engine)
-        self.assertEqual([call.args[1] for call in self.engine.compose.call_args_list], [launch.service])
+        self.assertEqual(built_names(self.building), ["agent-pi"])
 
     def test_a_filtered_ui_keeps_the_ui_network_and_its_session(self) -> None:
         ui = Feature("pi-web", SOURCE_ROOT, "config/uis/pi-web", "x", kind="ui")

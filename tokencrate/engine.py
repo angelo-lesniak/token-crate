@@ -287,16 +287,16 @@ class Engine:
         stdin: int | None = None,
         **extra: str,
     ) -> subprocess.CompletedProcess:
-        """Run `engine compose` with the wrapper's file list, from the repository
-        root: compose.yaml, with `model_overlays` (the builds and starts of
-        `up`) the model services' device overlays (`model_files`), the
-        engine's overlay, and `overlays`, the agent and session-proxy
-        overlays of a start by name (compose/<name>.yaml), in the order the
-        start chose (`session.Launch`). `stdin` is passed to the
-        subprocess (`subprocess.DEVNULL` keeps a terminal the wrapper may not
-        read from away from the container). `render_node` is the GPU render
-        node an agent container gets (`session.render_node`), with the group
-        that opens it (`render_group`)."""
+        """Run `engine compose` with the wrapper's file list, from the
+        repository root: compose.yaml, with `model_overlays` (the starts of
+        `up`) the model services' device overlays (`model_files`), the engine's
+        overlay, and `overlays`, the agent and session-proxy overlays of a
+        start by name (compose/<name>.yaml), in the order the start chose
+        (`session.Launch`). `stdin` is passed to the subprocess
+        (`subprocess.DEVNULL` keeps a terminal the wrapper may not read from
+        away from the container). `render_node` is the GPU render node an agent
+        container gets (`session.render_node`), with the group that opens it
+        (`render_group`)."""
         device_files, variables = model_files(self.name, self.settings, model_overlays)
         files = ["--file", "compose.yaml"]
         for overlay in device_files:

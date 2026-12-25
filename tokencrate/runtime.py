@@ -9,7 +9,7 @@ import shutil
 import time
 from pathlib import Path
 
-from . import TokenCrateError, devices, profiles, warn
+from . import TokenCrateError, devices, images, profiles, warn
 from .agenthome import AGENTS
 from .engine import PROJECT_LABEL, Engine
 from .env import Settings
@@ -124,16 +124,17 @@ def shares_memory(settings: Settings) -> bool:
 
 def start_stack(settings: Settings, engine: Engine, configuration: profiles.Configuration, timeout: int) -> None:
     """Render profiles against the downloaded model files, build the image
-    of the llama service (and of the judge service, for its device), start
-    the llama service in the background, and wait until it is ready. The
-    hash of the rendered models.ini travels as a container label, so
-    Compose recreates the container when the file changed and keeps it
-    otherwise. With LLM_DASHBOARD=true the llama service runs the metrics
-    collector, in its directory (`prepare_metrics_directory`). With
-    LLM_JUDGE_SERVER=true the judge service follows. The
-    stack lock covers the Compose `up` calls and the stack record only:
-    the image build is content-addressed and the readiness wait polls, so
-    a `down` meanwhile removes the container and the wait reports that."""
+    of the llama service (and of the judge service, for its device) unless
+    the engine has it from the same inputs, start the llama service in the
+    background, and wait until it is ready. The hash of the rendered
+    models.ini travels as a container label, so Compose recreates the
+    container when the file changed and keeps it otherwise. With
+    LLM_DASHBOARD=true the llama service runs the metrics collector, in
+    its directory (`prepare_metrics_directory`). With
+    LLM_JUDGE_SERVER=true the judge service follows. The stack lock covers
+    the Compose `up` calls and the stack record only: an image is a
+    function of its inputs (`images.build`) and the readiness wait polls,
+    so a `down` meanwhile removes the container and the wait reports that."""
     # The port is judged first so a taken one fails before the build,
     # and again under the lock, which is the judgement that counts.
     engine.require_port(FORWARDERS["llama"], settings.port)
@@ -164,11 +165,10 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     if settings.dashboard:
         prepare_metrics_directory(settings)
     extra = {"TOKENCRATE_CONFIG_SHA256": config_digest(settings)}
+    images.build(engine, images.llama(settings, settings.device))
     # The judge needs an image of its own only on another device.
     if settings.judge_server and settings.judge_device != settings.device:
-        engine.compose("build", "llama", "judge", compose_profiles=("judge",), model_overlays=True, **extra)
-    else:
-        engine.compose("build", "llama", model_overlays=True, **extra)
+        images.build(engine, images.llama(settings, settings.judge_device))
     with engine.lock("up"):
         engine.require_port(FORWARDERS["llama"], settings.port)
         remove_stopped(engine, "llama")

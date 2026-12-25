@@ -5,8 +5,9 @@
 project, use the same per-project home, pass the same pre-flight, and run
 the image the selected features render. `plan` is the one pre-flight:
 it checks the keys file, resolves the profile and the home, prepares the
-mounts, renders the image, and warns once, and returns a `Launch` whose
-`build` and `run` are the only way a start reaches Compose. Every `run`
+mounts, renders the image's Dockerfile, and warns once, and returns a
+`Launch` whose `build` makes the images (`images`) and whose `run` is the
+only way a start reaches Compose. Every `run`
 names its container, stops it on any unwind, and carries the Compose profiles,
 the access, the key copies (`Launch.copies`), and the GPU render node a
 feature asks for (`render_node`) of the plan; a caller chooses only the
@@ -39,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from . import TokenCrateError, allowlists, devices, features, keyfiles, profiles, runtime, skills, warn
+from . import TokenCrateError, allowlists, devices, features, images, keyfiles, profiles, runtime, skills, warn
 from .agenthome import GLOBAL_MEMORY, MEMORY_DIRECTORY, agent_home_name, persistent_directories
 from .devices import DRI_DIRECTORY, DRM_CLASS
 from .engine import Engine
@@ -636,12 +637,12 @@ class Launch:
         return "ui"
 
     def build(self, engine: Engine) -> None:
-        """The image, from the rendered Dockerfile, and the session proxy's
-        when the start runs one. The session overlays only change networks,
-        so a build never needs them."""
-        engine.compose("build", self.service, compose_profiles=self.compose_profiles, **self.variables)
+        """The image of the start's feature selection, and the session
+        proxy's when the start runs one, unless the engine has them from
+        the same inputs (`images.build`)."""
+        images.build(engine, images.agent(engine.settings, self.variables["TOKENCRATE_FEATURES_TAG"]))
         if self.proxied:
-            engine.compose("build", "session-proxy", compose_profiles=("session-proxy",), **self.variables)
+            images.build(engine, images.session_proxy(engine.settings))
 
     @contextlib.contextmanager
     def session(self, engine: Engine, name: str, *, keep: bool = False):

@@ -44,6 +44,10 @@ class UiTests(unittest.TestCase):
             self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
         )
         self.engine = engine.Engine("docker", self.settings)
+        # Whether an image needs a build is tests/test_images.py's.
+        building = patch("tokencrate.images.build")
+        self.building = building.start()
+        self.addCleanup(building.stop)
 
     def test_the_host_port_is_the_manifests_unless_port_names_one(self):
         # --port for one launch, else the manifest's host_port; a UI
@@ -93,11 +97,11 @@ class UiTests(unittest.TestCase):
         require.assert_not_called()
 
     def test_port_preflight_allows_recently_closed_connections_but_not_live_listeners(self):
+        port = str(free_port())
         with socket.socket() as server:
             server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            server.bind(("127.0.0.1", 0))
+            server.bind(("127.0.0.1", int(port)))
             server.listen()
-            port = str(server.getsockname()[1])
             with patch.object(self.engine, "containers", return_value=[]):
                 with self.assertRaisesRegex(TokenCrateError, "cannot use host port"):
                     self.engine.require_port(uis.container_names("pi-web")[1], port)
@@ -207,17 +211,17 @@ class UiTests(unittest.TestCase):
             patch.object(uis, "containers", return_value=running + sibling),
             patch.object(self.engine, "require_port"),
             patch.object(self.engine, "remove_containers") as removed,
-            patch("tokencrate.session.prepare", return_value={}),
+            patch("tokencrate.session.prepare", return_value={"TOKENCRATE_FEATURES_TAG": "0123456789ab"}),
             patch.object(uis, "wait_for_ui", side_effect=TokenCrateError("failed readiness")),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            self.engine.compose = Mock(side_effect=TokenCrateError("failed build"))
+            self.engine.compose = Mock()
+            self.building.side_effect = TokenCrateError("failed build")
             with self.assertRaisesRegex(TokenCrateError, "failed build"):
                 uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project))
-            self.assertEqual(len(self.engine.compose.call_args_list), 1)
-            self.assertEqual(self.engine.compose.call_args.args[0], "build")
+            self.engine.compose.assert_not_called()
             removed.assert_not_called()
-            self.engine.compose = Mock()
+            self.building.side_effect = None
             with self.assertRaisesRegex(TokenCrateError, "failed readiness"):
                 uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project))
             # The UI's own pair is replaced after the build; the UI and the
@@ -226,16 +230,16 @@ class UiTests(unittest.TestCase):
             self.assertEqual(removed.call_args_list, [call([item]) for item in running])
             calls = self.engine.compose.call_args_list
             ui_name, forward_name = uis.container_names("pi-web")
-            self.assertEqual(calls[1].args, ("run", "--detach", "--no-deps", "-T", "--name", ui_name, "agent-ui"))
-            self.assertEqual(calls[1].kwargs["overlays"], ())
+            self.assertEqual(calls[0].args, ("run", "--detach", "--no-deps", "-T", "--name", ui_name, "agent-ui"))
+            self.assertEqual(calls[0].kwargs["overlays"], ())
             self.assertEqual(
-                calls[2].args,
+                calls[1].args,
                 ("run", "--detach", "--no-deps", "-T", "--service-ports", "--name", forward_name, "ui-forward"),
             )
-            self.assertNotIn("overlays", calls[2].kwargs)
+            self.assertNotIn("overlays", calls[1].kwargs)
             self.assertFalse(any("down" in call.args for call in calls))
-            self.assertEqual(calls[1].kwargs["TOKENCRATE_UI"], "pi-web")
-            self.assertEqual(calls[2].kwargs["TOKENCRATE_UI_HOST_PORT"], "4224")
+            self.assertEqual(calls[0].kwargs["TOKENCRATE_UI"], "pi-web")
+            self.assertEqual(calls[1].kwargs["TOKENCRATE_UI_HOST_PORT"], "4224")
             self.assertEqual(features.load_ui(self.scratch.root, "pi-web").ui.host_port, 4224)
             # With --publish the UI container gets the pairs, and its port
             # forwarder joins `ui`, the network the launch names.
@@ -252,7 +256,7 @@ class UiTests(unittest.TestCase):
             address.assert_called_once_with(ui_name, "ui")
             self.assertEqual(started.call_args.args[:5], (self.engine, ui_name, "ui", "10.89.0.5", ports))
             self.assertEqual(
-                self.engine.compose.call_args_list[1].args,
+                self.engine.compose.call_args_list[0].args,
                 (
                     "run",
                     "--detach",
@@ -289,11 +293,11 @@ class UiTests(unittest.TestCase):
             patch.object(uis, "containers", return_value=[]),
             patch.object(self.engine, "require_port"),
             patch.object(self.engine, "remove_containers") as removed,
-            patch("tokencrate.session.prepare", return_value={}),
+            patch("tokencrate.session.prepare", return_value={"TOKENCRATE_FEATURES_TAG": "0123456789ab"}),
             contextlib.redirect_stdout(io.StringIO()),
         ):
             self.engine.compose = Mock(
-                side_effect=[Mock(), TokenCrateError(f'the container name "/{ui_name}" is already in use')]
+                side_effect=TokenCrateError(f'the container name "/{ui_name}" is already in use')
             )
             with self.assertRaisesRegex(
                 TokenCrateError,
@@ -301,7 +305,8 @@ class UiTests(unittest.TestCase):
                 "free it there with: bash bin/tokencrate ui stop pi-web$",
             ):
                 uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project))
-        self.assertEqual([call.args[0] for call in self.engine.compose.call_args_list], ["build"])
+        self.building.assert_called_once()
+        self.engine.compose.assert_not_called()
         # Reads only: the sweep lists containers and networks, the name
         # check inspects.
         self.assertEqual({call.args[0] for call in self.engine.command.call_args_list}, {"ps", "inspect", "network"})

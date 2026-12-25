@@ -614,8 +614,8 @@ def selection_tag(files: tuple[str, ...]) -> str:
     the same tag have the same content whatever produced them: a change to
     a manifest, to the base Dockerfile, or to the renderer changes the
     tag. An entry's other files reach the image through the build context,
-    whose COPY layer the engine hashes itself, so an edit there rebuilds
-    the image under the same tag."""
+    which `images.build` digests, so an edit there rebuilds the image
+    under the same tag."""
     digest = hashlib.sha256()
     for text in files:
         digest.update(text.encode() + b"\0")

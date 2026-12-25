@@ -220,7 +220,7 @@ class CliTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] nvidia-smi found no NVIDIA GPU", output)
         self.assertIn("fix the [fail] lines above before starting", output)
-        self.assertNotIn("build llama", output)
+        self.assertNotIn("Building the image", output)
         self.assertNotIn("is not loadable", output)
         # A .env that names a profile that does not exist fails before the
         # download, naming the profile.
@@ -238,7 +238,7 @@ class CliTests(unittest.TestCase):
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
         self.assertIn("Doctor completed with 0 failure(s)", output)
-        self.assertIn("build llama", output)
+        self.assertIn("Building the image tokencrate/llama:server-b", output)
         # A network created without the Docker overlay keeps its gateway;
         # up refuses until down has removed it.
         plain = json.dumps(
@@ -334,7 +334,7 @@ class CliTests(unittest.TestCase):
         )
         for command in (
             ("agent", "pi", "--dir", project),
-            ("ui", "pi-web", "--dir", project),
+            ("ui", "pi-web", "--dir", project, "--port", str(self.scratch.ui_port)),
             ("smoke", "--agent", "pi"),
         ):
             for digest in ("", "stale-digest"):
@@ -609,7 +609,7 @@ class CliTests(unittest.TestCase):
                     r"\(image tag suffix ([0-9a-f]{12})\)",
                     started,
                 )
-                [linked] = set(re.findall(r" skills=(\S*) ", started))
+                [linked] = set(re.findall(r"(?m)^compose .* skills=(\S*) ", started))
                 selections.append((tag, linked))
             self.assertEqual(selections[0], selections[1], command)
             self.assertEqual(
@@ -667,7 +667,7 @@ class CliTests(unittest.TestCase):
             **common,
         )
         self.expect_failure("unsafe UI name: ../x", "ui", "../x", **common)
-        self.expect_failure("no profile selected", "ui", "pi-web", "--dir", project, **common)
+        self.expect_failure("no profile selected", "ui", "pi-web", "--dir", project, "--port", port, **common)
         self.expect_failure("--port requires a port from 1 to 65535", "ui", "pi-web", "--port", "x", **common)
         # Nothing answers on the UI port and the container is reported as
         # exited: the start fails with the logs hint instead of waiting.
@@ -679,6 +679,8 @@ class CliTests(unittest.TestCase):
             "qwen3.8-27b-q4-mtp-2x128k",
             "--dir",
             project,
+            "--port",
+            port,
             FAKE_ENGINE_STATE="exited",
             **common,
         )
@@ -691,7 +693,7 @@ class CliTests(unittest.TestCase):
         # their fixed names in the ui Compose profile; without a flag, never on
         # a session network.
         self.assertIn("Features: coding, metrics, refs; UI: pi-web (image tag suffix ", started)
-        self.assertIn("--profile ui --env-file pins.env build agent-ui", started)
+        self.assertIn("Building the image tokencrate/agent-pi:", started)
         self.assertRegex(
             started,
             r"--profile ui --env-file pins.env run --detach --no-deps -T --name tokencrate-ui-pi-web agent-ui",
@@ -841,6 +843,7 @@ class CliTests(unittest.TestCase):
 
     def test_without_the_model_server_pi_starts_on_the_cloud_and_the_model_commands_are_refused(self) -> None:
         project = str(self.scratch.project)
+        port = str(self.scratch.ui_port)
         # A local render stays; the session mounts a list without the local provider.
         self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         keys = self.scratch.tmp / "cloud-keys.env"
@@ -859,12 +862,15 @@ class CliTests(unittest.TestCase):
             (("agent", "pi", "--cloud", "--dir", project), cli.session.CLOUD_NEEDS_EGRESS),
             # Before the agent's name, --cloud takes no value: it names the agent.
             (("agent", "--cloud", "pi", "--dir", project), cli.session.CLOUD_NEEDS_EGRESS),
-            (("ui", "--cloud", "pi-web", "--dir", project), cli.session.CLOUD_NEEDS_EGRESS),
+            (("ui", "--cloud", "pi-web", "--dir", project, "--port", port), cli.session.CLOUD_NEEDS_EGRESS),
             (
                 ("agent", "pi", "--cloud", "nowhere", "--dir", project),
                 "unknown allowlist or feature: nowhere (run: bash bin/tokencrate allowlists list)",
             ),
-            (("ui", "pi-web", "--dir", project), "LLM_MODEL_SERVER is false, so ui pi-web has no local model"),
+            (
+                ("ui", "pi-web", "--dir", project, "--port", port),
+                "LLM_MODEL_SERVER is false, so ui pi-web has no local model",
+            ),
             (("doctor", "--profile", "qwen3.8-27b-q4-mtp-2x128k"), "--profile names a local profile"),
             (
                 ("agent", "pi", "--cloud", "report", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project),

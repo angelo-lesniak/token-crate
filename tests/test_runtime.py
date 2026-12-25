@@ -264,6 +264,13 @@ class InitAndListingTests(unittest.TestCase):
     def setUp(self) -> None:
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
+        # Whether an image needs a build is tests/test_images.py's.
+        building = mock.patch("tokencrate.images.build")
+        self.building = building.start()
+        self.addCleanup(building.stop)
+
+    def built_tags(self) -> list[str]:
+        return [call.args[1].name.partition(":")[2] for call in self.building.call_args_list]
 
     def settings(self, **overrides: str) -> env.Settings:
         return env.load(self.scratch.root, self.scratch.environment(LLM_PORT="4208", **overrides))
@@ -408,8 +415,8 @@ class InitAndListingTests(unittest.TestCase):
 
     def test_shutdown_waits_for_the_compose_up_but_not_for_the_build(self) -> None:
         # The lock covers the Compose `up` and the stack record; a `down`
-        # during the image build goes first (the build is content-addressed
-        # and may take long), one during `up` waits for it.
+        # during the image build, which may take long, goes first; one
+        # during `up` waits for it.
         settings = self.settings(LLM_DEFAULT_PROFILE="")
         engine = Engine("docker", settings)
         engine.containers = mock.Mock(return_value=[])
@@ -417,18 +424,18 @@ class InitAndListingTests(unittest.TestCase):
         building, finish_build, starting, finish_start = (threading.Event() for _ in range(4))
         trace = []
 
-        def compose(*args, **kwargs):
-            trace.append(args[0])
-            step, release = (building, finish_build) if args[0] == "build" else (starting, finish_start)
+        def held(name: str, step: threading.Event, release: threading.Event) -> None:
+            trace.append(name)
             step.set()
             if not release.wait(5):
-                raise AssertionError(f"{args[0]} was not released")
+                raise AssertionError(f"{name} was not released")
 
         def stop():
             runtime.stop_stack(engine)
             trace.append("down")
 
-        engine.compose = compose
+        self.building.side_effect = lambda *_: held("build", building, finish_build)
+        engine.compose = lambda *args, **_: held(args[0], starting, finish_start)
         with (
             mock.patch.object(engine, "require_port"),
             mock.patch.object(runtime, "render", return_value=[]),
@@ -480,14 +487,13 @@ class InitAndListingTests(unittest.TestCase):
         configuration = mock.Mock(weights_catalog={runtime.JUDGE_WEIGHTS: mock.Mock(files=[])})
         loadable = mock.Mock(loadable=True)
         loadable.profile.name = "x"
-        llama = (("build", "llama"), {"model_overlays": True})
-        both = (("build", "llama", "judge"), {"compose_profiles": ("judge",), "model_overlays": True})
         for judge, built in (
-            ({"LLM_JUDGE_SERVER": "false"}, llama),
-            ({"LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "nvidia"}, llama),
-            ({"LLM_JUDGE_SERVER": "true"}, both),
+            ({"LLM_JUDGE_SERVER": "false"}, ["cuda"]),
+            ({"LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "nvidia"}, ["cuda"]),
+            ({"LLM_JUDGE_SERVER": "true"}, ["cuda", "cpu"]),
         ):
             with self.subTest(**judge):
+                self.building.reset_mock()
                 settings = self.settings(LLM_DEFAULT_PROFILE="x", **judge)
                 engine = Engine("docker", settings)
                 engine.compose = mock.Mock()
@@ -502,10 +508,8 @@ class InitAndListingTests(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()),
                 ):
                     runtime.start_stack(settings, engine, configuration, 1)
-                args, kwargs = engine.compose.call_args_list[0]
-                self.assertEqual(
-                    (args, {key: value for key, value in kwargs.items() if key != "TOKENCRATE_CONFIG_SHA256"}), built
-                )
+                pins = env.load_pins(settings.root / "pins.env")
+                self.assertEqual(self.built_tags(), [pins[env.LLAMA_TAG_KEYS[backend]] for backend in built])
 
     def test_the_judge_service_needs_the_default_profile_and_its_model_files_and_follows_the_model(self) -> None:
         weights = models.catalog(SOURCE_ROOT / "config")[runtime.JUDGE_WEIGHTS]
@@ -536,10 +540,12 @@ class InitAndListingTests(unittest.TestCase):
         ):
             runtime.start_stack(settings, engine, configuration, 1)
         engine.compose.assert_not_called()
+        self.building.assert_not_called()
         main_file = settings.weights_dir / weights.main.destination
         main_file.parent.mkdir(parents=True)
         main_file.touch()
         trace: list[str] = []
+        self.building.side_effect = lambda *_: trace.append("image")
         engine.compose = mock.Mock(side_effect=lambda *args, **_: trace.append(args[-1]))
         loadable = mock.Mock(loadable=True)
         loadable.profile.name = "qwen3.8-27b-q4-mtp-160k"
@@ -553,7 +559,7 @@ class InitAndListingTests(unittest.TestCase):
         ):
             runtime.start_stack(settings, engine, configuration, 1)
         # On the model's device the judge runs the image llama's build made.
-        self.assertEqual(trace, ["llama", "llama", "ready", "judge", "judge ready"])
+        self.assertEqual(trace, ["image", "llama", "ready", "judge", "judge ready"])
         # Doctor checked room for the judge beside the default only, so the
         # wait swaps another loaded profile for it before the judge starts.
         self.assertEqual(ready.call_args.kwargs, {"replace_other": True})
@@ -562,6 +568,7 @@ class InitAndListingTests(unittest.TestCase):
             mock.call("up", "--no-build", "--detach", "judge", compose_profiles=("judge",), model_overlays=True),
         )
         self.assertIn("Judge service ready for the judge feature", out.getvalue())
+        self.building.reset_mock(side_effect=True)
         # The judge on the CPU, its default device, takes nothing of the card:
         # an empty default is allowed, and a profile the router holds stays loaded.
         settings = self.settings(LLM_DEFAULT_PROFILE="", LLM_JUDGE_SERVER="true")
@@ -580,7 +587,7 @@ class InitAndListingTests(unittest.TestCase):
         ):
             runtime.start_stack(settings, engine, configuration, 1)
         self.assertEqual(ready.call_args.kwargs, {"replace_other": False})
-        self.assertEqual(engine.compose.call_args_list[0].args, ("build", "llama", "judge"))
+        self.assertEqual(len(self.built_tags()), 2)
 
     def test_a_judge_in_the_model_servers_system_memory_needs_the_default_profile(self) -> None:
         # Both on cpu, or cpu beside an integrated AMD GPU: doctor counts the
