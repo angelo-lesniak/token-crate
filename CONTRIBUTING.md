@@ -106,6 +106,7 @@ Docker Engine weekly and for changes to the paths in
 `.github/workflows/integration.yml`. That workflow's `integration
 (podman)` job runs `up` on the CPU fixture, `smoke --agent pi`,
 [`tests/egress_filter.py`](tests/egress_filter.py),
+[`tests/engine_contract.py`](tests/engine_contract.py),
 [`tests/egress_learn.py`](tests/egress_learn.py),
 [`tests/egress_summary.py`](tests/egress_summary.py), and
 [`tests/egress_git_token.py`](tests/egress_git_token.py) with rootless

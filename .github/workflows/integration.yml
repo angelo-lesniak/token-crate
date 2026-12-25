@@ -20,6 +20,7 @@ on:
       - tests/egress_learn.py
       - tests/egress_summary.py
       - tests/egress_git_token.py
+      - tests/engine_contract.py
       - tests/fixtures/**
       - .env.example
       - requirements-dev.txt
@@ -43,6 +44,7 @@ on:
       - tests/egress_learn.py
       - tests/egress_summary.py
       - tests/egress_git_token.py
+      - tests/engine_contract.py
       - tests/fixtures/**
       - .env.example
       - requirements-dev.txt
@@ -155,11 +157,11 @@ jobs:
   podman:
     # Rootless Podman with podman-compose, in the Podman project's image
     # under the runner's Docker: the CPU fixture model, the agent check, the
-    # filtered egress check, learn mode, the egress summary, and the Git
-    # token check. The image's settings set it up for image builds (the
-    # outer container's namespaces and /proc, no cgroups); the job replaces
-    # them with the settings of a host without systemd (cgroupfs, logs in
-    # files) and delegates a cgroup.
+    # filtered egress check, the engine contract check, learn mode, the
+    # egress summary, and the Git token check. The image's settings set it
+    # up for image builds (the outer container's namespaces and /proc, no
+    # cgroups); the job replaces them with the settings of a host without
+    # systemd (cgroupfs, logs in files) and delegates a cgroup.
     # Every step but the first two runs as the image's podman user (uid 1000).
     name: integration (podman)
     runs-on: ubuntu-latest
@@ -232,8 +234,8 @@ jobs:
       - name: Run the filtered egress check
         run: python3 tests/egress_filter.py < /dev/null
 
-      - name: Stop the stack
-        run: bash bin/tokencrate down < /dev/null
+      - name: Run the engine contract check and stop the stack
+        run: python3 tests/engine_contract.py --down < /dev/null
 
       - name: Run the learn mode check
         run: python3 tests/egress_learn.py < /dev/null

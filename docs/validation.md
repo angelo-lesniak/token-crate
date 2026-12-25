@@ -324,6 +324,33 @@ one with 10.0.0.1 inside it refused; `--cloud-dummy` runs `CLOUD` with
 an invalid key, expecting the provider's `401`. It removes what it
 started.
 
+### Engine contract check
+
+Run on each engine after a change to the Compose files, a service's
+hardening, or port publishing, after `up`, with no pi-web UI running and
+host ports 47001, 47002, 47010, and 47011 free; on Docker Engine with
+`CONTAINER_ENGINE=docker`:
+
+```bash
+python3 tests/engine_contract.py --judge --down --snapshot <file>
+```
+
+It runs the agent check offline, with `--egress npm --publish 47001`,
+and with `--egress report`, starts pi-web offline and with `--egress npm
+--publish 47002`, and with `--judge` starts the judge service and runs
+the agent check of the `judge` feature. Every container of these starts
+and of the running stack must have its service's hardening and publish
+its ports on `127.0.0.1` alone; the script's docstring lists the
+expectations. `--judge` needs the judge's weights (`kev-4b-q4-k-m`, or
+a stand-in file at its path). `--down` ends with `down` and expects no
+container or network of the project to be left. `--snapshot` writes
+each start's containers and networks as the engine inspects them,
+normalised so that two runs of one tree on one engine are equal:
+compare a later tree's snapshot with `diff`. It prints `[ok]` or
+`[fail]` per expectation, exits with status 1 when one failed, and
+stops the UIs and removes the scratch projects it started; the judge
+service runs until `down`.
+
 ### Egress contract check
 
 Run on each engine after a change to the session proxy or its log,
