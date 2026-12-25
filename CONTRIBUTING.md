@@ -35,6 +35,49 @@ keys-file checks, and cleanup. `Settings.storage` in `env.py` is the
 shared list of host paths; `doctor` and `runtime` iterate it instead of
 naming directories.
 
+## Freeze below the seam
+
+The seam separates what both engines share (the CLI, manifests, image
+builds, the Squid policy, and the allowlist grammar) from the plumbing
+each engine builds below it. Add no container, network, published port,
+kind of mount, or start flag until the Docker socket spike is decided. A
+start flag is a flag of `up`, `agent`, `ui`, or `smoke` that changes what
+is built below the seam, such as `--publish` or `--egress`; a flag that
+changes nothing there is work above the seam. The spike tests whether
+Docker sessions can reach their services through sockets instead of
+networks; it is decided when it passes, or when the Docker backend keeps
+the networks of [Networks](docs/privacy.md#networks). Then this section
+is removed.
+
+The plumbing below the seam is being rewritten: first into a shared core
+and one backend per engine with no behavior change, then the Podman
+backend to `pasta --splice-only`, then the Docker spike. A change below
+the seam meanwhile is built on the old plumbing and again on the new, and
+adds rules while they are being replaced.
+
+Bug and security fixes, pin updates, documentation, and all work above
+the seam stay open: profiles, weights, skills, the stats page, and CLI
+reports.
+
+The baseline is what the tree starts:
+
+- containers: the services of `compose.yaml` and the overlays in
+  `compose/`, which `session.plan` starts for sessions and UIs;
+- networks: [Networks](docs/privacy.md#networks) and the `networks:`
+  block of `compose.yaml`;
+- published ports: [Ports](docs/configuration.md#ports);
+- mounts: the `volumes:` of the Compose files and [Storage
+  layout](docs/configuration.md#storage-layout), including the session's
+  copies of its cloud key lines and its Git token lines, each a
+  read-only single-file mount into its agent or UI container
+  (`keyfiles.mount_arguments`);
+- start flags: the options of [`up`](docs/cli.md#up),
+  [`agent`](docs/cli.md#agent), [`ui`](docs/cli.md#ui), and
+  [`smoke`](docs/cli.md#smoke).
+
+A third key copy, or a credential forwarder that gives a session a
+credential without a copy, waits until the spike is decided.
+
 ## Tests
 
 ```bash
