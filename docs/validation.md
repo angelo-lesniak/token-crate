@@ -18,9 +18,10 @@ on the date.
 | [Agent home check](#agent-home-check) | 2026-11-23 | 2026-12-08 | 2026-12-09 |
 | [Cross-project containment check](#cross-project-containment-check) | not run | 2026-12-08 | 2026-12-09 |
 | [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-12-08 | 2026-12-09 |
-| [Cloud check](#cloud-check) | not run | 2026-12-08, steps 1 to 3 and 5; step 4 not run (no real key) | 2026-12-09, steps 1 to 3 and 5; step 4 not run (no real key) |
+| [Cloud check](#cloud-check) | not run | 2026-12-25 (Podman 6.2.0), steps 1 to 3 and 5; step 4 not run (no real key) | 2026-12-25, steps 1 to 3 and 5; step 4 not run (no real key) |
 | [Cloud-only check](#cloud-only-check) | not run | 2026-12-08 | 2026-12-09 |
 | [Filtered egress check](#filtered-egress-check) | 2026-12-09, without `--dns-log` and with `--cloud-dummy` | 2026-12-09, without `--dns-log` and without the `CLOUD` check (no keys file) | 2026-12-09, without `--dns-log` and without the `CLOUD` check (no keys file) |
+| [Egress contract check](#egress-contract-check) | not run | 2026-12-25, Podman 6.2.1 in the `quay.io/podman/stable` image of the `integration (podman)` job | 2026-12-25 |
 | [Stats check](#stats-check) | 2026-12-09 on `nvidia`: steps 1 and 3 without the `logs` and `400` checks, and step 7; steps 2 and 4 to 6 not run | 2026-12-09 on `cpu` | 2026-12-09 on `cpu` |
 
 Each run used the pins of its date.
@@ -65,6 +66,13 @@ No run covers:
   `POST /tokenize` without a model, a `/metrics` request loading a
   profile, and the profile-file rules;
 - a reverse proxy in front of the loopback ports;
+- Git over HTTPS with a real token: a push or fetch with a fine-grained
+  token, and a forge other than GitHub (the [egress contract
+  check](#egress-contract-check) sends a dummy token, which GitHub
+  refuses);
+- the jobs of `.github/workflows/integration.yml` on GitHub's runners
+  (the `integration (podman)` job ran only in its image under Docker
+  Engine on the virtual machine);
 - the loop guard's thresholds and the `bash` time limit of `guard` in
   real sessions, the `mcp` feature with a server, and `roles` on a live
   cloud provider;
@@ -250,9 +258,9 @@ directory and write `local/cloud-keys.env` with one placeholder key
 (`ANTHROPIC_API_KEY=sk-ant-placeholder-not-a-key`), then:
 
 1. `bash bin/tokencrate agent pi --cloud anthropic --dir <project-a> -- --list-models anthropic`:
-   the two warnings of `--cloud`, the provider's bundled catalogue, and
-   no key value in the output; with `--egress anthropic` instead, no
-   Anthropic model.
+   the warning of `--cloud`, which names the variables the session
+   gets, the provider's bundled catalogue, and no key value in the
+   output; with `--egress anthropic` instead, no Anthropic model.
 2. `bash bin/tokencrate agent pi --cloud anthropic --dir <project-a>` with no
    keys file, a directory at its path, the file below the project, or
    the file with mode `0644`, and `bash bin/tokencrate agent pi --cloud
@@ -315,6 +323,41 @@ IPv4 address inside `64:ff9b::/96` (as DNS64 answers) is served, and
 one with 10.0.0.1 inside it refused; `--cloud-dummy` runs `CLOUD` with
 an invalid key, expecting the provider's `401`. It removes what it
 started.
+
+### Egress contract check
+
+Run on each engine after a change to the session proxy or its log,
+[`allowlists learn`](cli.md#allowlists), the egress summary of the
+[session proxy](privacy.md#session-proxy), or the handling of the [Git
+tokens file](agents.md#git-over-https) (`tokencrate/keyfiles.py`,
+`services/agents/entrypoint.sh`, `services/agents/git-credential.sh`);
+on Docker Engine with `CONTAINER_ENGINE=docker`. The checks need the
+network and no model server:
+
+```bash
+python3 tests/egress_learn.py
+python3 tests/egress_summary.py
+python3 tests/egress_git_token.py
+```
+
+- `tests/egress_learn.py`: the list that `allowlists learn` writes from
+  a `report` session's log holds the two hosts the session reached and
+  not the one it was refused, and a session on that list reaches the two
+  and is refused the third and a host it never asked for.
+- `tests/egress_summary.py`: when a `report` terminal session ends,
+  standard error names the host it reached, the host it was refused,
+  and its proxy log, and standard output holds none of that summary.
+- `tests/egress_git_token.py`: a session with `--egress github` gets a
+  copy of the `github.com` line of the Git tokens file alone, in its
+  agent container and not its proxy; `git credential fill` answers
+  `github.com` with the token and `gitlab.com` with nothing, the
+  environment holds no `GIT_TOKEN_` variable, and `git ls-remote` sends
+  the token, which GitHub refuses; a session with `--egress pypi` gets
+  no copy.
+
+Each prints `PASS` or `FAIL` with one line per expectation, exits with
+status 1 when one failed, and removes what it started. They use dummy
+keys and tokens and print no token.
 
 ### Stats check
 
