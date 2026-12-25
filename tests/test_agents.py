@@ -285,10 +285,22 @@ class CloudKeysFileTests(unittest.TestCase):
 
     def test_a_file_that_group_or_others_may_open_is_refused(self) -> None:
         # B-010: read or write by group or others; one line naming chmod 600.
+        # The start's copies read the file and check the mode they opened.
         settings = self.settings()
+        project = self.scratch.project
+
+        def cloud(settings: env.Settings, project: Path) -> Path:
+            keys = session.cloud_keys_file(settings, project)
+            session.session_copies(settings, project, session.allowlists.resolve(settings.root, "openai"), keys)
+            return keys
+
+        def git(settings: env.Settings, project: Path) -> Path | None:
+            session.session_copies(settings, project, session.allowlists.resolve(settings.root, "github"))
+            return session.git_tokens_file(settings, project)
+
         for path, check, label in (
-            (settings.cloud_keys_file, session.cloud_keys_file, "the cloud keys file"),
-            (settings.git_tokens_file, session.git_tokens_file, "the Git tokens file"),
+            (settings.cloud_keys_file, cloud, "the cloud keys file"),
+            (settings.git_tokens_file, git, "the Git tokens file"),
         ):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("OPENAI_API_KEY=sk\n" if "cloud" in label else "GIT_TOKEN_GITHUB_COM=dummy\n")
@@ -297,12 +309,12 @@ class CloudKeysFileTests(unittest.TestCase):
                     path.chmod(mode)
                     message = f"{label} {path} is open to group or others (mode {mode:04o}); run: chmod 600 {path}"
                     with self.assertRaises(TokenCrateError) as caught:
-                        check(settings, self.scratch.project)
+                        check(settings, project)
                     self.assertEqual(str(caught.exception), message)
             for mode in (0o600, 0o400, 0o700):
                 with self.subTest(label=label, mode=oct(mode)):
                     path.chmod(mode)
-                    self.assertEqual(check(settings, self.scratch.project), path)
+                    self.assertEqual(check(settings, project), path)
 
     def test_the_file_is_refused_inside_a_directory_a_container_reads(self) -> None:
         # Every offline session mounts the storage directories and the
@@ -1402,8 +1414,12 @@ class SessionProxyTests(unittest.TestCase):
                 seen.append((copy.read_text(), stat.S_IMODE(copy.stat().st_mode), stat.S_IMODE(private.stat().st_mode)))
 
         self.engine.compose.side_effect = compose
+        # The copy is written once the network exists, so a wrapper killed
+        # before that leaves no copy, and after it a network the sweep finds.
+        self.engine.create_network.side_effect = lambda network: seen.append(("network", private.exists(), 0))
         out, err = self.start(launch)
-        self.assertEqual(seen, [(f"GIT_TOKEN_GITHUB_COM={dummy}\n", 0o600, 0o700)])
+        self.assertEqual(seen, [("network", False, 0), (f"GIT_TOKEN_GITHUB_COM={dummy}\n", 0o600, 0o700)])
+        self.engine.create_network.side_effect = None
         mount = f"{private}/git-tokens:{session.keyfiles.GIT_TOKENS_MOUNT_TARGET}:ro"
         agent = self.engine.compose.call_args
         self.assertIn(mount, agent.args)

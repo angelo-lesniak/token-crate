@@ -218,8 +218,9 @@ fi
 export USER=agent LOGNAME=agent
 
 # --- Cloud-provider keys: only a `--cloud` start mounts this copy, and only
-# --- it sets TOKENCRATE_CLOUD. It is read the way the wrapper reads .env:
-# --- one NAME=value line per key, matching quotes removed, nothing
+# --- it sets TOKENCRATE_CLOUD. The wrapper read the file the way it reads
+# --- .env (matching quotes removed) and wrote each value as read: one
+# --- NAME=value line per key, the value taken as it stands, nothing
 # --- expanded, blank and # lines skipped. The names this script sets
 # --- itself and the image's own settings (its telemetry and offline
 # --- switches and those of the pi-web UI and its Next.js server, the
@@ -250,14 +251,9 @@ if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
       GIT_TOKEN_*)
         die "the cloud keys file sets $name; a Git token belongs in the Git tokens file (LLM_GIT_TOKENS_FILE)" ;;
     esac
-    value=${line#*=}
-    value=${value%"${value##*[![:space:]]}"}
-    if [[ ${#value} -ge 2 && ( "$value" == \"*\" || "$value" == \'*\' ) ]]; then
-      value=${value:1:-1}
-    fi
-    export "$name=$value"
+    export "$name=${line#*=}"
   done < "$CLOUD_KEYS"
-  unset line name value number
+  unset line name number
 fi
 
 cd "$project"

@@ -153,15 +153,17 @@ bash bin/tokencrate agent pi --cloud anthropic --dir ~/src/my-project
 A start refuses the file while group or others can read, write, or
 execute it, with a line that names the file and `chmod 600`; `doctor`
 warns about it too. Write access counts because a line that someone
-else adds reaches your sessions.
+else adds reaches your sessions. For a symlink, the mode of the file it
+points to counts.
 
 A session gets only some lines of the file. The wrapper reads the file
 and mounts a copy of those lines read-only into that one session or UI:
 
 - With allowlists, the lines whose variables the allowlists name in
-  their `keys` ([Allowlists](privacy.md#allowlists)), whether a value
-  names the list or a feature brings it: `--cloud anthropic` gets
-  `ANTHROPIC_API_KEY` alone. `allowlists list` prints each list's keys.
+  their `keys` ([Allowlists](privacy.md#allowlists)), whether `--cloud`
+  or `--egress` names the list or a feature brings it: `--cloud
+  anthropic` gets `ANTHROPIC_API_KEY` alone, and `--egress openai
+  --cloud anthropic` gets `OPENAI_API_KEY` too. `allowlists list` prints each list's keys.
 - With `report`, which reaches every host, every line.
 - A host that the value names itself brings no line. For a provider or
   a setting that no shipped list names, write a private allowlist with
@@ -179,9 +181,9 @@ the session it left with its copies, and `down` removes every copy.
 
 Each line is `NAME=value` with an upper-case name; blank lines and
 lines starting with `#` are skipped, and matching quotes around a value
-are removed. The start refuses a line that breaks these rules, a line
-with a carriage return, and a `GIT_TOKEN_` line, naming the line and the
-variable, never the value. The container's entrypoint exports each key
+are removed. The start refuses a line that breaks these rules or has a
+carriage return, naming the line, and a `GIT_TOKEN_` line, naming the
+line and the variable; a refusal never names the value. The container's entrypoint exports each key
 of the copy without expanding anything. It refuses a name the agent
 image owns, such as `PATH`, `LD_*`, `TOKENCRATE_*`, a telemetry switch,
 the `memory` feature's `PI_MEMORY_*`, or a proxy variable such as

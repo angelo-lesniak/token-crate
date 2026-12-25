@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 from tests.support import SOURCE_ROOT
-from tokencrate import skills
+from tokencrate import keyfiles, skills
 
 ENTRYPOINT = SOURCE_ROOT / "services" / "agents" / "entrypoint.sh"
 PI_SETTINGS = SOURCE_ROOT / "config" / "agents" / "pi" / "settings.json"
@@ -176,11 +176,18 @@ class EntrypointTests(unittest.TestCase):
         without = self.run_entrypoint("pi", "bash", "-c", show)
         self.assertEqual((without.returncode, without.stdout), (0, "unset|unset\n"), without.stderr)
         keys = self.prefix / "etc" / "tokencrate" / "cloud-keys"
-        # The .env grammar: comments and blank lines, matching quotes removed,
-        # every other character of a value kept, trailing `=` included.
-        keys.write_text('# keys\n\nANTHROPIC_API_KEY="sk-ant=x=" \n')
+        # The wrapper reads the file by the .env grammar (comments and blank
+        # lines, matching quotes removed once) and writes each value as
+        # read; the session gets it as it stands: inner quotes, a quoted
+        # trailing space, and a trailing `=` kept.
+        source = self.prefix / "cloud-keys.env"
+        source.write_text('# keys\n\nANTHROPIC_API_KEY="\'sk-ant=x=\'" \nOPENAI_API_KEY="sk-o "\n')
+        source.chmod(0o600)
+        copy = keyfiles.SessionKeys("cloud-keys", keyfiles.CLOUD_KEYS_MOUNT_TARGET, tuple(keyfiles.cloud_keys(source)))
+        keyfiles.write_copies(self.prefix / "private", (copy,))
+        shutil.copy(self.prefix / "private" / "cloud-keys", keys)
         mounted = self.run_entrypoint("pi", "bash", "-c", show, TOKENCRATE_CLOUD="1")
-        self.assertEqual((mounted.returncode, mounted.stdout), (0, "sk-ant=x=|unset\n"), mounted.stderr)
+        self.assertEqual((mounted.returncode, mounted.stdout), (0, "'sk-ant=x='|sk-o \n"), mounted.stderr)
         for content, message in (
             ("not a key line\n", "line 1 is not NAME=value"),
             ("OPENAI_API_KEY=sk\r\n", "line 1 has a carriage return"),

@@ -3,12 +3,16 @@ cloud keys file (`LLM_CLOUD_KEYS_FILE`) and the allowlists' `keys`, the
 Git tokens file (`LLM_GIT_TOKENS_FILE`) and the forge host of each line,
 and the per-session copy that holds only the lines one session gets.
 
-A key file is refused when group or others have any access to it
-(`mode_problem`). It is read the way the entrypoint reads its copy: one
-NAME=value line per key, blank and `#` lines skipped, matching quotes
-around a value removed, nothing expanded, a carriage return refused. A
-refusal names the file, the line number, and the variable, never a value.
-A value never reaches a message, a log, or an object's repr.
+A key file is refused when it is not a regular file or group or others
+have any access to it (`mode_problem`), judged on the file `read_lines`
+opened: a symlink is followed, and the mode of the file it names counts.
+Its lines are the .env grammar: one NAME=value line per key, blank and `#`
+lines skipped, matching quotes around a value removed, nothing expanded, a
+carriage return refused. A copy holds each value as read, unquoted once:
+the entrypoint and the Git credential helper take a copy's value as it
+stands. A refusal names the file, the line number, and the variable when
+it has one, never a value. A value never reaches a message, a log, or an
+object's repr.
 """
 
 from __future__ import annotations
@@ -65,22 +69,37 @@ class SessionKeys:
         return tuple(line.name for line in self.lines)
 
 
-def mode_problem(path: Path, label: str) -> str:
+def mode_problem(path: Path, label: str, info: os.stat_result | None = None) -> str:
     """Why a key file's mode is refused, or empty: group or others have
-    access (SHARED_BITS). The start refuses it, `doctor` reports it."""
-    try:
-        mode = stat.S_IMODE(os.stat(path).st_mode)
-    except OSError:
-        return ""
+    access (SHARED_BITS). `info` is the opened file's (`read_lines`, which
+    refuses the start); without it the path's, which `doctor` reports."""
+    if info is None:
+        try:
+            info = os.stat(path)
+        except OSError:
+            return ""
+    mode = stat.S_IMODE(info.st_mode)
     if not mode & SHARED_BITS:
         return ""
     return f"{label} {path} is open to group or others (mode {mode:04o}); run: chmod 600 {path}"
 
 
 def read_lines(path: Path, label: str) -> list[KeyLine]:
-    """The NAME=value lines of a key file, by the module's rules."""
+    """The NAME=value lines of a key file, by the module's rules. Its type
+    and mode come from the opened file (`os.fstat`), so the file checked
+    is the file read; O_NONBLOCK keeps a FIFO from blocking the open."""
     try:
-        text = path.read_bytes().decode("utf-8")
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
+                raise TokenCrateError(f"{label} is not a regular file: {path}")
+            if problem := mode_problem(path, label, info):
+                raise TokenCrateError(problem)
+            with open(descriptor, "rb", closefd=False) as file:
+                text = file.read().decode("utf-8")
+        finally:
+            os.close(descriptor)
     except UnicodeDecodeError:
         raise TokenCrateError(f"{label} {path} is not UTF-8 text") from None
     except OSError as error:
@@ -218,7 +237,9 @@ def private_directory(directory: Path) -> Path:
 
 def write_copies(directory: Path, copies: tuple[SessionKeys, ...]) -> None:
     """Write each copy, an empty one too, into a fresh private directory
-    (mode 0700, files 0600, as hygiene); no copy: no directory."""
+    (mode 0700, files 0600, as hygiene); no copy: no directory. A line is
+    written as NAME=value with the value `read_lines` gave, which its
+    readers take as it stands."""
     shutil.rmtree(directory, ignore_errors=True)
     if not copies:
         return

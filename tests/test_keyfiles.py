@@ -4,11 +4,13 @@ give it tokens for, and the per-session copy (`keyfiles`)."""
 
 from __future__ import annotations
 
+import os
 import shutil
 import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tokencrate import TokenCrateError, keyfiles
 from tokencrate.allowlists import Grant, Policy
@@ -31,6 +33,7 @@ class KeyFileTests(unittest.TestCase):
             self.file.write_bytes(text)
         else:
             self.file.write_text(text)
+        self.file.chmod(0o600)
         return self.file
 
     def test_the_line_rules_are_the_entrypoints(self) -> None:
@@ -66,6 +69,45 @@ class KeyFileTests(unittest.TestCase):
                 f"the file {self.file} is open to group or others (mode {mode:04o}); run: chmod 600 {self.file}",
             )
         self.assertEqual(keyfiles.mode_problem(self.tmp / "missing", "the file"), "")
+
+    def test_reading_checks_the_file_it_opened(self) -> None:
+        # The mode and type come from the opened file: a mode the path's
+        # stat would pass but the open file has is refused.
+        self.write(f"A={DUMMY}\n")
+        real_fstat = keyfiles.os.fstat
+
+        def shared(descriptor: int) -> os.stat_result:
+            return os.stat_result((stat.S_IFREG | 0o640, *real_fstat(descriptor)[1:]))
+
+        with (
+            mock.patch.object(keyfiles.os, "fstat", side_effect=shared),
+            mock.patch.object(keyfiles.os, "stat", side_effect=AssertionError("a second lookup")),
+        ):
+            with self.assertRaisesRegex(TokenCrateError, "is open to group or others \\(mode 0640\\)"):
+                keyfiles.read_lines(self.file, "the file")
+        self.file.chmod(0o640)
+        with self.assertRaisesRegex(TokenCrateError, "run: chmod 600"):
+            keyfiles.read_lines(self.file, "the file")
+        # A symlink is followed: the mode of the file it names counts.
+        link = self.tmp / "link.env"
+        link.symlink_to(self.file)
+        with self.assertRaisesRegex(TokenCrateError, f"the file {link} is open to group or others"):
+            keyfiles.read_lines(link, "the file")
+        self.file.chmod(0o600)
+        self.assertEqual([line.name for line in keyfiles.read_lines(link, "the file")], ["A"])
+        # A directory or a FIFO is no key file, and the FIFO does not block.
+        fifo = self.tmp / "fifo"
+        os.mkfifo(fifo, 0o600)
+        for path in (fifo, self.tmp):
+            with self.subTest(path=path), self.assertRaisesRegex(TokenCrateError, "is not a regular file"):
+                keyfiles.read_lines(path, "the file")
+
+    def test_a_copy_holds_each_value_unquoted_once(self) -> None:
+        self.write('A="\'v\'"\nB="v "\nC=\'x"y\'\nD=plain \n')
+        private = self.tmp / "agent-x.private"
+        lines = tuple(keyfiles.read_lines(self.file, "the file"))
+        keyfiles.write_copies(private, (keyfiles.SessionKeys("cloud-keys", keyfiles.CLOUD_KEYS_MOUNT_TARGET, lines),))
+        self.assertEqual((private / "cloud-keys").read_text(), "A='v'\nB=v \nC=x\"y\nD=plain\n")
 
     def test_a_cloud_session_gets_the_lines_its_allowlists_name(self) -> None:
         self.write(f"# keys\nANTHROPIC_API_KEY='{DUMMY}'\nOPENAI_API_KEY={DUMMY}\nPI_WARDEN_ENABLED=1\n")

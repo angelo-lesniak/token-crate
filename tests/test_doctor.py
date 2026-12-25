@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import SOURCE_ROOT
-from tokencrate import TokenCrateError, devices, doctor, env, features, session
+from tokencrate import TokenCrateError, devices, doctor, env, features, keyfiles
 from tokencrate.doctor import AmdFacts, Finding, HostFacts, NvidiaFacts, SetProblem, StorageFact
 from tokencrate.engine import Engine, EngineFacts, Selection
 from tokencrate.env import HostPath
@@ -1052,9 +1052,10 @@ class GatherTests(unittest.TestCase):
             path.write_text(text)
             path.chmod(0o640)
         problems = doctor.gather(settings).key_file_problems
-        for check in (session.cloud_keys_file, session.git_tokens_file):
+        # The start refuses the mode when it reads the file's lines.
+        for check, path in ((keyfiles.cloud_keys, keys), (keyfiles.git_tokens, tokens)):
             with self.assertRaises(TokenCrateError) as refused:
-                check(settings, self.tmp / "project")
+                check(path)
             self.assertIn(str(refused.exception), problems)
         self.assertEqual(len(problems), 2)
         keys.chmod(0o600)

@@ -107,19 +107,17 @@ def git_tokens_file(settings: Settings, project: Path) -> Path | None:
 
 
 def checked_key_file(settings: Settings, project: Path, path: Path, label: str) -> Path:
-    """A key file as a start may use it: a regular file that only its
-    owner may open (`keyfiles.mode_problem`), whose path a `-v` argument
-    can carry, outside the project and every directory an agent container
-    or an image build reads, since those would carry it into every
-    session."""
+    """A key file as a start may use it: a regular file whose path a `-v`
+    argument can carry, outside the project and every directory an agent
+    container or an image build reads, since those would carry it into
+    every session. That only its owner may open it is checked on the file
+    `keyfiles.read_lines` opens, when the start reads its lines."""
     try:
         info = os.stat(path)
     except OSError as error:
         raise TokenCrateError(f"{label} could not be read: {path} ({error.strerror})") from None
     if not stat.S_ISREG(info.st_mode):
         raise TokenCrateError(f"{label} is not a regular file: {path}")
-    if problem := keyfiles.mode_problem(path, label):
-        raise TokenCrateError(problem)
     if ":" in str(path) or "," in str(path):
         raise TokenCrateError(f"{label} path contains ':' or ',', which a mount cannot carry: {path}")
     places = [("the project", project)] + [(p.label, p.path) for p in settings.storage if p.refuses_keys]
@@ -652,8 +650,8 @@ class Launch:
         forwards (filtered, report), relays (`relays`), or both; it is
         refused unless it listens on every port and its bridge passes
         `runtime.require_isolated_bridge`. The start's key copies
-        (`copies`) are written into the private directory beside the
-        configuration, which the proxy does not mount. When the start ends, the
+        (`copies`) are written, once the network exists, into the private
+        directory beside the configuration, which the proxy does not mount. When the start ends, the
         container `name`, the proxy, the network, the configuration, and the
         copies go (`end_session`); after the yield, `keep` leaves them for a
         detached UI, whose `ui stop` and replacement remove them. A
@@ -668,8 +666,10 @@ class Launch:
         try:
             shutil.rmtree(names.directory, ignore_errors=True)
             names.directory.mkdir(parents=True)
-            keyfiles.write_copies(keyfiles.private_directory(names.directory), self.copies)
             engine.create_network(names.network)
+            # After the network: a wrapper killed from here on leaves a
+            # network that `stale.sweep` finds, and it removes the copies.
+            keyfiles.write_copies(keyfiles.private_directory(names.directory), self.copies)
             self.start_proxy(engine, names, log)
             runtime.require_isolated_bridge(
                 engine, names.network, engine.network_document(names.network) or {}, strict=True

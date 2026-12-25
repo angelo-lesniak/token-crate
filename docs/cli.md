@@ -408,7 +408,8 @@ HTTPS](agents.md#git-over-https)).
 copy of the lines of the cloud keys file that `LLM_CLOUD_KEYS_FILE`
 names whose variables its allowlists name, or every line with `report`.
 Its value takes the form of `--egress`, so `--cloud anthropic` is
-`--cloud --egress anthropic`; with both values the session reaches both.
+`--cloud --egress anthropic`; with both values the session reaches both
+and gets the key lines of both values' allowlists.
 `--cloud` without a value needs `--egress <value>`. Put the value after
 the agent's name: in `agent --cloud pi` the flag has none. The wrapper
 names the variables the session gets and warns that every process in
