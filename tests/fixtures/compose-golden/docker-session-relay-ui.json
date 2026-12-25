@@ -1,0 +1,620 @@
+{
+  "name": "tokencrate",
+  "networks": {
+    "agents": {
+      "name": "tokencrate_agents",
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+        "com.docker.network.bridge.gateway_mode_ipv6": "isolated"
+      },
+      "ipam": {},
+      "internal": true
+    },
+    "default": {
+      "name": "tokencrate_default",
+      "ipam": {}
+    },
+    "model": {
+      "name": "tokencrate_model",
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+        "com.docker.network.bridge.gateway_mode_ipv6": "isolated"
+      },
+      "ipam": {},
+      "internal": true
+    },
+    "session": {
+      "name": "tokencrate_session-agent-x",
+      "ipam": {},
+      "external": true
+    },
+    "ui": {
+      "name": "tokencrate_ui",
+      "driver_opts": {
+        "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+        "com.docker.network.bridge.gateway_mode_ipv6": "isolated"
+      },
+      "ipam": {},
+      "internal": true
+    },
+    "ui-publish": {
+      "name": "tokencrate_ui-publish",
+      "ipam": {}
+    }
+  },
+  "services": {
+    "agent-pi": {
+      "profiles": [
+        "agent-pi"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "entrypoint": null,
+      "environment": {
+        "GIT_AUTHOR_EMAIL": "",
+        "GIT_AUTHOR_NAME": "",
+        "GIT_COMMITTER_EMAIL": "",
+        "GIT_COMMITTER_NAME": "",
+        "HOME": "/home/agent",
+        "TOKENCRATE_AGENT": "pi",
+        "TOKENCRATE_JUDGE_TIMEOUT_MS": "5000",
+        "TOKENCRATE_JUDGE_URL": "",
+        "TOKENCRATE_PROFILE": "",
+        "TOKENCRATE_PROJECT_DIR": "/workspace",
+        "TOKENCRATE_SKILLS": "",
+        "UMASK": "0002",
+        "XDG_CACHE_HOME": "/tmp/cache",
+        "XDG_CONFIG_HOME": "/home/agent/.config",
+        "XDG_STATE_HOME": "/home/agent/.local/state",
+        "npm_config_cache": "/tmp/npm"
+      },
+      "extra_hosts": [
+        "llama=10.90.0.2"
+      ],
+      "image": "tokencrate/agent-pi:1.7.0-node26.13.1-trixie-slim-<FEATURES_TAG>",
+      "init": true,
+      "mem_limit": "8589934592",
+      "networks": {
+        "session": null
+      },
+      "pids_limit": 512,
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true",
+        "seccomp=<ROOT>/services/agents/seccomp.json"
+      ],
+      "tmpfs": [
+        "/tmp:rw,exec,nosuid,nodev,mode=1777,size=1g",
+        "/run/tokencrate:rw,nosuid,nodev,mode=1777,size=64m",
+        "/home/agent:rw,exec,nosuid,nodev,mode=0750,uid=<HOST_UID>,gid=<HOST_GID>,size=256m",
+        "/home/agent/.pi:rw,exec,nosuid,nodev,mode=0750,uid=<HOST_UID>,gid=<HOST_GID>,size=256m",
+        "/home/agent/.pi/agent:rw,exec,nosuid,nodev,mode=0750,uid=<HOST_UID>,gid=<HOST_GID>,size=256m"
+      ],
+      "user": "<HOST_UID>:<HOST_GID>",
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "<ROOT>/local/project",
+          "target": "/workspace"
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/data/agents/pi/.pi/agent/sessions",
+          "target": "/home/agent/.pi/agent/sessions"
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/config/agents/pi",
+          "target": "/etc/tokencrate/agent",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/build/agents/pi/models.json",
+          "target": "/etc/tokencrate/agent-generated/models.json",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/data/skills",
+          "target": "/opt/tokencrate/skills",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/local/skills",
+          "target": "/opt/tokencrate/skills-local",
+          "read_only": true
+        }
+      ],
+      "working_dir": "/workspace",
+      "build": {
+        "context": "<ROOT>",
+        "dockerfile": "build/agents/pi/<FEATURES_TAG>/Dockerfile",
+        "args": {
+          "NODE_DIGEST": "abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5",
+          "NODE_TAG": "26.13.1-trixie-slim",
+          "PI_VERSION": "1.7.0"
+        },
+        "target": "agent"
+      },
+      "stdin_open": true,
+      "tty": true
+    },
+    "agent-ui": {
+      "profiles": [
+        "ui"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "tokencrate-ui"
+      ],
+      "entrypoint": null,
+      "environment": {
+        "GIT_AUTHOR_EMAIL": "",
+        "GIT_AUTHOR_NAME": "",
+        "GIT_COMMITTER_EMAIL": "",
+        "GIT_COMMITTER_NAME": "",
+        "HOME": "/home/agent",
+        "TOKENCRATE_AGENT": "pi",
+        "TOKENCRATE_JUDGE_TIMEOUT_MS": "5000",
+        "TOKENCRATE_JUDGE_URL": "http://judge:8080",
+        "TOKENCRATE_PROFILE": "",
+        "TOKENCRATE_PROJECT_DIR": "/workspace",
+        "TOKENCRATE_SKILLS": "",
+        "TOKENCRATE_UI_PORT": "",
+        "UMASK": "0002",
+        "XDG_CACHE_HOME": "/tmp/cache",
+        "XDG_CONFIG_HOME": "/home/agent/.config",
+        "XDG_STATE_HOME": "/home/agent/.local/state",
+        "npm_config_cache": "/tmp/npm"
+      },
+      "image": "tokencrate/agent-pi:1.7.0-node26.13.1-trixie-slim-<FEATURES_TAG>",
+      "init": true,
+      "labels": {
+        "io.tokencrate.ui": ""
+      },
+      "mem_limit": "8589934592",
+      "networks": {
+        "session": null,
+        "ui": null
+      },
+      "pids_limit": 512,
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true",
+        "seccomp=<ROOT>/services/agents/seccomp.json"
+      ],
+      "tmpfs": [
+        "/tmp:rw,exec,nosuid,nodev,mode=1777,size=1g",
+        "/run/tokencrate:rw,nosuid,nodev,mode=1777,size=64m",
+        "/home/agent:rw,exec,nosuid,nodev,mode=0750,uid=<HOST_UID>,gid=<HOST_GID>,size=256m",
+        "/home/agent/.pi:rw,exec,nosuid,nodev,mode=0750,uid=<HOST_UID>,gid=<HOST_GID>,size=256m",
+        "/home/agent/.pi/agent:rw,exec,nosuid,nodev,mode=0750,uid=<HOST_UID>,gid=<HOST_GID>,size=256m"
+      ],
+      "user": "<HOST_UID>:<HOST_GID>",
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "<ROOT>/local/project",
+          "target": "/workspace"
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/data/agents/pi/.pi/agent/sessions",
+          "target": "/home/agent/.pi/agent/sessions"
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/config/agents/pi",
+          "target": "/etc/tokencrate/agent",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/build/agents/pi/models.json",
+          "target": "/etc/tokencrate/agent-generated/models.json",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/data/skills",
+          "target": "/opt/tokencrate/skills",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/local/skills",
+          "target": "/opt/tokencrate/skills-local",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/data/agents/pi/.ui-state",
+          "target": "/home/agent/.ui-state"
+        }
+      ],
+      "working_dir": "/workspace",
+      "build": {
+        "context": "<ROOT>",
+        "dockerfile": "build/agents/pi/<FEATURES_TAG>/Dockerfile",
+        "args": {
+          "NODE_DIGEST": "abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5",
+          "NODE_TAG": "26.13.1-trixie-slim",
+          "PI_VERSION": "1.7.0"
+        },
+        "target": "agent"
+      },
+      "stdin_open": true,
+      "tty": true
+    },
+    "llama": {
+      "restart": "no",
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "devices": [
+        {
+          "source": "nvidia.com/gpu=all",
+          "target": "nvidia.com/gpu=all",
+          "permissions": "rwm"
+        }
+      ],
+      "entrypoint": null,
+      "environment": {
+        "CUDA_CACHE_PATH": "/tmp/cuda-cache",
+        "HOME": "/tmp",
+        "LLAMA_ARG_CORS_ORIGINS": "localhost",
+        "LLAMA_ARG_OFFLINE": "1",
+        "LLAMA_CACHE": "/tmp/llama-cache",
+        "NVIDIA_DRIVER_CAPABILITIES": "compute,utility",
+        "NVIDIA_TF32_OVERRIDE": "0",
+        "NVIDIA_VISIBLE_DEVICES": "void"
+      },
+      "image": "tokencrate/llama:server-cuda13-b12826",
+      "init": true,
+      "labels": {
+        "io.tokencrate.config-sha256": ""
+      },
+      "networks": {
+        "agents": null,
+        "model": null,
+        "ui": null
+      },
+      "pids_limit": 1024,
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "stop_grace_period": "1m0s",
+      "tmpfs": [
+        "/tmp:rw,nosuid,nodev,mode=1777,size=2g"
+      ],
+      "user": "<HOST_UID>:<HOST_GID>",
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "<ROOT>/data/weights",
+          "target": "/models",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/build/models.ini",
+          "target": "/etc/tokencrate/models.ini",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/config/chat-templates",
+          "target": "/etc/tokencrate/chat-templates",
+          "read_only": true
+        },
+        {
+          "type": "bind",
+          "source": "<ROOT>/config/llama/ui-config.json",
+          "target": "/etc/tokencrate/ui-config.json",
+          "read_only": true
+        }
+      ],
+      "build": {
+        "context": "<ROOT>",
+        "dockerfile": "services/llama/Dockerfile",
+        "args": {
+          "LLAMA_CPP_DIGEST": "2047aa53a876065142e92e9f00365192e20ffab09c42932c932cabc9528ae603",
+          "LLAMA_CPP_TAG": "server-cuda13-b12826"
+        }
+      },
+      "depends_on": {
+        "llama-forward": {
+          "condition": "service_started",
+          "required": true
+        }
+      }
+    },
+    "llama-forward": {
+      "restart": "no",
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "node",
+        "/etc/tokencrate/port-forward.js"
+      ],
+      "entrypoint": null,
+      "environment": {
+        "HOME": "/tmp",
+        "TOKENCRATE_PUBLISH": "8080",
+        "TOKENCRATE_PUBLISH_TARGET": "llama"
+      },
+      "image": "docker.io/library/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5",
+      "init": true,
+      "networks": {
+        "default": null,
+        "model": null
+      },
+      "pids_limit": 64,
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "sysctls": {
+        "net.ipv4.ip_forward": "0"
+      },
+      "tmpfs": [
+        "/tmp:rw,nosuid,nodev,mode=1777,size=16m"
+      ],
+      "user": "<HOST_UID>:<HOST_GID>",
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "<ROOT>/services/agents/port-forward.js",
+          "target": "/etc/tokencrate/port-forward.js",
+          "read_only": true
+        }
+      ],
+      "ports": [
+        {
+          "mode": "ingress",
+          "host_ip": "127.0.0.1",
+          "target": 8080,
+          "published": "4207",
+          "protocol": "tcp"
+        }
+      ]
+    },
+    "ui-forward": {
+      "profiles": [
+        "ui"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "node",
+        "/etc/tokencrate/ui-forward.js",
+        "tokencrate-ui-",
+        "0",
+        "8080",
+        "0"
+      ],
+      "entrypoint": null,
+      "environment": {
+        "HOME": "/tmp"
+      },
+      "image": "docker.io/library/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5",
+      "init": true,
+      "labels": {
+        "io.tokencrate.ui": ""
+      },
+      "networks": {
+        "ui": null,
+        "ui-publish": null
+      },
+      "pids_limit": 64,
+      "read_only": true,
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp:rw,nosuid,nodev,mode=1777,size=16m"
+      ],
+      "user": "<HOST_UID>:<HOST_GID>",
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "<ROOT>/services/agents/ui-forward.js",
+          "target": "/etc/tokencrate/ui-forward.js",
+          "read_only": true
+        }
+      ],
+      "ports": [
+        {
+          "mode": "ingress",
+          "host_ip": "127.0.0.1",
+          "target": 8080,
+          "published": "0",
+          "protocol": "tcp"
+        }
+      ]
+    }
+  },
+  "x-agent-build": {
+    "args": {
+      "NODE_DIGEST": "abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5",
+      "NODE_TAG": "26.13.1-trixie-slim",
+      "PI_VERSION": "1.7.0"
+    },
+    "context": "."
+  },
+  "x-agent-common": {
+    "cap_drop": [
+      "ALL"
+    ],
+    "init": true,
+    "mem_limit": "8g",
+    "networks": [
+      "agents"
+    ],
+    "pids_limit": "512",
+    "read_only": true,
+    "security_opt": [
+      "no-new-privileges:true",
+      "seccomp=<ROOT>/services/agents/seccomp.json"
+    ],
+    "stdin_open": true,
+    "tmpfs": [
+      "/tmp:rw,exec,nosuid,nodev,mode=1777,size=1g",
+      "/run/tokencrate:rw,nosuid,nodev,mode=1777,size=64m",
+      "/home/agent:rw,exec,nosuid,nodev,mode=0750,uid=<HOST_UID>,gid=<HOST_GID>,size=256m"
+    ],
+    "tty": true,
+    "user": "<HOST_UID>:<HOST_GID>",
+    "working_dir": "/workspace"
+  },
+  "x-agent-environment": {
+    "GIT_AUTHOR_EMAIL": "",
+    "GIT_AUTHOR_NAME": "",
+    "GIT_COMMITTER_EMAIL": "",
+    "GIT_COMMITTER_NAME": "",
+    "HOME": "/home/agent",
+    "TOKENCRATE_JUDGE_TIMEOUT_MS": "5000",
+    "TOKENCRATE_JUDGE_URL": "http://judge:8080",
+    "TOKENCRATE_PROFILE": "",
+    "TOKENCRATE_PROJECT_DIR": "/workspace",
+    "TOKENCRATE_SKILLS": "",
+    "UMASK": "0002",
+    "XDG_CACHE_HOME": "/tmp/cache",
+    "XDG_CONFIG_HOME": "/home/agent/.config",
+    "XDG_STATE_HOME": "/home/agent/.local/state",
+    "npm_config_cache": "/tmp/npm"
+  },
+  "x-agent-mounts": {
+    "local-skills": {
+      "read_only": true,
+      "source": "./local/skills",
+      "target": "/opt/tokencrate/skills-local",
+      "type": "bind"
+    },
+    "project": {
+      "source": "./local/project",
+      "target": "/workspace",
+      "type": "bind"
+    },
+    "skills": {
+      "read_only": true,
+      "source": "./data/skills",
+      "target": "/opt/tokencrate/skills",
+      "type": "bind"
+    }
+  },
+  "x-agent-pi-image": {
+    "build": {
+      "args": {
+        "NODE_DIGEST": "abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5",
+        "NODE_TAG": "26.13.1-trixie-slim",
+        "PI_VERSION": "1.7.0"
+      },
+      "context": ".",
+      "dockerfile": "build/agents/pi/<FEATURES_TAG>/Dockerfile",
+      "target": "agent"
+    },
+    "image": "tokencrate/agent-pi:1.7.0-node26.13.1-trixie-slim-<FEATURES_TAG>"
+  },
+  "x-agent-pi-tmpfs": [
+    "/tmp:rw,exec,nosuid,nodev,mode=1777,size=1g",
+    "/run/tokencrate:rw,nosuid,nodev,mode=1777,size=64m",
+    "/home/agent:rw,exec,nosuid,nodev,mode=0750,uid=<HOST_UID>,gid=<HOST_GID>,size=256m",
+    "/home/agent/.pi:rw,exec,nosuid,nodev,mode=0750,uid=<HOST_UID>,gid=<HOST_GID>,size=256m",
+    "/home/agent/.pi/agent:rw,exec,nosuid,nodev,mode=0750,uid=<HOST_UID>,gid=<HOST_GID>,size=256m"
+  ],
+  "x-agent-pi-volumes": [
+    {
+      "source": "./local/project",
+      "target": "/workspace",
+      "type": "bind"
+    },
+    {
+      "source": "./data/agents/pi/.pi/agent/sessions",
+      "target": "/home/agent/.pi/agent/sessions",
+      "type": "bind"
+    },
+    {
+      "read_only": true,
+      "source": "<ROOT>/config/agents/pi",
+      "target": "/etc/tokencrate/agent",
+      "type": "bind"
+    },
+    {
+      "read_only": true,
+      "source": "<ROOT>/build/agents/pi/models.json",
+      "target": "/etc/tokencrate/agent-generated/models.json",
+      "type": "bind"
+    },
+    {
+      "read_only": true,
+      "source": "./data/skills",
+      "target": "/opt/tokencrate/skills",
+      "type": "bind"
+    },
+    {
+      "read_only": true,
+      "source": "./local/skills",
+      "target": "/opt/tokencrate/skills-local",
+      "type": "bind"
+    }
+  ],
+  "x-hardened": {
+    "cap_drop": [
+      "ALL"
+    ],
+    "init": true,
+    "read_only": true,
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "user": "<HOST_UID>:<HOST_GID>"
+  },
+  "x-isolated": {
+    "driver_opts": {
+      "com.docker.network.bridge.gateway_mode_ipv4": "isolated",
+      "com.docker.network.bridge.gateway_mode_ipv6": "isolated"
+    }
+  },
+  "x-port-forward": {
+    "cap_drop": [
+      "ALL"
+    ],
+    "command": [
+      "node",
+      "/etc/tokencrate/port-forward.js"
+    ],
+    "image": "docker.io/library/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5",
+    "init": true,
+    "pids_limit": 64,
+    "read_only": true,
+    "security_opt": [
+      "no-new-privileges:true"
+    ],
+    "sysctls": [
+      "net.ipv4.ip_forward=0"
+    ],
+    "tmpfs": [
+      "/tmp:rw,nosuid,nodev,mode=1777,size=16m"
+    ],
+    "user": "<HOST_UID>:<HOST_GID>",
+    "volumes": [
+      {
+        "read_only": true,
+        "source": "<ROOT>/services/agents/port-forward.js",
+        "target": "/etc/tokencrate/port-forward.js",
+        "type": "bind"
+      }
+    ]
+  }
+}

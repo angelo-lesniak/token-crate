@@ -36,6 +36,7 @@ shell_files=(
   config/features/display/tokencrate-display
   config/features/godot/godot
   tests/podman-compose.sh
+  tests/compose-golden.sh
   tests/static.sh
   tests/fixtures/podman-compose-bin/podman
   tests/fixtures/engine-bin/nvidia-smi
@@ -244,6 +245,15 @@ for name in ("agent-pi", "agent-ui"):
     placed llama-forward 'default model' "${base[@]}"
     placed judge-forward 'default model' "${base[@]}" --profile judge
   )
+fi
+
+# The renders above under both parsers, frozen field by field
+# (tests/fixtures/compose-golden/; --update after a deliberate change).
+if command -v podman-compose >/dev/null 2>&1 && command -v docker >/dev/null 2>&1 \
+  && docker compose version >/dev/null 2>&1; then
+  bash tests/compose-golden.sh
+else
+  skip 'golden renders (podman-compose and Docker Compose are both required)'
 fi
 
 if [[ "$compose_validated" != true ]]; then

@@ -1,0 +1,432 @@
+name: tokencrate
+networks:
+  agents:
+    internal: true
+  default: null
+  model:
+    internal: true
+  port-publish: null
+  session:
+    external: true
+    name: tokencrate_session-agent-x
+  ui:
+    internal: true
+  ui-publish: null
+services:
+  agent-pi:
+    build:
+      args:
+      - NODE_TAG=26.13.1-trixie-slim
+      - NODE_DIGEST=abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+      - PI_VERSION=1.7.0
+      context: <ROOT>
+      dockerfile: build/agents/pi/<FEATURES_TAG>/Dockerfile
+      target: agent
+    cap_drop:
+    - ALL
+    environment:
+      GIT_AUTHOR_EMAIL: ''
+      GIT_AUTHOR_NAME: ''
+      GIT_COMMITTER_EMAIL: ''
+      GIT_COMMITTER_NAME: ''
+      HOME: /home/agent
+      TOKENCRATE_AGENT: pi
+      TOKENCRATE_JUDGE_TIMEOUT_MS: '5000'
+      TOKENCRATE_JUDGE_URL: ''
+      TOKENCRATE_PROFILE: ''
+      TOKENCRATE_PROJECT_DIR: <TEST_ROOT>/project
+      TOKENCRATE_SKILLS: ''
+      UMASK: '0002'
+      XDG_CACHE_HOME: /tmp/cache
+      XDG_CONFIG_HOME: /home/agent/.config
+      XDG_STATE_HOME: /home/agent/.local/state
+      npm_config_cache: /tmp/npm
+    extra_hosts:
+    - llama:10.90.0.2
+    image: tokencrate/agent-pi:1.7.0-node26.13.1-trixie-slim-<FEATURES_TAG>
+    init: true
+    mem_limit: 8g
+    networks:
+    - session
+    pids_limit: '512'
+    profiles:
+    - agent-pi
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    - seccomp=<ROOT>/services/agents/seccomp.json
+    stdin_open: true
+    tmpfs:
+    - /tmp:rw,exec,nosuid,nodev,mode=1777,size=1g
+    - /run/tokencrate:rw,nosuid,nodev,mode=1777,size=64m
+    - /home/agent:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+    - /home/agent/.pi:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+    - /home/agent/.pi/agent:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+    tty: true
+    user: <HOST_UID>:<HOST_GID>
+    userns_mode: keep-id:uid=<HOST_UID>,gid=<HOST_GID>
+    volumes:
+    - source: <TEST_ROOT>/project
+      target: <TEST_ROOT>/project
+      type: bind
+    - source: <TEST_ROOT>/agent-home/.pi/agent/sessions
+      target: /home/agent/.pi/agent/sessions
+      type: bind
+    - read_only: true
+      source: <ROOT>/config/agents/pi
+      target: /etc/tokencrate/agent
+      type: bind
+    - read_only: true
+      source: <ROOT>/build/agents/pi/models.json
+      target: /etc/tokencrate/agent-generated/models.json
+      type: bind
+    - read_only: true
+      source: <TEST_ROOT>/skills
+      target: /opt/tokencrate/skills
+      type: bind
+    - read_only: true
+      source: <TEST_ROOT>/local-skills
+      target: /opt/tokencrate/skills-local
+      type: bind
+    working_dir: <TEST_ROOT>/project
+  agent-ui:
+    build:
+      args:
+      - NODE_TAG=26.13.1-trixie-slim
+      - NODE_DIGEST=abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+      - PI_VERSION=1.7.0
+      context: <ROOT>
+      dockerfile: build/agents/pi/<FEATURES_TAG>/Dockerfile
+      target: agent
+    cap_drop:
+    - ALL
+    command:
+    - tokencrate-ui
+    environment:
+      GIT_AUTHOR_EMAIL: ''
+      GIT_AUTHOR_NAME: ''
+      GIT_COMMITTER_EMAIL: ''
+      GIT_COMMITTER_NAME: ''
+      HOME: /home/agent
+      TOKENCRATE_AGENT: pi
+      TOKENCRATE_JUDGE_TIMEOUT_MS: '5000'
+      TOKENCRATE_JUDGE_URL: http://judge:8080
+      TOKENCRATE_PROFILE: ''
+      TOKENCRATE_PROJECT_DIR: <TEST_ROOT>/project
+      TOKENCRATE_SKILLS: ''
+      TOKENCRATE_UI_PORT: ''
+      UMASK: '0002'
+      XDG_CACHE_HOME: /tmp/cache
+      XDG_CONFIG_HOME: /home/agent/.config
+      XDG_STATE_HOME: /home/agent/.local/state
+      npm_config_cache: /tmp/npm
+    image: tokencrate/agent-pi:1.7.0-node26.13.1-trixie-slim-<FEATURES_TAG>
+    init: true
+    labels:
+      io.tokencrate.ui: ''
+    mem_limit: 8g
+    networks:
+    - ui
+    - session
+    pids_limit: '512'
+    profiles:
+    - ui
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    - seccomp=<ROOT>/services/agents/seccomp.json
+    stdin_open: true
+    tmpfs:
+    - /tmp:rw,exec,nosuid,nodev,mode=1777,size=1g
+    - /run/tokencrate:rw,nosuid,nodev,mode=1777,size=64m
+    - /home/agent:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+    - /home/agent/.pi:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+    - /home/agent/.pi/agent:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+    tty: true
+    user: <HOST_UID>:<HOST_GID>
+    userns_mode: keep-id:uid=<HOST_UID>,gid=<HOST_GID>
+    volumes:
+    - source: <TEST_ROOT>/project
+      target: <TEST_ROOT>/project
+      type: bind
+    - source: <TEST_ROOT>/agent-home/.pi/agent/sessions
+      target: /home/agent/.pi/agent/sessions
+      type: bind
+    - read_only: true
+      source: <ROOT>/config/agents/pi
+      target: /etc/tokencrate/agent
+      type: bind
+    - read_only: true
+      source: <ROOT>/build/agents/pi/models.json
+      target: /etc/tokencrate/agent-generated/models.json
+      type: bind
+    - read_only: true
+      source: <TEST_ROOT>/skills
+      target: /opt/tokencrate/skills
+      type: bind
+    - read_only: true
+      source: <TEST_ROOT>/local-skills
+      target: /opt/tokencrate/skills-local
+      type: bind
+    - source: <TEST_ROOT>/agent-home/.ui-state
+      target: /home/agent/.ui-state
+      type: bind
+    working_dir: <TEST_ROOT>/project
+  llama:
+    build:
+      args:
+      - LLAMA_CPP_TAG=server-b12826
+      - LLAMA_CPP_DIGEST=472fde764c6c0d48d76f6563aeef68fedb7bb3514b2e2b5b71997cae26412ccb
+      - LLAMA_CPP_TAG=server-cuda13-b12826
+      - LLAMA_CPP_DIGEST=2047aa53a876065142e92e9f00365192e20ffab09c42932c932cabc9528ae603
+      context: <ROOT>
+      dockerfile: services/llama/Dockerfile
+    cap_drop:
+    - ALL
+    depends_on:
+      llama-forward:
+        condition: service_started
+    devices:
+    - nvidia.com/gpu=all
+    environment:
+      CUDA_CACHE_PATH: /tmp/cuda-cache
+      HOME: /tmp
+      LLAMA_ARG_CORS_ORIGINS: localhost
+      LLAMA_ARG_OFFLINE: '1'
+      LLAMA_CACHE: /tmp/llama-cache
+      NVIDIA_DRIVER_CAPABILITIES: compute,utility
+      NVIDIA_TF32_OVERRIDE: '0'
+      NVIDIA_VISIBLE_DEVICES: void
+    image: tokencrate/llama:server-cuda13-b12826
+    init: true
+    labels:
+      io.tokencrate.config-sha256: ''
+    networks:
+    - model
+    - agents
+    - ui
+    pids_limit: '1024'
+    read_only: true
+    restart: 'no'
+    security_opt:
+    - no-new-privileges:true
+    stop_grace_period: 60s
+    tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777,size=2g
+    user: <HOST_UID>:<HOST_GID>
+    userns_mode: keep-id:uid=<HOST_UID>,gid=<HOST_GID>
+    volumes:
+    - read_only: true
+      source: <TEST_ROOT>/models
+      target: /models
+      type: bind
+    - read_only: true
+      source: ./build/models.ini
+      target: /etc/tokencrate/models.ini
+      type: bind
+    - read_only: true
+      source: ./config/chat-templates
+      target: /etc/tokencrate/chat-templates
+      type: bind
+    - read_only: true
+      source: ./config/llama/ui-config.json
+      target: /etc/tokencrate/ui-config.json
+      type: bind
+  llama-forward:
+    cap_drop:
+    - ALL
+    command:
+    - node
+    - /etc/tokencrate/port-forward.js
+    environment:
+      HOME: /tmp
+      TOKENCRATE_PUBLISH: '8080'
+      TOKENCRATE_PUBLISH_TARGET: llama
+    image: docker.io/library/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+    init: true
+    networks:
+    - default
+    - model
+    pids_limit: 64
+    ports:
+    - 127.0.0.1:4207:8080
+    read_only: true
+    restart: 'no'
+    security_opt:
+    - no-new-privileges:true
+    sysctls:
+    - net.ipv4.ip_forward=0
+    tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777,size=16m
+    user: <HOST_UID>:<HOST_GID>
+    userns_mode: keep-id:uid=<HOST_UID>,gid=<HOST_GID>
+    volumes:
+    - read_only: true
+      source: <ROOT>/services/agents/port-forward.js
+      target: /etc/tokencrate/port-forward.js
+      type: bind
+  ui-forward:
+    cap_drop:
+    - ALL
+    command:
+    - node
+    - /etc/tokencrate/ui-forward.js
+    - tokencrate-ui-
+    - '0'
+    - '8080'
+    - '0'
+    environment:
+      HOME: /tmp
+    image: docker.io/library/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+    init: true
+    labels:
+      io.tokencrate.ui: ''
+    networks:
+    - ui-publish
+    - ui
+    pids_limit: 64
+    ports:
+    - 127.0.0.1:0:8080
+    profiles:
+    - ui
+    read_only: true
+    security_opt:
+    - no-new-privileges:true
+    tmpfs:
+    - /tmp:rw,nosuid,nodev,mode=1777,size=16m
+    user: <HOST_UID>:<HOST_GID>
+    userns_mode: keep-id:uid=<HOST_UID>,gid=<HOST_GID>
+    volumes:
+    - read_only: true
+      source: <ROOT>/services/agents/ui-forward.js
+      target: /etc/tokencrate/ui-forward.js
+      type: bind
+x-agent-build:
+  args:
+    NODE_DIGEST: abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+    NODE_TAG: 26.13.1-trixie-slim
+    PI_VERSION: 1.7.0
+  context: .
+x-agent-common:
+  cap_drop:
+  - ALL
+  init: true
+  mem_limit: 8g
+  networks:
+  - agents
+  pids_limit: '512'
+  read_only: true
+  security_opt:
+  - no-new-privileges:true
+  - seccomp=<ROOT>/services/agents/seccomp.json
+  stdin_open: true
+  tmpfs:
+  - /tmp:rw,exec,nosuid,nodev,mode=1777,size=1g
+  - /run/tokencrate:rw,nosuid,nodev,mode=1777,size=64m
+  - /home/agent:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+  tty: true
+  user: <HOST_UID>:<HOST_GID>
+  working_dir: <TEST_ROOT>/project
+x-agent-environment:
+  GIT_AUTHOR_EMAIL: ''
+  GIT_AUTHOR_NAME: ''
+  GIT_COMMITTER_EMAIL: ''
+  GIT_COMMITTER_NAME: ''
+  HOME: /home/agent
+  TOKENCRATE_JUDGE_TIMEOUT_MS: '5000'
+  TOKENCRATE_JUDGE_URL: http://judge:8080
+  TOKENCRATE_PROFILE: ''
+  TOKENCRATE_PROJECT_DIR: <TEST_ROOT>/project
+  TOKENCRATE_SKILLS: ''
+  UMASK: '0002'
+  XDG_CACHE_HOME: /tmp/cache
+  XDG_CONFIG_HOME: /home/agent/.config
+  XDG_STATE_HOME: /home/agent/.local/state
+  npm_config_cache: /tmp/npm
+x-agent-mounts:
+  local-skills:
+    read_only: true
+    source: <TEST_ROOT>/local-skills
+    target: /opt/tokencrate/skills-local
+    type: bind
+  project:
+    source: <TEST_ROOT>/project
+    target: <TEST_ROOT>/project
+    type: bind
+  skills:
+    read_only: true
+    source: <TEST_ROOT>/skills
+    target: /opt/tokencrate/skills
+    type: bind
+x-agent-pi-image:
+  build:
+    args:
+    - NODE_TAG=26.13.1-trixie-slim
+    - NODE_DIGEST=abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+    - PI_VERSION=1.7.0
+    context: .
+    dockerfile: build/agents/pi/<FEATURES_TAG>/Dockerfile
+    target: agent
+  image: tokencrate/agent-pi:1.7.0-node26.13.1-trixie-slim-<FEATURES_TAG>
+x-agent-pi-tmpfs:
+- /tmp:rw,exec,nosuid,nodev,mode=1777,size=1g
+- /run/tokencrate:rw,nosuid,nodev,mode=1777,size=64m
+- /home/agent:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+- /home/agent/.pi:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+- /home/agent/.pi/agent:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+x-agent-pi-volumes:
+- source: <TEST_ROOT>/project
+  target: <TEST_ROOT>/project
+  type: bind
+- source: <TEST_ROOT>/agent-home/.pi/agent/sessions
+  target: /home/agent/.pi/agent/sessions
+  type: bind
+- read_only: true
+  source: <ROOT>/config/agents/pi
+  target: /etc/tokencrate/agent
+  type: bind
+- read_only: true
+  source: <ROOT>/build/agents/pi/models.json
+  target: /etc/tokencrate/agent-generated/models.json
+  type: bind
+- read_only: true
+  source: <TEST_ROOT>/skills
+  target: /opt/tokencrate/skills
+  type: bind
+- read_only: true
+  source: <TEST_ROOT>/local-skills
+  target: /opt/tokencrate/skills-local
+  type: bind
+x-hardened:
+  cap_drop:
+  - ALL
+  init: true
+  read_only: true
+  security_opt:
+  - no-new-privileges:true
+  user: <HOST_UID>:<HOST_GID>
+x-keep-id:
+  userns_mode: keep-id:uid=<HOST_UID>,gid=<HOST_GID>
+x-port-forward:
+  cap_drop:
+  - ALL
+  command:
+  - node
+  - /etc/tokencrate/port-forward.js
+  image: docker.io/library/node:26.13.1-trixie-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5
+  init: true
+  pids_limit: 64
+  read_only: true
+  security_opt:
+  - no-new-privileges:true
+  sysctls:
+  - net.ipv4.ip_forward=0
+  tmpfs:
+  - /tmp:rw,nosuid,nodev,mode=1777,size=16m
+  user: <HOST_UID>:<HOST_GID>
+  volumes:
+  - read_only: true
+    source: <ROOT>/services/agents/port-forward.js
+    target: /etc/tokencrate/port-forward.js
+    type: bind
+
