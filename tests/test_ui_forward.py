@@ -8,7 +8,9 @@ import http.client
 import http.server
 import shutil
 import socket
+import socketserver
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -67,6 +69,16 @@ class Target(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+class SocketServer(http.server.ThreadingHTTPServer):
+    """The same stand-in on a Unix socket."""
+
+    address_family = socket.AF_UNIX
+
+    def server_bind(self) -> None:
+        # HTTPServer's own reads a host and a port from the address.
+        socketserver.TCPServer.server_bind(self)
+
+
 def wait_for_port(port: int, timeout: float = 10) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -82,24 +94,22 @@ def wait_for_port(port: int, timeout: float = 10) -> None:
 class ForwarderTests(unittest.TestCase):
     published_port: int | None = None
 
+    def start_target(self) -> list[str]:
+        """Bind the stand-in and return the forwarder's arguments for it."""
+        port = free_port()
+        self.target = http.server.ThreadingHTTPServer(("127.0.0.1", port), Target)
+        return ["127.0.0.1", str(port)]
+
     def setUp(self) -> None:
-        self.target_port = free_port()
+        target = self.start_target()
         self.listen_port = free_port()
         self.published_port = self.published_port or self.listen_port
-        self.target = http.server.ThreadingHTTPServer(("127.0.0.1", self.target_port), Target)
         self.target.stream_closed = threading.Event()
-        threading.Thread(target=self.target.serve_forever, daemon=True).start()
+        threading.Thread(target=self.target.serve_forever, args=(0.02,), daemon=True).start()
         self.addCleanup(self.target.server_close)
         self.addCleanup(self.target.shutdown)
         self.forwarder = subprocess.Popen(
-            [
-                "node",
-                str(FORWARDER),
-                "127.0.0.1",
-                str(self.target_port),
-                str(self.listen_port),
-                str(self.published_port),
-            ],
+            ["node", str(FORWARDER), *target, str(self.listen_port), str(self.published_port)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
@@ -260,6 +270,15 @@ class ForwarderTests(unittest.TestCase):
 class Port80ForwarderTests(ForwarderTests):
     # Published authority and actual listener are independent; no privileged bind.
     published_port = 80
+
+
+class SocketTargetTests(ForwarderTests):
+    def start_target(self) -> list[str]:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = f"{directory.name}/ui.sock"
+        self.target = SocketServer(path, Target)
+        return [path]
 
 
 if __name__ == "__main__":
