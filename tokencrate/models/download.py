@@ -126,7 +126,7 @@ def fetch(selected: list[Weights], models_root: Path, token: str | None) -> None
                 )
             pending.append(pending_file(model_file, destination))
     if not pending:
-        print("All selected model files are ready.")
+        print("The selected weights are ready.")
         return
 
     require_free_space(models_root, pending)
@@ -170,7 +170,7 @@ def fetch(selected: list[Weights], models_root: Path, token: str | None) -> None
             write_stamp(destination, model_file.sha256)
         remove_staging_directory(staging, staging_root)
         print(f"installed: {model_file.destination}")
-    print("Selected weights are ready. Render profiles and restart with: bash bin/tokencrate up")
+    print("The selected weights are ready.")
 
 
 def status(selected: list[Weights], models_root: Path, *, verify: bool = False) -> int:

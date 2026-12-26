@@ -276,8 +276,9 @@ class InitAndListingTests(unittest.TestCase):
 
     def test_init_creates_a_private_env_from_the_example(self) -> None:
         settings = self.settings()
-        with mock.patch("builtins.print"):
+        with mock.patch("builtins.print") as said:
             runtime.init_project(settings)
+        self.assertIn("copy its line from .env.example into .env", said.call_args.args[0])
         env_file = self.scratch.root / ".env"
         # Comments only: every default stays in .env.example, so a line is
         # copied only to change it and nothing is frozen at its old default.
@@ -550,15 +551,20 @@ class StackTests(unittest.TestCase):
         sessions = self.scratch.root / "build" / "sessions" / "ui-pi-web.private"
         sessions.mkdir(parents=True)
         self.fake.forget_calls()
-        runtime.stop_stack(engine)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            runtime.stop_stack(engine)
         removed = [call[-1].removeprefix("id-") for call in self.fake.calls("rm")]
         self.assertEqual(set(removed[:2]), {"tokencrate-ui-pi-web", "tokencrate-ui-forward-pi-web"})
         self.assertEqual(set(self.fake.containers()), {"other-llama"})
         self.assertEqual(set(self.fake.volumes()), {"other-model"})
         self.assertEqual(self.fake.networks(), {})
         self.assertFalse(sessions.parent.exists())
-        # Nothing left: a second `down` is quiet.
-        runtime.stop_stack(engine)
+        # What went is named; a second `down` says that nothing is left.
+        printed = output.getvalue()
+        self.assertTrue(printed.startswith("Removed tokencrate-ui-") and "tokencrate-llama" in printed, printed)
+        with mock.patch("builtins.print") as said:
+            runtime.stop_stack(engine)
+        said.assert_called_once_with("No containers to remove.")
 
     def test_down_waits_for_the_starts_of_up_but_not_for_its_build(self) -> None:
         # A `down` during the image build, which may take long, goes first;

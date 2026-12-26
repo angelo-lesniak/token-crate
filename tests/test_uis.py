@@ -60,7 +60,7 @@ class PortTests(UiTestCase):
         with patch.object(self.engine, "require_port") as require:
             for ports, message in (
                 ((publish.Port(4224, 5000),), "names host port 4224, which the UI itself publishes"),
-                ((publish.Port(9000, 8504),), "names the UI daemon's port 8504, which only its forwarder publishes"),
+                ((publish.Port(9000, 8504),), "names the UI daemon's port 8504, which ui publishes itself"),
             ):
                 with self.subTest(ports=ports), self.assertRaisesRegex(TokenCrateError, message):
                     uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project), ports=ports)
@@ -249,8 +249,8 @@ class CommandTests(UiTestCase):
         self.assertEqual(
             self.output(uis.print_status).splitlines(),
             [
-                "UI other: forwarder missing project=unknown",
-                "UI pi-web: forwarder running http://127.0.0.1:4224/ project=unknown",
+                "UI other: no port container project=unknown",
+                "UI pi-web: port container running http://127.0.0.1:4224/ project=unknown",
             ],
         )
         # The forwarder of a UI that ended still runs, and nothing answers.

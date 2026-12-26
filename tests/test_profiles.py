@@ -168,13 +168,10 @@ class ProfileTests(unittest.TestCase):
         for name in LOADABLE_PROFILES:
             self.assertTrue(records[name].loadable, name)
             self.assertEqual(records[name].missing, [], name)
-            self.assertIn(f"{name}: loadable\n", stdout)
         for name in GATED_PROFILES:
             self.assertEqual((records[name].loadable, records[name].wait), (False, WAITS[name]))
-            self.assertIn(f"{name}: {WAITS[name]}\n", stdout)
-        self.assertIn(
-            f"Rendered {len(LOADABLE_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into {output}.\n", stdout
-        )
+        self.assertEqual(stdout.splitlines()[0], f"Profiles that can load: {', '.join(LOADABLE_PROFILES)}.")
+        self.assertTrue(stdout.splitlines()[1].startswith(f"{len(GATED_PROFILES)} more wait for a download"), stdout)
         self.assertEqual(profiles.rendered_model_ids(output), set(LOADABLE_PROFILES))
         # The MTP variants differ from the 160K profile in a few keys: the f16
         # one in the KV cache type, the uncensored one in the
@@ -303,8 +300,12 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(states["qwen3.8-27b-q4-mtp-2x128k"].loadable)
         self.assertEqual(states["qwen3.8-27b-q4-mtp-2x128k"].missing, [QWEN_Q4_WEIGHTS, QWEN_Q4_PROJECTOR])
         self.assertTrue(states["gpt-oss-20b-2x128k"].loadable)
-        self.assertIn(f"qwen3.8-27b-q4-mtp-2x128k: skipped (missing {QWEN_Q4_WEIGHTS}, {QWEN_Q4_PROJECTOR})", stdout)
-        self.assertIn(f"Rendered {len(GPT_OSS_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into", stdout)
+        waiting = len(SHIPPED_PROFILES) - len(GPT_OSS_PROFILES)
+        self.assertEqual(
+            stdout,
+            f"Profiles that can load: {', '.join(GPT_OSS_PROFILES)}.\n{waiting} more wait for a download of their "
+            "weights or a newer llama.cpp build (bash bin/tokencrate profiles list).\n",
+        )
         self.assertEqual(profiles.rendered_model_ids(output), set(GPT_OSS_PROFILES))
         pi_models = read_json(output / "agents" / "pi" / "models.json")
         self.assertEqual([model["id"] for model in pi_models["providers"]["tokencrate"]["models"]], GPT_OSS_PROFILES)
@@ -332,14 +333,13 @@ class ProfileTests(unittest.TestCase):
             expected = ["text", "image"] if name in ("default", "stated") else ["text"]
             self.assertEqual(entries[name]["input"], expected, name)
         # Only a profile that loads the projector waits for its file.
-        rendered, stdout, _ = self.render(
+        rendered, _, _ = self.render(
             self.config_with_cases(default=PROFILE_HEAD, text=cases["text"]), models=[QWEN_Q4_WEIGHTS]
         )
         states = {item.profile.name: item for item in rendered}
         self.assertEqual(states["default"].missing, [QWEN_Q4_PROJECTOR])
         self.assertTrue(states["text"].loadable)
         self.assertTrue(states["qwen3.8-27b-q4-mtp-3x56k"].loadable)
-        self.assertIn(f"default: skipped (missing {QWEN_Q4_PROJECTOR})", stdout)
         self.profile_error(gpt + "mmproj = true\n", 'mmproj needs weights with a file of role = "mmproj"')
         self.profile_error(PROFILE_HEAD + 'mmproj = "yes"\n', "mmproj must be true or false")
         self.profile_error(PROFILE_HEAD + '[server.extra]\nmmproj = "/models/x.gguf"\n', "cannot set mmproj")
@@ -460,15 +460,10 @@ class ProfileTests(unittest.TestCase):
         # child server on an unknown architecture.
         wait = "waits for an unreleased llama.cpp build (pinned: b10920)"
         config_dir = self.gated_config("unreleased")
-        rendered, stdout, output = self.render(config_dir)
+        rendered, _, output = self.render(config_dir)
         states = {item.profile.name: item for item in rendered}
         self.assertEqual((states["gpt-oss-20b-2x128k"].loadable, states["gpt-oss-20b-2x128k"].wait), (False, wait))
         self.assertTrue(states["qwen3.8-27b-q4-mtp-2x128k"].loadable)
-        self.assertIn(f"gpt-oss-20b-2x128k: {wait}\n", stdout)
-        self.assertIn(
-            f"Rendered {len(LOADABLE_PROFILES) - len(GPT_OSS_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into",
-            stdout,
-        )
         self.assertNotIn("gpt-oss-20b-2x128k", profiles.rendered_model_ids(output))
         pi_models = read_json(output / "agents" / "pi" / "models.json")
         self.assertNotIn(
@@ -483,15 +478,14 @@ class ProfileTests(unittest.TestCase):
             self.render(config_dir, default_profile="gpt-oss-20b-2x128k")
         self.assertEqual(
             str(caught.exception),
-            f"profile gpt-oss-20b-2x128k {wait}; bash bin/tokencrate profiles list shows the loadable ones",
+            f"profile gpt-oss-20b-2x128k {wait}; bash bin/tokencrate profiles list shows the others",
         )
         # A build number gates until the pin reaches it.
         gpt_oss = models.catalog(self.gated_config("b10921"))["gpt-oss-20b-mxfp4"]
         self.assertEqual(profiles.build_wait(gpt_oss, 10920), "waits for llama.cpp build b10921 (pinned: b10920)")
         self.assertEqual(profiles.build_wait(gpt_oss, 10921), "")
-        rendered, stdout, _ = self.render(self.gated_config("b10920"))
+        rendered, _, _ = self.render(self.gated_config("b10920"))
         self.assertTrue({item.profile.name: item for item in rendered}["gpt-oss-20b-2x128k"].loadable)
-        self.assertIn(f"Rendered {len(LOADABLE_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into", stdout)
         self.assertEqual(profiles.build_wait(self.weights_catalog["gpt-oss-20b-mxfp4"], 1), "")
 
     def test_load_rejects_a_missing_chat_template(self):
@@ -531,9 +525,7 @@ class ProfileTests(unittest.TestCase):
         # run tools, proxy MCP servers, or spell a typed key, and not an
         # option the list does not know.
         for key in ("host", "m", "api-key", "ctx-size", "hf-repo", "docker-repo", "rpc", "tools", "agent", "min-p"):
-            self.profile_error(
-                head + f'[server.extra]\n{key} = "x"\n', f"cannot set {key}; the renderer passes through"
-            )
+            self.profile_error(head + f'[server.extra]\n{key} = "x"\n', f"cannot set {key}; it takes only")
         self.profile_error(
             head.replace('flash_attn = "auto"', 'flash_attn = "off"').replace(
                 'cache_type_v = "f16"', 'cache_type_v = "q8_0"'

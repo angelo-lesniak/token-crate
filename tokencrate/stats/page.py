@@ -259,12 +259,12 @@ def verdict(sessions: list[Session], slots: dict[str, int], loaded: str | None, 
         if down:
             text = "Model server not reachable; "
         elif loaded:
-            text = f"<b>{html_text.escape(loaded)}</b> is loaded but not in the rendered model list; "
+            text = f"<b>{html_text.escape(loaded)}</b> is loaded, but is not a profile the last up prepared; "
         else:
             text = "No profile loaded; "
         return (
             f'<p class="verdict" id="verdict" data-status="none"{judged}><span class="dot" aria-hidden="true"></span>'
-            f"{text}the Profile fit table judges every rendered profile.</p>"
+            f"{text}the Profile fit table judges every profile that can load.</p>"
         )
     over, _, fits = fit_verdict(sessions, slots[loaded])
     total = sum(len(session.requests) for session in sessions)

@@ -196,8 +196,7 @@ def resolve(argv: list[str]) -> tuple[Command, list[str]]:
     word = argv[0]
     family = [entry for entry in COMMANDS if entry.family == word]
     if not family:
-        sys.stderr.write(USAGE)
-        raise TokenCrateError(f"unknown command: {word}")
+        raise TokenCrateError(f"unknown command: {word} (run: bash bin/tokencrate help)")
     subcommand = BY_NAME.get(" ".join(argv[:2]))
     if subcommand is not None and not subcommand.selector:
         return subcommand, argv[2:]
@@ -313,7 +312,7 @@ def run_probe(context: Context, kind: str, selected: list[str], options: Options
     engine = engines.detect(settings)
     configuration = context.configuration
     # The profile is judged before the stack is asked for, so a name that does
-    # not exist is that message and not "the llama container is not running".
+    # not exist is that message and not "the model server is not running".
     selected = selected or [session.chosen_profile(settings, "")]
     for name in selected:
         configuration.require(name)
@@ -454,7 +453,7 @@ def cmd_logs(context: Context, _options: Options, _names: list[str]) -> int:
     engine = engines.detect(context.settings)
     llama = engine.container("llama")
     if llama is None:
-        raise TokenCrateError("there is no llama container (run: bash bin/tokencrate up)")
+        raise TokenCrateError("the model server has no container (run: bash bin/tokencrate up)")
     return engine.command("logs", "--follow", llama["Id"], check=False).returncode
 
 
@@ -636,7 +635,10 @@ def cmd_weights_list(context: Context, _options: Options, _names: list[str]) -> 
 
 
 def cmd_weights(action: str, context: Context, options: Options, names: list[str]) -> int:
-    return run_weights(context.settings, action, names, verify="--verify" in options)
+    status = run_weights(context.settings, action, names, verify="--verify" in options)
+    if action == "fetch":
+        print("Start the model server with them: bash bin/tokencrate up")
+    return status
 
 
 def cmd_weights_draft(context: Context, _options: Options, names: list[str]) -> None:
@@ -650,7 +652,7 @@ def cmd_profiles_list(context: Context, _options: Options, _names: list[str]) ->
         marks = profile.requirement_text() + (f"; {wait}" if wait else "")
         print(f"{profile.name} [{profile.weights}] {marks} - {profile.description}")
     default = context.settings.default_profile or "unset"
-    print(f"Selected by LLM_DEFAULT_PROFILE ({default}) or --profile; a waiting profile stays out of the router.")
+    print(f"Selected by LLM_DEFAULT_PROFILE ({default}) or --profile; a waiting profile cannot be loaded yet.")
 
 
 def cmd_profiles_check(context: Context, _options: Options, _names: list[str]) -> None:
@@ -742,26 +744,32 @@ COMMANDS = (
     Command(
         "doctor",
         "[--profile id]",
-        "Check the host (engine, GPU, CDI, memory, directories, port) before starting.",
+        "Check the host (engine, device, memory, directories, port) before starting.",
         {"--profile": PROFILE},
         cmd_doctor,
     ),
     Command(
         "up",
         "[--weights names] [--timeout seconds]",
-        "Check the host, fetch named weights, render profiles, build the image if needed, and start llama-server.",
+        "Check the host, download the named weights, build the image if needed, and start the model server.",
         {"--weights": WEIGHTS, "--timeout": POSITIVE},
         cmd_up,
     ),
     Command(
         "down",
         "",
-        "Stop and remove the model, terminal agents, browser UIs, and their volumes and networks.",
+        "Stop and remove the model server, every session and browser UI, and their volumes and networks.",
         {},
         cmd_down,
     ),
-    Command("status", "", "Show the service state and the load state of every rendered profile.", {}, cmd_status),
-    Command("logs", "", "Follow the llama container logs.", {}, cmd_logs),
+    Command(
+        "status",
+        "",
+        "Show the containers, browser UIs, published ports, and the load state of each profile.",
+        {},
+        cmd_status,
+    ),
+    Command("logs", "", "Follow the logs of the model server.", {}, cmd_logs),
     Command(
         "smoke",
         "[--profile id] [--basic]",
@@ -775,7 +783,7 @@ COMMANDS = (
         "pi [--profile id] [--stack name] [--features names] [--ui name] "
         "[--skills names] [--skill-sets names] [--egress report|<allowlists,features,hosts>] "
         "[--publish ports]",
-        "Prove from inside an agent container what is reachable: only the model, or with --egress also the routes out "
+        "Prove from inside a session's container what it reaches: only the model, or with --egress also the hosts "
         "it names; --publish also proves the host reaches those ports on 127.0.0.1 alone.",
         {
             "--agent": AGENT,
@@ -800,7 +808,7 @@ COMMANDS = (
     Command(
         "stats",
         "[--since when]",
-        "Summarize token usage and context sizes from the retained agent transcripts and save a report.",
+        "Summarize token usage and context sizes from the saved session transcripts and save a report.",
         {"--since": SINCE},
         cmd_stats,
     ),
@@ -814,8 +822,8 @@ COMMANDS = (
     Command(
         "transcripts",
         "[--dir path] [--since when] [--follow]",
-        "Print the retained agent transcripts, one line per prompt, answer, tool call, and failure; "
-        "--follow keeps printing what the agents write (Ctrl-C stops it).",
+        "Print the saved session transcripts, one line per prompt, answer, tool call, and failure; "
+        "--follow keeps printing what the sessions write (Ctrl-C stops it).",
         {"--dir": DIRECTORY, "--since": SINCE, "--follow": SWITCH},
         cmd_transcripts,
     ),
@@ -825,10 +833,11 @@ COMMANDS = (
         "[--dir path] [--egress report|<allowlists,features,hosts>] "
         "[--cloud [report|<allowlists,features,hosts>]] [--memory project|global] "
         "[--publish ports] [-- args]",
-        "Open a coding agent in the current (or named) project directory; --egress names the hosts it reaches; "
-        "--cloud mounts LLM_CLOUD_KEYS_FILE; "
+        "Open pi in the current (or named) project directory; --egress names the hosts it reaches; "
+        "--cloud does too, and gives it the keys of LLM_CLOUD_KEYS_FILE that those allowlists name; "
         "--memory keeps the memory feature's store for the project or for all projects; "
-        "--publish publishes ports of the session on 127.0.0.1.",
+        "--publish publishes ports of the session on 127.0.0.1; "
+        "-- passes the rest to pi (-- --continue reopens the last session of the project).",
         {
             "--profile": PROFILE,
             "--stack": STACK,
@@ -845,7 +854,7 @@ COMMANDS = (
         cmd_agent,
         arguments=(1, 1),
     ),
-    Command("features list", "", "List the features that can be rendered into the pi image.", {}, cmd_features_list),
+    Command("features list", "", "List the features that can be built into the pi image.", {}, cmd_features_list),
     Command(
         "allowlists list",
         "",
@@ -867,8 +876,7 @@ COMMANDS = (
         "<name> [--profile id] [--stack name] [--features names] [--skills names] [--skill-sets names] [--dir path] "
         "[--port port] [--egress report|<allowlists,features,hosts>] "
         "[--cloud [report|<allowlists,features,hosts>]] [--publish ports]",
-        "Start a browser UI for pi in the background; --cloud mounts LLM_CLOUD_KEYS_FILE into it; "
-        "--publish publishes more of its ports on 127.0.0.1.",
+        "Start a browser UI for pi in the background; --egress, --cloud, and --publish work as for agent.",
         {
             "--profile": PROFILE,
             "--stack": STACK,
@@ -904,7 +912,7 @@ COMMANDS = (
     Command(
         "display view",
         "[--container name] [--display :n] [--port port]",
-        "Show an agent container's virtual display to VNC viewers on loopback, view-only (Ctrl-C stops it).",
+        "Show a session's virtual display to VNC viewers on loopback, view-only (Ctrl-C stops it).",
         {"--container": CONTAINER, "--display": DISPLAY, "--port": PORT},
         cmd_display_view,
     ),
@@ -937,7 +945,7 @@ COMMANDS = (
     Command(
         "profiles check",
         "",
-        "Validate every profile and weights manifest; up renders them into build/.",
+        "Validate every profile and weights manifest; nothing is written.",
         {},
         cmd_profiles_check,
     ),
@@ -980,7 +988,8 @@ BY_NAME = {command.name: command for command in COMMANDS}
 FAMILIES = {command.family for command in COMMANDS}
 
 USAGE = (
-    "TokenCrate - pinned local-LLM and coding-agent containers for Docker and Podman\n\nUsage:\n"
+    "TokenCrate - a coding agent on your own model, in a container that keeps it off the rest of your machine"
+    "\n\nUsage:\n"
     + "".join(f"  {command.usage}\n      {command.summary}\n" for command in COMMANDS)
     + "\nSet CONTAINER_ENGINE=docker or CONTAINER_ENGINE=podman to override detection.\n"
 )

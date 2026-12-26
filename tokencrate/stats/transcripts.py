@@ -280,7 +280,5 @@ def read_sessions(agents_dir: Path, selection: Filter | None = None) -> list[Ses
     if not sessions:
         if found:
             raise TokenCrateError(f"no agent transcripts match {selection.describe()} below {agents_dir}")
-        raise TokenCrateError(
-            f"no agent transcripts below {agents_dir}; they are retained once an agent session answered"
-        )
+        raise TokenCrateError(f"no agent transcripts below {agents_dir}; they are saved once a session answered")
     return sessions

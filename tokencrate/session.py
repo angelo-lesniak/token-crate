@@ -88,8 +88,8 @@ def cloud_keys_file(settings: Settings, project: Path) -> Path:
     path = settings.cloud_keys_file
     if not os.path.exists(path):
         raise TokenCrateError(
-            f"no cloud keys file at {path}; write one NAME=value line per provider key there "
-            "(.env.example describes it), or set LLM_CLOUD_KEYS_FILE"
+            f"no cloud keys file at {path}; copy the template cloud-keys.env.example there, "
+            "run chmod 600 on the copy, and fill in your provider's key"
         )
     return checked_key_file(settings, project, path, "the cloud keys file")
 
@@ -315,9 +315,8 @@ def require_session_ready(
         configuration.require(profile)
         if profile not in profiles.rendered_model_ids(settings.build_dir):
             raise TokenCrateError(
-                f"profile {profile} is not rendered as loadable; fetch its weights "
-                f"(bash bin/tokencrate weights fetch {configuration.find(profile).weights}) "
-                f"and run: bash bin/tokencrate up; or, {CLOUD_ONLY_HINT}"
+                f"profile {profile} is not ready; download its weights and start with: bash bin/tokencrate up "
+                f"--weights {configuration.find(profile).weights}; or, {CLOUD_ONLY_HINT}"
             )
     selection = resolve_skills(settings, request or SkillRequest(), selected)
     if settings.model_server:
@@ -326,7 +325,7 @@ def require_session_ready(
             raise TokenCrateError(f"{runtime.LLAMA_NOT_RUNNING}; or, {CLOUD_ONLY_HINT}")
         if label(llama, CONFIG_LABEL) != runtime.config_digest(settings):
             raise TokenCrateError(
-                "the running llama configuration differs from the rendered files; run: bash bin/tokencrate up"
+                "the model server runs an older configuration than the last up prepared; run: bash bin/tokencrate up"
             )
     return selection
 
@@ -607,8 +606,8 @@ def plan(
     if node and settings.uses("amd"):
         asking = ", ".join(entry.name for entry in selected if entry.render_node)
         warn(
-            f"{asking} shares the AMD GPU with a model service on amd: rendering and the model slow each other, "
-            "and the model's memory (GTT on an integrated GPU) leaves less for rendering."
+            f"{asking} shares the AMD GPU with the model server or the judge service: rendering and the model "
+            "slow each other, and the model's memory (GTT on an integrated GPU) leaves less for rendering."
         )
     selection = require_session_ready(settings, engine, configuration, profile, skill_request, selected)
     if not settings.model_server:

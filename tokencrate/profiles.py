@@ -238,9 +238,7 @@ def read_profile(path: Path, weights_catalog: dict) -> Profile:
         raise TokenCrateError(f"{context}: [server.extra] must be a table of llama-server options")
     for key, value in extra.items():
         if key not in EXTRA_KEYS:
-            raise TokenCrateError(
-                f"{context}: [server.extra] cannot set {key}; the renderer passes through {', '.join(EXTRA_KEYS)}"
-            )
+            raise TokenCrateError(f"{context}: [server.extra] cannot set {key}; it takes only {', '.join(EXTRA_KEYS)}")
         if not isinstance(value, (str, int, float, bool)):
             raise TokenCrateError(f"{context}: [server.extra] {key} must be a string, number, or boolean")
     for key in SAMPLING_KEYS:
@@ -389,7 +387,7 @@ class Configuration:
             raise TokenCrateError(f"unknown profile: {name} (run: bash bin/tokencrate profiles list)")
         wait = build_wait(self.weights_catalog[found.weights], self.pinned_build)
         if wait:
-            raise TokenCrateError(f"profile {name} {wait}; bash bin/tokencrate profiles list shows the loadable ones")
+            raise TokenCrateError(f"profile {name} {wait}; bash bin/tokencrate profiles list shows the others")
         return found
 
 
@@ -461,15 +459,13 @@ def agent_models(rendered: list[RenderedProfile]) -> list[dict]:
 
 
 def evaluate(configuration: Configuration, default_profile: str, models_root: Path | None) -> tuple[list, str]:
-    """Judge every profile, print one line each, and build the text of
-    models.ini, which is where a value the router would truncate is
-    refused; the caller decides whether to write it.
+    """Judge every profile and build the text of models.ini, which is where
+    a value the router would truncate is refused; the caller decides whether
+    to write it.
 
     A profile whose weights need a newer llama.cpp build than the pinned
-    one is reported as waiting and is not loadable. With a models_root, a
-    profile whose model files are missing below it is reported as skipped;
-    without one, no file is looked at and every other profile counts as
-    loadable."""
+    one is not loadable. With a models_root, neither is a profile whose model
+    files are missing below it; without one, no file is looked at."""
     weights_catalog, profiles = configuration.weights_catalog, configuration.profiles
     pinned_build = configuration.pinned_build
     if default_profile:
@@ -479,14 +475,6 @@ def evaluate(configuration: Configuration, default_profile: str, models_root: Pa
         wait = build_wait(weights_catalog[profile.weights], pinned_build)
         missing = [] if wait else missing_files(profile_files(profile, weights_catalog[profile.weights]), models_root)
         rendered.append(RenderedProfile(profile, not (wait or missing), missing, wait))
-    for item in rendered:
-        if item.wait:
-            state = item.wait
-        elif item.loadable:
-            state = "valid" if models_root is None else "loadable"
-        else:
-            state = f"skipped (missing {', '.join(item.missing)})"
-        print(f"{item.profile.name}: {state}")
     return rendered, build_config(rendered, weights_catalog, default_profile)
 
 
@@ -494,6 +482,8 @@ def validate(configuration: Configuration, *, default_profile: str) -> list[Rend
     """Judge the configuration and write nothing; model files are not looked
     at, so this needs no storage."""
     rendered, _ = evaluate(configuration, default_profile, None)
+    for item in rendered:
+        print(f"{item.profile.name}: {item.wait or 'valid'}")
     print(f"Validated {len(rendered)} profile(s) against {len(configuration.weights_catalog)} weights manifest(s).")
     return rendered
 
@@ -502,13 +492,18 @@ def render(
     configuration: Configuration, *, output_dir: Path, models_root: Path, default_profile: str
 ) -> list[RenderedProfile]:
     """Write models.ini and pi's model list for every profile whose
-    model files are present below models_root."""
+    model files are present below models_root, and name those profiles."""
     rendered, config = evaluate(configuration, default_profile, models_root)
     models_list = agent_models(rendered)
     write_atomic(output_dir / CONFIG_FILE_NAME, config)
     write_atomic(output_dir / PI_MODEL_LIST, json.dumps(pi_models_json(models_list), indent=2) + "\n")
-    loadable = sum(1 for item in rendered if item.loadable)
-    print(f"Rendered {loadable} of {len(rendered)} profile(s) into {output_dir}.")
+    loadable = [item.profile.name for item in rendered if item.loadable]
+    print(f"Profiles that can load: {', '.join(loadable) or 'none'}.")
+    if others := len(rendered) - len(loadable):
+        print(
+            f"{others} more wait for a download of their weights or a newer llama.cpp build "
+            "(bash bin/tokencrate profiles list)."
+        )
     return rendered
 
 

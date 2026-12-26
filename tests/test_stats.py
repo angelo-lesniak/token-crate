@@ -157,9 +157,9 @@ class StatsReportTests(unittest.TestCase):
         self.assertIn("| Context p50 | Context p90 | Context max | over 16K | over 32K | over 48K |", text)
         self.assertIn("| TTFT p50 ms | TTFT p90 ms | Duration p50 ms | Duration p90 ms |", text)
         self.assertIn("\n## Definitions\n\n- **Context**: one request as the server saw it", text)
-        self.assertIn("\n- **Slot**: the context one request may use on a rendered profile", text)
+        self.assertIn("\n- **Slot**: the context one request may use on a profile", text)
         # Without a rendered pi model list the fit table is its note.
-        self.assertIn("## Profile fit\n\nNo rendered profiles: `up` renders them", text)
+        self.assertIn("## Profile fit\n\nNo profiles yet: `bash bin/tokencrate up` prepares", text)
         # Requests: input and output are summed once per request; the context
         # columns are nearest-rank percentiles and the >16K/32K/48K shares.
         self.assertIn("| 6 | 25000 | 550 | 59% | 4000 | 19160 | 19160 | 50% | 0% | 0% |", text)

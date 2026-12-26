@@ -13,7 +13,7 @@ from pathlib import Path
 from . import TokenCrateError, devices, images, legacy, profiles, services
 from .agenthome import AGENTS
 from .containers import PROJECT_LABEL, SESSION_LABEL
-from .engine import Engine, label
+from .engine import Engine, label, name_of
 from .env import Settings
 from .localhttp import http_get, http_post
 
@@ -21,7 +21,7 @@ from .localhttp import http_get, http_post
 # loop under a restart policy; `removed`: the engine no longer knows it);
 # anything else is polled again until the timeout.
 STOPPED_STATES = ("exited", "dead", "stopped", "restarting", "removing", "removed")
-LLAMA_NOT_RUNNING = "the llama container is not running (run: bash bin/tokencrate up)"
+LLAMA_NOT_RUNNING = "the model server is not running (run: bash bin/tokencrate up)"
 # How many polls (two seconds apart) the default profile may still read
 # `unloaded` after this run's own load request before that counts as failed.
 LOAD_GRACE_POLLS = 3
@@ -48,7 +48,7 @@ def init_project(settings: Settings) -> None:
         print(f"Keeping existing {env_file}")
     env_file.chmod(0o600)
     prepare_host_directories(settings)
-    print("TokenCrate host directories are ready. Review .env before starting.")
+    print("The storage directories are ready. To change a setting, copy its line from .env.example into .env.")
 
 
 def prepare_host_directories(settings: Settings) -> None:
@@ -152,9 +152,9 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     default_profile = settings.default_profile
     if default_profile and default_profile not in {item.profile.name for item in rendered if item.loadable}:
         raise TokenCrateError(
-            f"the default profile {default_profile} is not loadable; download its weights "
-            f"(bash bin/tokencrate weights fetch {configuration.find(default_profile).weights}) "
-            "or set LLM_DEFAULT_PROFILE to a profile listed as loadable above"
+            f"the weights of the default profile {default_profile} are not downloaded; run: bash bin/tokencrate up "
+            f"--weights {configuration.find(default_profile).weights}; or set LLM_DEFAULT_PROFILE to a profile "
+            "that can load"
         )
     if settings.dashboard:
         prepare_metrics_directory(settings)
@@ -236,8 +236,9 @@ def project_roots(settings: Settings) -> list[Path]:
 def stop_stack(engine: Engine) -> None:
     """Remove every container, volume, and network of this project, whatever
     the settings say now, then the stack record, so the next `up` may
-    choose its engine."""
+    choose its engine; name the removed containers."""
     with engine.lock("down"):
+        old = legacy.containers(engine)
         legacy.remove(engine)
         # The sessions before the model services they use.
         owned = sorted(engine.containers(), key=lambda item: label(item, SESSION_LABEL) == "")
@@ -246,6 +247,8 @@ def stop_stack(engine: Engine) -> None:
         engine.remove_all("network")
         shutil.rmtree(engine.settings.build_dir / "sessions", ignore_errors=True)
         engine.forget_stack()
+    names = ", ".join(name_of(item) for item in (*old, *owned))
+    print(f"Removed {names}." if names else "No containers to remove.")
 
 
 def model_states(settings: Settings) -> dict[str, str] | None:

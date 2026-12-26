@@ -155,7 +155,7 @@ class CliTests(unittest.TestCase):
             "doctor", "--profile", "qwen3.8-27b-q4-mtp-2x128k", CONTAINER_ENGINE="podman", LLM_DEVICE="cpu"
         )
         self.assertIn("checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k", output)
-        self.assertIn("[ok] devices: llama on cpu; the NVIDIA checks are skipped", output)
+        self.assertIn("[ok] devices: model server on cpu; the NVIDIA checks are skipped", output)
         self.assertIn("podman version 6.1.0-fake", output)
         self.assertIn("Doctor completed with 0 failure(s)", output)
 
@@ -178,7 +178,7 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"gpt-oss-20b-2x128k: {wait}\n", validated)
         self.assertIn(VALIDATED, validated)
         checked = self.succeed("doctor", "--profile", "gpt-oss-20b-2x128k", CONTAINER_ENGINE="podman", LLM_DEVICE="cpu")
-        self.assertIn(f"[warn] profile gpt-oss-20b-2x128k {wait}; up leaves it out of the router", checked)
+        self.assertIn(f"[warn] profile gpt-oss-20b-2x128k {wait}; up leaves it out", checked)
         self.assertIn("Doctor completed with 0 failure(s) and 1 warning(s).", checked)
         # up refuses the gated default before the stack starts, and before
         # the download a weights argument asks for.
@@ -189,7 +189,7 @@ class CliTests(unittest.TestCase):
             self.assertNotIn("Downloading", refused.stdout + refused.stderr)
             self.assertNotIn("huggingface.co", refused.stdout + refused.stderr)
         # A session or a probe on the waiting profile names the wait, not a fetch.
-        named = f"profile gpt-oss-20b-2x128k {wait}; bash bin/tokencrate profiles list shows the loadable ones"
+        named = f"profile gpt-oss-20b-2x128k {wait}; bash bin/tokencrate profiles list shows the others"
         running = {"FAKE_ENGINE_LLAMA_RUNNING": "true"}
         self.expect_failure(named, "smoke", "--profile", "gpt-oss-20b-2x128k", **running)
         self.expect_failure(named, "bench", "--profiles", "gpt-oss-20b-2x128k", **running)
@@ -253,7 +253,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("[fail] nvidia-smi found no NVIDIA GPU", output)
         self.assertIn("fix the [fail] lines above before starting", output)
         self.assertNotIn("Building the image", output)
-        self.assertNotIn("is not loadable", output)
+        self.assertNotIn("are not downloaded", output)
         # A .env that names a profile that does not exist fails before the
         # download, naming the profile.
         self.expect_failure(
@@ -261,7 +261,12 @@ class CliTests(unittest.TestCase):
         )
 
     def test_up_refuses_a_default_profile_without_files_and_traces_the_stack_start(self) -> None:
-        self.expect_failure("is not loadable", "up", LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k", LLM_DEVICE="cpu")
+        self.expect_failure(
+            "are not downloaded; run: bash bin/tokencrate up --weights gpt-oss-20b-mxfp4",
+            "up",
+            LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k",
+            LLM_DEVICE="cpu",
+        )
         # Nothing listens on the scratch port, so the readiness wait times out
         # after the stack start was traced through the fake engine.
         result = self.scratch.run(
@@ -305,8 +310,8 @@ class CliTests(unittest.TestCase):
             "or, to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud and"
         )
         self.expect_failure(
-            f"is not rendered as loadable; fetch its weights (bash bin/tokencrate weights fetch "
-            f"qwen3.8-27b-ud-q4-k-xl) and run: bash bin/tokencrate up; {cloud_only}",
+            f"is not ready; download its weights and start with: bash bin/tokencrate up "
+            f"--weights qwen3.8-27b-ud-q4-k-xl; {cloud_only}",
             "agent",
             "pi",
             "--profile",
@@ -315,7 +320,7 @@ class CliTests(unittest.TestCase):
             project,
         )
         self.expect_failure(
-            f"the llama container is not running (run: bash bin/tokencrate up); {cloud_only}",
+            f"the model server is not running (run: bash bin/tokencrate up); {cloud_only}",
             "agent",
             "pi",
             "--profile",
@@ -331,7 +336,7 @@ class CliTests(unittest.TestCase):
             for digest in ("", "stale-digest"):
                 with self.subTest(command=command, digest=digest):
                     self.expect_failure(
-                        "running llama configuration differs",
+                        "runs an older configuration",
                         *command,
                         "--profile",
                         "qwen3.8-27b-q4-mtp-2x128k",
@@ -711,9 +716,9 @@ class CliTests(unittest.TestCase):
 
     def test_agent_check_uses_the_selected_profile_and_never_egress(self) -> None:
         # The check starts the container the way `agent` does, so the same
-        # pre-flight applies: the profile must be rendered as loadable.
+        # pre-flight applies: `up` must have prepared the profile.
         self.expect_failure(
-            "is not rendered as loadable",
+            "is not ready; download its weights",
             "smoke",
             "--agent",
             "pi",
@@ -856,7 +861,7 @@ class CliTests(unittest.TestCase):
         self.assert_model_list("qwen3.8-27b-q4-mtp-2x128k", "models.json")
         doctor = self.scratch.run("doctor", **off)
         self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
-        self.assertIn("[ok] no model service (LLM_MODEL_SERVER=false); the GPU and port checks", doctor.stdout)
+        self.assertIn("[ok] no local model server (LLM_MODEL_SERVER=false); the GPU and port checks", doctor.stdout)
         self.assertNotIn("NVIDIA", doctor.stdout)
 
     def test_relative_storage_paths_resolve_from_the_repository_not_the_caller(self) -> None:
@@ -931,7 +936,7 @@ class CliTests(unittest.TestCase):
         )
 
     def test_logs_follows_the_llama_container(self) -> None:
-        self.expect_failure("there is no llama container (run: bash bin/tokencrate up)", "logs")
+        self.expect_failure("the model server has no container (run: bash bin/tokencrate up)", "logs")
         self.succeed("logs", FAKE_ENGINE_LLAMA_RUNNING="true")
         self.assertEqual(self.fake.calls("logs"), [["logs", "--follow", "id-tokencrate-llama"]])
 
@@ -1009,7 +1014,7 @@ class CliTests(unittest.TestCase):
         self.expect_failure("unexpected argument for up: extra", "up", "extra")
         self.expect_failure("positive integer", "up", "--timeout", "nope")
         self.expect_failure("--timeout is only valid with up", "smoke", "--timeout", "1")
-        self.expect_failure("unknown command: wait", "wait")
+        self.expect_failure("unknown command: wait (run: bash bin/tokencrate help)", "wait")
         self.expect_failure("unknown option for up: --refresh", "up", "--refresh")
         self.expect_failure("all is available through weights fetch", "up", "--weights", "all")
         self.expect_failure(

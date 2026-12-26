@@ -175,7 +175,7 @@ class StatsPageTests(unittest.TestCase):
         self.assertIn('<h3 id="definitions">Definitions</h3>\n<ul class="definitions">\n<li><b>Context</b>:', page)
         # The saved page has no verdict; the fit table follows the slots.
         self.assertNotIn('class="verdict"', page)
-        self.assertIn("No rendered profiles", page)
+        self.assertIn("No profiles yet", page)
         fitted = statspage.html(stats.read_sessions(self.agents_dir), slots={"ci-small": 16384})
         self.assertIn('<tr><td>ci-small</td><td class="n">16,384</td><td class="n">3</td>', fitted)
         # The render time is in the footer; nothing names the directory.
@@ -456,13 +456,15 @@ class StatsPageTests(unittest.TestCase):
         self.assertIn("(slot 32,768 tokens, loaded): every request in the usage report fits.</span></p>", served)
         served = statspage.html(sessions, slots={"ci-big": 32768}, served=statspage.Served())
         self.assertIn('data-status="none" data-judged="none">', served)
-        self.assertIn("No profile loaded; the Profile fit table judges every rendered profile.", served)
+        self.assertIn("No profile loaded; the Profile fit table judges every profile that can load.", served)
         served = statspage.html(sessions, slots={"ci-big": 32768}, served=statspage.Served(down=True))
         self.assertIn('data-status="none" data-judged="down">', served)
         self.assertIn("Model server not reachable; the Profile fit table judges", served)
         served = statspage.html(sessions, served=statspage.Served("ci-big"))
         self.assertIn('data-status="none" data-judged="profile:ci-big">', served)
-        self.assertIn("<b>ci-big</b> is loaded but not in the rendered model list; the Profile fit table", served)
+        self.assertIn(
+            "<b>ci-big</b> is loaded, but is not a profile the last up prepared; the Profile fit table", served
+        )
         # The script reads the page again when the Now band sees another
         # state than the one the verdict judged: down, none, or a profile.
         self.assertIn('seen === verdict.getAttribute("data-judged")', served)

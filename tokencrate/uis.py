@@ -79,12 +79,12 @@ def print_status(engine: Engine) -> None:
     forwarder of a UI that ended still listens, and nothing answers."""
     forwarders = containers(engine, "ui-forward")
     for name, item in containers(engine, "ui").items():
-        listening = "forwarder missing"
+        listening = "no port container"
         if forwarder := forwarders.get(name):
             ports = (forwarder.get("NetworkSettings") or {}).get("Ports") or {}
             bound = ports.get(f"{services.SERVICE_PORT}/tcp") or []
             urls = ", ".join(f"http://{e['HostIp']}:{e['HostPort']}/" for e in bound)
-            listening = f"forwarder {state_of(forwarder)} {urls}"
+            listening = f"port container {state_of(forwarder)} {urls}"
         if (state := state_of(item)) != "running":
             listening = f"{state}, see: bash bin/tokencrate ui logs {name};"
         project = environment(item).get("TOKENCRATE_PROJECT_DIR", "unknown")
@@ -165,7 +165,7 @@ def start(
     if entry.ui.port in {item.session for item in ports}:
         # Published plainly, the daemon would skip the forwarder's checks.
         raise TokenCrateError(
-            f"--publish names the UI daemon's port {entry.ui.port}, which only its forwarder publishes"
+            f"--publish names the UI daemon's port {entry.ui.port}, which ui publishes itself; name another"
         )
     ui_name, forward_name = f"tokencrate-ui-{ui_id}", f"tokencrate-ui-forward-{ui_id}"
     publish_name, proxy_name = f"tokencrate-publish-ui-{ui_id}", f"tokencrate-proxy-ui-{ui_id}"

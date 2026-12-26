@@ -6,10 +6,10 @@ pin file `pins.env`, and the [privacy defaults](docs/privacy.md).
 
 ## Tools
 
-Install Bash, Python 3.11 or newer, Git, Node.js, and ShellCheck; the
-static gate runs Node.js. Install the Python test
-dependencies in a virtual environment and activate it before running the
-tests, because `tests/static.sh` runs the `python3` on `PATH`:
+Install Bash, Python 3.11 or newer, Git, Node.js, and ShellCheck; the static
+gate runs Node.js. Install the Python test dependencies in a virtual
+environment and activate it before running the tests, because
+`tests/static.sh` runs the `python3` on `PATH`:
 
 ```bash
 python3 -m venv .venv
@@ -91,9 +91,8 @@ elsewhere:
 - `README.md#start-here`: the install and the quick start;
   `README.md#scope-and-support`: the supported platforms.
 - `docs/cli.md`: every command and flag.
-- `docs/configuration.md`: storage, pins, ports, and the metrics
-  collector;
-  `.env.example` is the settings reference.
+- `docs/configuration.md`: storage, ports, devices, the judge service,
+  and the metrics collector; `.env.example` is the settings reference.
 - `docs/models.md`: weights, profiles, their manifest keys, and the
   build gate.
 - `docs/features.md`: features, and the manifest of a UI.
@@ -102,15 +101,23 @@ elsewhere:
   the permission model of an agent container, except its network part.
 - `docs/projects.md`: `work/`, `/project`, the work extension, and
   models per role.
-- `docs/privacy.md`: what a session reaches, the networks, the
-  forwarder, the llama API's port, published ports, the session proxy,
-  the metrics directory, the allowlists, and their limits.
+- `docs/privacy.md`: what a session reaches, the networks, the checks on the
+  ports of browser UIs and the llama API, published ports, the session
+  proxy, the metrics directory, the allowlists, and their limits.
 - `docs/validation.md#status`: the only statement of what is validated;
   a validated claim needs a date there. Findings go to the page that owns
   the fact.
 - `docs/troubleshooting.md`: observed failures, one section each.
 - `SECURITY.md`: the threat model and its accepted risks, and how to
   report a vulnerability.
+- This page: how to add and upgrade a pin or a feature, and the settled
+  decisions.
+
+Use one name for one thing: the *model server* is llama-server in its
+container; a *session* is pi in a container on one project, in a terminal
+(`agent`) or in a *browser UI* (`ui`); a *port container* publishes a port
+and does nothing else; the *session proxy* is a session's route out.
+"Router" names llama-server's router mode on this page only.
 
 There is no glossary, word list, or changelog before the first tagged
 release; Git history records changes.
@@ -130,8 +137,8 @@ tag names the image, the manifest digest is what the build pulls),
 other key name, and a tag or digest without its partner.
 
 1. Write it in `pins.env` as a plain value (no quotes, no whitespace);
-   [Upgrade a pin](docs/configuration.md#upgrade-a-pin) says where to
-   look up a pin without a resolver.
+   [Upgrade a pin](#upgrade-a-pin) says where to look up a pin without a
+   resolver.
 2. For a pin an image build uses, add it to the image's function in
    `tokencrate/images.py` and as a Dockerfile `ARG` without a default, so
    that `pins.env` stays the only place the value lives; tests check
@@ -139,6 +146,38 @@ other key name, and a tag or digest without its partner.
 3. For a pin `pins check` should resolve, add one `RESOLVERS` entry keyed
    by its component name in `tokencrate/checkpins.py` and a case in
    `tests/test_checkpins.py`.
+
+## Upgrade a pin
+
+1. Find the new value and write it into `pins.env`:
+
+   | Pin | How to find the value |
+   | --- | --- |
+   | `LLAMA_CPP_*_TAG`, `PI_VERSION`, `NODE_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](docs/cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
+   | `SQUID_VERSION` | The `squid` version of the Debian release `NODE_TAG` names, from [Debian's package list](https://qa.debian.org/madison.php?package=squid); the session proxy's build fails once Debian's mirrors drop the pinned version |
+   | Every other pin `pins check` prints as `no resolver`, and a new CUDA family | By hand: the image's repository is in the `FROM` line of its Dockerfile below `services/`, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
+   | The versions a feature or UI pins | Its manifest and lockfile ([Upgrade a feature](#upgrade-a-feature)); `PLAYWRIGHT_VERSION` moves with the `browser` feature's |
+
+   Update an image's tag and digest together; changing only the tag leaves
+   the build on the old image. For llama.cpp, review the
+   [release changes](https://github.com/ggml-org/llama.cpp/releases)
+   between the two builds, and if the new build loads weights that
+   wait behind the [build gate](docs/models.md#build-gate), write the build
+   number into their weights manifest. Copy `ROCM_DOCKER_ARCH` from
+   llama.cpp's `.devops/rocm.Dockerfile` at the new build into
+   `ROCM_GFX_TARGETS` in `tokencrate/devices.py`.
+2. Run the checks for the changed pin:
+
+   | Changed pin | Run |
+   | --- | --- |
+   | Every pin | `bash tests/static.sh` and `python3 tests/integration.py` |
+   | `LLAMA_CPP_*_TAG` | The [NVIDIA host baseline](docs/validation.md#nvidia-host-baseline); the [Stats check](docs/validation.md#stats-check); the [router observations](#router-behavior-tokencrate-relies-on); for weights whose gate the new build opens, their profiles' fallback ladder with `smoke` and `bench`; one chat request on a vision profile with an `image_url` that names an address, which must answer with an error ([What leaves the machine](docs/privacy.md#what-leaves-the-machine)) |
+   | `PI_VERSION`, `NODE_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` with each `--features` selection you use; for `NODE_TAG`, which the port containers and the session proxy use too, also one `ui pi-web` launch and the [filtered egress check](docs/validation.md#filtered-egress-check) |
+   | `SQUID_VERSION` | The [filtered egress check](docs/validation.md#filtered-egress-check) |
+   | `PLAYWRIGHT_VERSION` | `bash bin/tokencrate smoke --agent pi --features browser` |
+
+3. Record the run as [Validation](docs/validation.md#record-a-run)
+   describes.
 
 ## Add a feature
 
@@ -154,9 +193,50 @@ shipped feature also needs:
   changed selection, recorded as `docs/validation.md` describes.
 
 A shipped UI needs its `THIRD_PARTY_NOTICES.md` row too, and its name in
-[UIs](docs/features.md#uis).
-A shipped stack needs a row in [Stacks](docs/features.md#stacks); a
-contract test checks it.
+[UIs](docs/features.md#uis). A shipped stack needs a row in
+[Stacks](docs/features.md#stacks); a contract test checks it.
+
+Write a `note` as triggers with the exact command or tool name: "when X,
+run Y". The model acts on a trigger more often than on a tool
+description, but not reliably: what a local model must see belongs in a
+result it already reads, as [`refs`](docs/features.md#refs) does. Also
+state a limit that would cost the model turns to find, such as no display.
+Write `brings` for what the model would otherwise probe for or install,
+with the major version where the API differs between versions. Leave out
+patch versions, paths, and pi tools, which the model sees in its tool
+list. The gate limits a shipped `note` to 300 characters and a shipped
+`brings` to 50.
+
+### Upgrade a feature
+
+Update the source pin and its verification data together:
+
+- For a release asset, download the new file, run `sha256sum` (or
+  `sha512sum` for the .NET SDK), and update `url` and checksum. The `dotnet`
+  feature pins its SDK tarball by SHA-512; csharp-ls and the cached NuGet
+  packages come from nuget.org by version only, without a hash. Keep Odin
+  and OLS on the same monthly tag, and Godot's editor and export templates
+  on one release: the `godot` build stops when they differ, and its first
+  build line names the editor's file.
+- For npm packages, set the exact version in `package.json` and run
+  `npm install --package-lock-only --ignore-scripts` in the feature directory.
+  Add `--omit=peer` for pi extensions.
+- For the `browser` feature, set `PLAYWRIGHT_VERSION` in `pins.env` and
+  `@playwright/test` in `package.json` to the new version and update the
+  lockfile. Then replace each asset with the build the new
+  `playwright-core/browsers.json` names, from the URL `playwright install`
+  uses on Debian 13, with the `sha256` of the download, and move
+  `config/skill-sources/playwright.toml` to the commit of the new tag and
+  its digest ([Weights, profiles, and
+  skills](#weights-profiles-and-skills)). The build stops when the lockfile
+  names a build that no asset installs.
+- For the `debug` feature's Git checkout, review the upstream diff of
+  `extensions/dap` between the two commits before changing the pin.
+
+Run `bash bin/tokencrate smoke --agent pi --features <selection>` (with
+`--ui <name>` for a UI) to build the image and run each entry's `check`
+lines, and record the result as [Validation](docs/validation.md#record-a-run)
+describes.
 
 ## Weights, profiles, and skills
 
@@ -183,9 +263,9 @@ entries in `skills`.
 Do not commit models, tokens, `.env`, `build/`, `data/`, `local/`, or
 `reports/`.
 
-## Router behavior the wrapper relies on
+## Router behavior TokenCrate relies on
 
-`runtime`, `probe`, and the profile renderer rest on these observations
+`runtime`, `probe`, and `profiles` rest on these observations
 of llama-server's router mode (`--models-preset`, `--models-max 1`),
 made on b13709; repeat them after a change of the llama.cpp pins.
 
@@ -209,14 +289,13 @@ made on b13709; repeat them after a change of the llama.cpp pins.
   `autoload=false`, which answers 400 `model is not loaded` instead
   and proxies only to a running profile; the metrics collector sends
   it.
-- Preset file (`models.ini`): keys are llama-server option names
-  without dashes (`ui-config-file` becomes `--webui-config-file`,
-  `gpu-layers` `--n-gpu-layers`); a key given twice keeps the last value
-  silently; keys in `[*]` reach every child; an
-  unknown key stops the router at start with `option '<key>' not
-  recognized in preset '<name>'`. The renderer therefore keeps a typed
-  vocabulary and a short `[server.extra]` passthrough list ([Add a
-  model](docs/models.md#add-a-model)).
+- Preset file (`models.ini`): keys are llama-server option names without
+  dashes (`ui-config-file` becomes `--webui-config-file`, `gpu-layers`
+  `--n-gpu-layers`); a key given twice keeps the last value silently; keys
+  in `[*]` reach every child; an unknown key stops the router at start with
+  `option '<key>' not recognized in preset '<name>'`. The renderer therefore
+  keeps a typed vocabulary and a short `[server.extra]` passthrough list
+  ([Add a model](docs/models.md#add-a-model)).
 
 ## Settled decisions
 
@@ -252,7 +331,7 @@ against its reason.
   Reconsider if `@playwright/cli` depends on a stable playwright-core, or
   a project needs performance traces, Lighthouse, or heap snapshots.
 - **A device reaches an agent container only as a vendor-pinned render
-  node.** `render_node` names a vendor, and the wrapper passes the one
+  node.** `render_node` names a vendor, and a start passes the one
   node with that PCI vendor in sysfs, so no manifest can pass the NVIDIA
   card that serves the model or any other host device, which a `devices`
   list would allow. Only AMD is offered, the GPU the host validation
@@ -296,10 +375,10 @@ against its reason.
   kept the same 61 % of its throughput, and the check took as long.
   Reconsider if a non-blocking done check costs less than the wait.
 - **A browser UI is built into the pi image like a feature.** It runs in
-  a pi container with the selected features, and a separate forwarder
+  a pi container with the selected features, and a separate container
   publishes its port, because a container without a network publishes
   none, and checks the `Host` and `Origin` of each request
-  ([Forwarder](docs/privacy.md#forwarder)). Reconsider if a UI
+  ([Browser UIs](docs/privacy.md#browser-uis)). Reconsider if a UI
   authenticates and checks origins itself.
 - **A UI has its own catalogue.** `config/uis` is apart from
   `config/features` because a UI has its own command, containers, port,
@@ -345,18 +424,16 @@ against its reason.
   of no `Host` check ([Published
   ports](docs/privacy.md#published-ports)). Reconsider if a published app
   needs a `Host` check.
-- **The model port and a UI's port refuse other sites' pages, by
-  different rules.** llama-server checks no `Host`, so without the check
-  a page that rebinds its name could use the model. The model port
-  passes under any loopback port ([llama
-  API](docs/privacy.md#llama-api)), because an SSH tunnel can end on
-  another one; a UI passes under its own port only
-  ([Forwarder](docs/privacy.md#forwarder)), because the page of another
-  UI must not drive its agent. Reconsider if a client needs another
-  `Host`.
-- **On Docker, publishers and session proxies sit on two bridges of
+- **The model port and a UI's port refuse other sites' pages, by different
+  rules.** llama-server checks no `Host`, so without the check a page that
+  rebinds its name could use the model. The model port passes under any
+  loopback port ([llama API](docs/privacy.md#llama-api)), because an SSH
+  tunnel can end on another one; a UI passes under its own port only
+  ([Browser UIs](docs/privacy.md#browser-uis)), because the page of another
+  UI must not drive its agent. Reconsider if a client needs another `Host`.
+- **On Docker, port containers and session proxies sit on two bridges of
   their own.** The default bridge lets its containers reach each other;
-  these two do not, and the publishers' bridge has no route to the
+  these two do not, and the port containers' bridge has no route to the
   internet ([Networks](docs/privacy.md#networks)). On Podman, `pasta`
   gives each container a network namespace of its own. Reconsider if a
   Docker release publishes ports without a bridge.
@@ -415,10 +492,10 @@ against its reason.
 - **Web search needs `--egress`, with no SearXNG.** A search service
   that offline sessions reach would relay them to the internet.
   Reconsider for a search index that needs no route out.
-- **`core` is the default skill set.** It holds only `orchestrating`,
-  which [Long projects](docs/projects.md) runs on, so a
-  first session pays for one skill description. Reconsider if that
-  description costs more context on a 27B model than the skill returns.
+- **`core` is the default skill set.** It holds only `orchestrating`, which
+  [Long projects](docs/projects.md) runs on, so a first session pays for one
+  skill description. Reconsider if that description costs more context on a
+  27B model than the skill returns.
 - **Skills are selected per start, and a start fetches what it lacks.**
   Skill sets group skills for a use case and `LLM_SKILLS` adds single
   ones; `--skills` or `--skill-sets` replaces both settings, so a start
@@ -457,14 +534,14 @@ against its reason.
   work the host does now (an SSH remote, UDP, the LAN) must run in a
   session.
 - **`--cloud` takes an `--egress` value and has no default.** A bare
-  `--cloud` is refused: the allowlists decide where the session connects
-  and which lines of the keys file it gets ([Cloud
-  providers](docs/agents.md#cloud-providers)), and a default would have
-  to pick a provider for the user.
-  Reconsider a default when [Validation](docs/validation.md#status)
-  dates a real-key answer through an allowlist on every engine column.
+  `--cloud` is refused: the allowlists decide where the session connects and
+  which lines of the keys file it gets ([Cloud
+  providers](docs/agents.md#cloud-providers)), and a default would have to
+  pick a provider for the user. Reconsider a default when
+  [Validation](docs/validation.md#status) dates a real-key answer through an
+  allowlist on every engine column.
 - **A session gets only its allowlists' cloud key lines.** For a
-  `--cloud` start the wrapper reads the keys file and mounts a copy of
+  `--cloud` start, TokenCrate reads the keys file and mounts a copy of
   the lines whose variables the session's allowlists name in `keys`, or
   every line with `report`, so a session for one provider cannot read
   another provider's key. The allowlists are the one provider table:
@@ -487,7 +564,7 @@ against its reason.
 - **Every setting has one default, in `.env.example`.** The code holds no
   second one that could disagree, and a key left out of `.env` takes it.
   Reconsider if a setting needs a default that depends on the host.
-- **The stats history comes from a collector inside the llama
+- **The stats history comes from a collector inside the model server's
   container.** With `LLM_DASHBOARD`, it reads the router on the
   container's loopback and appends day files that `stats --serve` reads,
   so no container, network, or published port is added on either

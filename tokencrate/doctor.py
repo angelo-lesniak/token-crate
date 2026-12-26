@@ -56,6 +56,8 @@ CDI_GENERATE = "sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"
 CDI_NOTE = (
     "       CDI checks read configuration only; the first up and bash bin/tokencrate smoke prove device resolution."
 )
+# How the findings name the model services.
+SERVICES = {"llama": "model server", "judge": "judge service"}
 # llama.cpp's default thread count (cpu_get_num_math) is the number of
 # physical cores.
 CPU_NOTE = (
@@ -496,9 +498,9 @@ def _engine_selection_findings(facts: HostFacts, nvidia: bool) -> list[Finding]:
 def _requirement(profile_gib: int | None, judge_gib: int, detail: str = "") -> str:
     """What a memory pool must hold, as the findings word it."""
     if profile_gib is None:
-        return f"the judge server's {judge_gib} GiB"
+        return f"the judge service's {judge_gib} GiB"
     text = f"the profile requirement of {profile_gib} GiB{detail}"
-    return text + (f" plus {judge_gib} GiB for the judge server" if judge_gib else "")
+    return text + (f" plus {judge_gib} GiB for the judge service" if judge_gib else "")
 
 
 def _card_findings(
@@ -543,16 +545,18 @@ def _card_findings(
 
 
 def _gpu_findings(
-    facts: HostFacts, min_driver_major: int, required_vram_gib: int | None, judge_vram_gib: int
+    facts: HostFacts, min_driver_major: int, required_vram_gib: int | None, judge_vram_gib: int, settings: str
 ) -> list[Finding]:
-    """The NVIDIA GPU, and its memory (`_card_findings`)."""
+    """The NVIDIA GPU, and its memory (`_card_findings`). `settings` are the
+    ones that ask for it."""
     gpu = facts.nvidia
     if gpu is None:
         cause = f": {facts.nvidia_error}" if facts.nvidia_error else ""
         return [
             Finding(
                 "fail",
-                f"nvidia-smi found no NVIDIA GPU{cause}; the supported GPU path is unavailable; {CLOUD_ONLY_HINT}",
+                f"nvidia-smi found no NVIDIA GPU{cause}; to use an AMD GPU or the CPU, set {settings} to amd or cpu; "
+                f"{CLOUD_ONLY_HINT}",
             )
         ]
     memory = f"{gpu.total_mib} MiB" if gpu.total_mib is not None else "memory unknown"
@@ -663,7 +667,7 @@ def _ram_findings(
     available = facts.ram_available_kb
     if taken and available is not None and available < taken * 1048576 and not facts.own_model_service_running:
         adding = {"llama": vram_in_ram, "judge": judge_gib}
-        services = [f"{service} on {device}" for service, device in running.items() if adding[service]]
+        services = [f"the {SERVICES[service]} on {device}" for service, device in running.items() if adding[service]]
         findings.append(
             Finding(
                 "warn",
@@ -757,15 +761,17 @@ def evaluate(
         {"judge": devices["judge"]} if facts.judge_server else {}
     )
     nvidia = "nvidia" in running.values()
-    placed = ", ".join(f"{service} on {device}" for service, device in running.items())
+    placed = ", ".join(f"{SERVICES[service]} on {device}" for service, device in running.items())
     if running:
         findings = [Finding("ok", f"devices: {placed}" + ("" if nvidia else "; the NVIDIA checks are skipped"))]
     else:
-        findings = [Finding("ok", "no model service (LLM_MODEL_SERVER=false); the GPU and port checks are skipped")]
+        findings = [
+            Finding("ok", "no local model server (LLM_MODEL_SERVER=false); the GPU and port checks are skipped")
+        ]
     if profile:
         findings.append(Finding("ok", f"checking host requirements of profile {profile}"))
         if build_wait:
-            findings.append(Finding("warn", f"profile {profile} {build_wait}; up leaves it out of the router"))
+            findings.append(Finding("warn", f"profile {profile} {build_wait}; up leaves it out"))
     findings += _host_findings(facts)
     findings += _engine_selection_findings(facts, nvidia)
 
@@ -778,7 +784,12 @@ def evaluate(
         for brand in ("nvidia", "amd")
     }
     if nvidia:
-        findings += _gpu_findings(facts, min_driver_major, *needs["nvidia"])
+        settings = [
+            key
+            for service, key in (("llama", "LLM_DEVICE"), ("judge", "LLM_JUDGE_DEVICE"))
+            if running.get(service) == "nvidia"
+        ]
+        findings += _gpu_findings(facts, min_driver_major, *needs["nvidia"], " and ".join(settings))
     if "amd" in running.values():
         findings += _amd_findings(facts, *needs["amd"])
     findings += _ram_findings(facts, required_ram_gib, required_vram_gib, running)

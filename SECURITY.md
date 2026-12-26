@@ -25,7 +25,8 @@ feature, and, when the session asks for a route out, to a proxy of its
 own ([What a session reaches](docs/privacy.md#what-a-session-reaches)).
 A web page in your own browser is untrusted too: the ports of the llama
 API, a browser UI, and the stats server check the `Host` header;
-published ports do not ([Ports](docs/privacy.md#ports)).
+published ports do not ([Ports on the
+host](docs/privacy.md#ports-on-the-host)).
 
 ### One person uses the computer
 
@@ -35,19 +36,17 @@ are not supported:
 
 - The llama API, browser UIs, the display viewer, and published ports
   have no password and answer every local process.
-- The wrapper accepts `.env` whatever its owner and mode. It refuses
+- TokenCrate accepts `.env` whatever its owner and mode. It refuses
   the cloud keys file and the Git tokens file when group or others have
   any access to them ([Credentials](#credentials)).
 
 ### The container shares the host's kernel
 
-Agent and browser UI containers load Docker's default seccomp profile on
-both engines and have a memory limit (`LLM_AGENT_MEMORY_LIMIT`). A flaw
-in the kernel or the container engine is still reachable from the
+A flaw in the kernel or the container engine is reachable from the
 container, and with the [`igpu`](docs/features.md#igpu) feature, a flaw
 in the GPU driver too.
 
-Hosts with SELinux in enforcing mode are not supported yet; [Scope and
+Hosts with SELinux in enforcing mode are not supported; [Scope and
 support](README.md#scope-and-support) says what `doctor` does on them.
 
 ### What the agent writes runs on the host later
@@ -72,9 +71,8 @@ gives the practice and how to bring the agent's work over.
   [Egress](docs/privacy.md#egress) gives the limits and what no value
   reaches.
 - Every process in a `--cloud` session can read the cloud keys that the
-  session gets, the lines of its allowlists' providers or with `report`
-  the whole file, and send them to any host that the session reaches
-  ([Cloud providers](docs/agents.md#cloud-providers)).
+  session gets (with `report`, all of them), and send them to any host that
+  the session reaches ([Cloud providers](docs/agents.md#cloud-providers)).
 - Every process in a session whose allowlists admit a forge host with a
   Git token can read that token and send it to any host the allowlists
   admit; a push can start the forge's CI with the agent's code ([Git
@@ -105,10 +103,9 @@ it.
 ## Credentials
 
 Keep cloud provider keys in the file [Cloud
-providers](docs/agents.md#cloud-providers) describes, and Git tokens in
-the file [Git over HTTPS](docs/agents.md#git-over-https) describes, each
-a token for one repository. Give both files mode `0600`: a start refuses
-either file while group or others can open it. Keep the Hugging Face
-token in `.env`. Never place credentials in profiles, weights,
-skill-source, skill-set, or allowlist manifests, feature or UI
-directories, image build arguments, logs, or reports.
+providers](docs/agents.md#cloud-providers) describes, and Git tokens in the
+file [Git over HTTPS](docs/agents.md#git-over-https) describes, each a token
+for one repository. Keep the Hugging Face token in `.env`. Never place
+credentials in profiles, weights, skill-source, skill-set, or allowlist
+manifests, feature or UI directories, image build arguments, logs, or
+reports.

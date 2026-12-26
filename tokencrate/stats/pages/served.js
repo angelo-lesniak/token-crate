@@ -395,13 +395,13 @@
     } else if (kind === "starting") {
       setStatus("starting", ["Model server starting" + since]);
       notice(nowNotice, "The model server is starting.", [
-        "The collector runs; the router does not answer ", ["code", "/models"],
-        " yet. The numbers appear once it does; ", LOGS, " shows its progress."
+        "The collector runs; ", ["code", "/models"],
+        " does not answer yet. The numbers appear once it does; ", LOGS, " shows its progress."
       ]);
     } else if (kind === "down") {
       setStatus("down", ["Model server not answering" + since]);
       notice(nowNotice, "The model server does not answer.", [
-        "The collector runs, but the router does not answer ", ["code", "/models"], "; it may still be starting. ",
+        "The collector runs, but ", ["code", "/models"], " does not answer; the server may still be starting. ",
         LOGS, " shows why."
       ]);
     } else if (kind === "idle") {

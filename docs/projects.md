@@ -14,10 +14,10 @@ bash bin/tokencrate agent pi --features coding,roles,guard --dir ~/src/my-projec
 ## Start a project
 
 Type `/project <idea>` in the session, a prompt template of the `roles`
-feature in pi and pi-web. The session asks one question at a time, each
-with its recommendation. It proposes a flat project, where the session dispatches every task, or a
-layered one with an area orchestrator per separable part, writes
-`work/`, shows you `work/PROJECT.md` with the choices you left to it,
+feature in pi and pi-web. The session asks one question at a time, each with
+its recommendation. It proposes a flat project, where the session dispatches
+every task, or a layered one with an area orchestrator per separable part,
+writes `work/`, shows you `work/PROJECT.md` with the choices you left to it,
 and runs the project after your approval.
 
 Questions the agent cannot decide go to `work/BLOCKERS.md`, each with
@@ -51,9 +51,12 @@ of that task. A reasoning model thinks at `high` unless the value ends
 in a level such as `:low`. The `work_models` tool lists the exact ids,
 and `/project` offers them.
 
-A launch may name only a role, `inherit`, your or the launching
-session's model, or a `work/PROJECT.md` value. This guards against
+A subagent's model can be the role's, the model of the session that
+starts it, or one that `work/PROJECT.md` names. This guards against
 mistakes, not a hostile project: any role with `bash` can start pi.
+
+Of the selected features, a subagent loads only `guard`, `metrics`,
+`refs`, and the tools its role uses from `coding`, `search`, and `debug`.
 
 A change to the models in `work/PROJECT.md` applies from your next
 prompt.
@@ -68,13 +71,13 @@ sends.
 
 ## Area orchestrators and slots
 
-The `orchestrator` role runs one area of the project as a child that
-starts its own scouts, workers, and reviewers, one level deep. A child
-that waits for its children holds no slot, so on a two-slot profile one
-area orchestrator at a time keeps both slots busy with its children; two
-at once queue four requests on two slots. An orchestrator needs a slot
-of 64K or more
-([32K slots](troubleshooting.md#pi-compacts-after-almost-every-tool-call-on-a-32k-profile)).
+The `orchestrator` role runs one area of the project as a child that starts
+its own scouts, workers, and reviewers, one level deep. A child that waits
+for its children holds no slot, so on a two-slot profile one area
+orchestrator at a time keeps both slots busy with its children; two at once
+queue four requests on two slots. An orchestrator needs a slot of 64K or
+more ([32K
+slots](troubleshooting.md#pi-compacts-after-almost-every-tool-call-on-a-32k-profile)).
 
 Run a project on a profile with two or more slots, such as the default.
 On a one-slot profile, the orchestrator and its children share the

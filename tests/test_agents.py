@@ -256,7 +256,7 @@ class CloudKeysFileTests(unittest.TestCase):
 
     def test_the_file_must_exist_and_be_regular(self) -> None:
         settings = self.settings()
-        with self.assertRaisesRegex(TokenCrateError, "no cloud keys file at .*local/cloud-keys.env; write one"):
+        with self.assertRaisesRegex(TokenCrateError, "no cloud keys file at .*local/cloud-keys.env; copy the template"):
             session.cloud_keys_file(settings, self.scratch.project)
         settings.cloud_keys_file.parent.mkdir(parents=True, exist_ok=True)
         settings.cloud_keys_file.mkdir()
@@ -753,9 +753,11 @@ class RunTests(SessionTestCase):
 
     def test_a_terminal_reaches_the_container_only_when_it_is_ours(self) -> None:
         for ours in (True, False):
-            with self.quiet(), mock.patch.object(agents, "terminal_is_ours", return_value=ours):
+            with self.quiet() as (_, err), mock.patch.object(agents, "terminal_is_ours", return_value=ours):
                 self.run_agent(lambda *_, **__: 0)
             self.assertEqual(self.attached.call_args.kwargs, {"tty": ours})
+            # Only a person at a terminal is told how to come back.
+            self.assertEqual("run the same command with -- --continue" in err.getvalue(), ours)
 
     def test_an_older_stack_is_refused_before_anything_starts(self) -> None:
         self.fake.add_container("tokencrate-llama-1", OLDER_LLAMA)
@@ -1087,8 +1089,8 @@ class RenderNodeTests(SessionTestCase):
             self.configure(LLM_DEVICE="amd")
             _, _, err = self.plan(feature_names="igpu")
         self.assertIn(
-            "TokenCrate: igpu shares the AMD GPU with a model service on amd: rendering and the model slow each "
-            "other, and the model's memory (GTT on an integrated GPU) leaves less for rendering.\n",
+            "TokenCrate: igpu shares the AMD GPU with the model server or the judge service: rendering and the model "
+            "slow each other, and the model's memory (GTT on an integrated GPU) leaves less for rendering.\n",
             err,
         )
         # No feature selected, so nothing asks.
@@ -1345,7 +1347,7 @@ class SessionReadinessTests(unittest.TestCase):
         ):
             runtime.start_stack(settings, engine, configuration, 1)
         self.assertIn("ci-added", profiles.rendered_model_ids(settings.build_dir))
-        with self.assertRaisesRegex(TokenCrateError, "running llama configuration differs"):
+        with self.assertRaisesRegex(TokenCrateError, "runs an older configuration"):
             session.require_session_ready(settings, engine, configuration, "ci-added")
         llama["Config"]["Labels"][CONFIG_LABEL] = runtime.config_digest(settings)
         session.require_session_ready(settings, engine, configuration, "ci-added")

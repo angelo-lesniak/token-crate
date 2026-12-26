@@ -33,8 +33,8 @@ DEFINITIONS = (
     ),
     (
         "Slot",
-        "the context one request may use on a rendered profile: `ctx-size` / `parallel` "
-        "(the profile's `ctx_size` and `parallel`), read back from the rendered model list. "
+        "the context one request may use on a profile: `ctx-size` / `parallel` "
+        "(the profile's `ctx_size` and `parallel`), as the last `up` wrote them. "
         '"Would not fit" counts every request in the report against that slot, whichever profile or provider served '
         "it; a profile fits when none of them exceeds its slot.",
     ),
@@ -57,7 +57,7 @@ DEFINITIONS = (
         "answers only.",
     ),
 )
-NO_PROFILES = "No rendered profiles: `up` renders them and writes the model list the wrapper reads back."
+NO_PROFILES = "No profiles yet: `bash bin/tokencrate up` prepares every profile whose weights are downloaded."
 NO_TIMINGS = "No timed requests: pi transcripts carry `ttft` and `duration` when the `metrics` feature is loaded."
 NO_LEVELS = "No thinking levels: no transcript carries a `thinking_level_change` entry before its requests."
 # The per-request columns, shared by the Requests and the Providers tables.

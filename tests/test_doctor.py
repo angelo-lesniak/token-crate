@@ -147,7 +147,7 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(), required_vram_gib=24, required_ram_gib=1)
         self.assertEqual(failures(lines), [])
         self.assertEqual(warnings(lines), [])
-        self.assertEqual(lines[0], "[ok] devices: llama on nvidia")
+        self.assertEqual(lines[0], "[ok] devices: model server on nvidia")
         for expected in (
             "[ok] git is available",
             "[ok] Linux on x86-64",
@@ -170,7 +170,7 @@ class EvaluateTests(unittest.TestCase):
     def test_findings_follow_the_report_order(self) -> None:
         lines = evaluate(healthy_facts(), profile="qwen3.8-27b-q4-mtp-2x128k", required_vram_gib=24, required_ram_gib=1)
         order = [
-            "[ok] devices: llama on nvidia",
+            "[ok] devices: model server on nvidia",
             "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k",
             "[ok] git is available",
             "[ok] podman version 6.1.0-fake",
@@ -186,7 +186,7 @@ class EvaluateTests(unittest.TestCase):
         wait = "waits for an unreleased llama.cpp build (pinned: b10920)"
         lines = evaluate(healthy_facts(), profile="glm", required_vram_gib=24, build_wait=wait)
         self.assertEqual(failures(lines), [])
-        self.assertEqual(warnings(lines), [f"[warn] profile glm {wait}; up leaves it out of the router"])
+        self.assertEqual(warnings(lines), [f"[warn] profile glm {wait}; up leaves it out"])
         self.assertEqual(
             lines.index(warnings(lines)[0]), lines.index("[ok] checking host requirements of profile glm") + 1
         )
@@ -356,14 +356,14 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=28)
         self.assertEqual(failures(lines), [])
         self.assertIn(
-            "[ok] GPU memory 32 GiB covers the profile requirement of 28 GiB plus 4 GiB for the judge server", lines
+            "[ok] GPU memory 32 GiB covers the profile requirement of 28 GiB plus 4 GiB for the judge service", lines
         )
         lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=29)
         self.assertEqual(
             failures(lines),
             [
                 "[fail] GPU memory 32 GiB is below the profile requirement of 29 GiB plus 4 GiB for the judge "
-                "server; choose a profile of 28 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
+                "service; choose a profile of 28 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
             ],
         )
         self.assertEqual(failures(evaluate(healthy_facts(judge_server=False), required_vram_gib=29)), [])
@@ -371,26 +371,28 @@ class EvaluateTests(unittest.TestCase):
     def test_a_judge_on_another_device_leaves_the_card_to_the_profile(self) -> None:
         lines = evaluate(healthy_facts(judge_server=True), judge="cpu", required_vram_gib=31)
         self.assertEqual(failures(lines), [])
-        self.assertEqual(lines[0], "[ok] devices: llama on nvidia, judge on cpu")
+        self.assertEqual(lines[0], "[ok] devices: model server on nvidia, judge service on cpu")
         self.assertIn("[ok] GPU memory 32 GiB covers the profile requirement of 31 GiB", lines)
         # A judge alone on the card is checked against its own memory, and
         # the profile on the CPU needs none of it.
         lines = evaluate(healthy_facts(judge_server=True), llama="cpu", required_vram_gib=31)
         self.assertEqual(failures(lines), [])
-        self.assertEqual(lines[0], "[ok] devices: llama on cpu, judge on nvidia")
-        self.assertIn("[ok] GPU memory 32 GiB covers the judge server's 4 GiB", lines)
+        self.assertEqual(lines[0], "[ok] devices: model server on cpu, judge service on nvidia")
+        self.assertIn("[ok] GPU memory 32 GiB covers the judge service's 4 GiB", lines)
         small = NvidiaFacts("610.57.04", 3072, 3072, "Fake small card")
         lines = evaluate(healthy_facts(nvidia=small, judge_server=True), llama="cpu")
         self.assertEqual(
             failures(lines),
             [
-                "[fail] GPU memory 3 GiB is below the judge server's 4 GiB; "
+                "[fail] GPU memory 3 GiB is below the judge service's 4 GiB; "
                 "set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
             ],
         )
         # The judge counts only when its service is on.
         lines = evaluate(healthy_facts(nvidia=None, nvidia_ctk_present=False, cdi_devices=[]), llama="cpu")
-        self.assertEqual((failures(lines), lines[0]), ([], "[ok] devices: llama on cpu; the NVIDIA checks are skipped"))
+        self.assertEqual(
+            (failures(lines), lines[0]), ([], "[ok] devices: model server on cpu; the NVIDIA checks are skipped")
+        )
 
     def test_busy_gpu_warns_but_passes(self) -> None:
         lines = evaluate(
@@ -429,9 +431,9 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(
             failures(lines),
             [
-                f"[fail] nvidia-smi found no NVIDIA GPU: {cause}; the supported GPU path is unavailable; "
-                "to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud and the "
-                "provider's allowlist (--cloud anthropic)",
+                f"[fail] nvidia-smi found no NVIDIA GPU: {cause}; to use an AMD GPU or the CPU, set LLM_DEVICE to "
+                "amd or cpu; to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it "
+                "with --cloud and the provider's allowlist (--cloud anthropic)",
                 "[fail] nvidia-ctk was not found; install the NVIDIA Container Toolkit and generate CDI devices",
             ],
         )
@@ -440,7 +442,7 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(nvidia=None, nvidia_ctk_present=False, cdi_devices=[]), llama="cpu", judge="cpu")
         self.assertEqual(failures(lines), [])
         self.assertEqual(warnings(lines), [])
-        self.assertEqual(lines[0], "[ok] devices: llama on cpu; the NVIDIA checks are skipped")
+        self.assertEqual(lines[0], "[ok] devices: model server on cpu; the NVIDIA checks are skipped")
         self.assertFalse(any("nvidia" in line.lower() or "CDI configuration" in line for line in lines[1:]))
 
     def test_without_the_model_server_the_llama_device_and_port_are_not_checked(self) -> None:
@@ -450,7 +452,7 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(facts)
         self.assertEqual((failures(lines), warnings(lines)), ([], []))
         self.assertEqual(
-            lines[0], "[ok] no model service (LLM_MODEL_SERVER=false); the GPU and port checks are skipped"
+            lines[0], "[ok] no local model server (LLM_MODEL_SERVER=false); the GPU and port checks are skipped"
         )
         self.assertFalse(any("nvidia" in line.lower() or "memory" in line for line in lines[1:]))
         self.assertIn("[ok] the agents directory exists: /srv/agents", lines)
@@ -615,7 +617,7 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(amd_host(), llama="amd", profile="gpt-oss-20b-igpu-32k", required_vram_gib=14)
         self.assertEqual((failures(lines), warnings(lines)), ([], []))
         expected = [
-            "[ok] devices: llama on amd; the NVIDIA checks are skipped",
+            "[ok] devices: model server on amd; the NVIDIA checks are skipped",
             "[ok] checking host requirements of profile gpt-oss-20b-igpu-32k",
             "[ok] AMD GPU: /dev/dri/renderD128, gfx1036, integrated, 512 MiB VRAM and 47794 MiB GTT",
             "[ok] the AMD GPU runs the amdgpu driver",
@@ -642,8 +644,8 @@ class EvaluateTests(unittest.TestCase):
             [
                 "[warn] only 7 GiB of AMD GPU memory is free right now, below the profile requirement of 14 GiB "
                 "(close other GPU programs)",
-                "[warn] only 10 GiB of system memory is available right now, below the 14 GiB taken by llama on amd "
-                "(close other programs)",
+                "[warn] only 10 GiB of system memory is available right now, below the 14 GiB taken by the model "
+                "server on amd (close other programs)",
             ],
         )
         # Not while the stack's own model holds that memory.
@@ -671,7 +673,7 @@ class EvaluateTests(unittest.TestCase):
             failures(lines),
             [
                 "[fail] AMD GPU memory 16 GiB is below the profile requirement of 15 GiB plus 5 GiB for the judge "
-                "server; choose a profile of 11 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
+                "service; choose a profile of 11 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
             ],
         )
 
@@ -714,14 +716,14 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(facts, llama="cpu", judge="cpu", required_vram_gib=15)
         self.assertIn(
             "[ok] system memory 93 GiB covers the profile requirement of 15 GiB (vram_gib, on cpu) "
-            "plus 6 GiB for the judge server",
+            "plus 6 GiB for the judge service",
             lines,
         )
         self.assertIn(doctor.CPU_NOTE, lines)
         lines = evaluate(facts, llama="cpu", judge="cpu", required_vram_gib=15, required_ram_gib=64)
         self.assertIn(
             "[ok] system memory 93 GiB covers the profile requirement of 79 GiB (ram_gib 64 plus vram_gib 15, on cpu) "
-            "plus 6 GiB for the judge server",
+            "plus 6 GiB for the judge service",
             lines,
         )
         lines = evaluate(facts, llama="cpu", judge="cpu", required_vram_gib=15, required_ram_gib=96)
@@ -729,15 +731,15 @@ class EvaluateTests(unittest.TestCase):
             failures(lines),
             [
                 "[fail] system memory 93 GiB is below the profile requirement of 111 GiB (ram_gib 96 plus vram_gib "
-                "15, on cpu) plus 6 GiB for the judge server; choose a smaller profile or set LLM_JUDGE_SERVER=false"
+                "15, on cpu) plus 6 GiB for the judge service; choose a smaller profile or set LLM_JUDGE_SERVER=false"
             ],
         )
         # Only the services that add memory are named: llama on cpu
         # without a profile requirement adds none.
         lines = evaluate(dataclasses.replace(facts, ram_available_kb=4 * 1048576), llama="cpu", judge="cpu")
         self.assertIn(
-            "[warn] only 4 GiB of system memory is available right now, below the 6 GiB taken by judge on cpu "
-            "(close other programs)",
+            "[warn] only 4 GiB of system memory is available right now, below the 6 GiB taken by the judge "
+            "service on cpu (close other programs)",
             lines,
         )
         # Expert weights are file pages the kernel drops and reads again:
@@ -754,16 +756,16 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(facts, llama="nvidia", judge="amd", required_vram_gib=31)
         self.assertEqual((failures(lines), warnings(lines)), ([], []))
         order = [
-            "[ok] devices: llama on nvidia, judge on amd",
+            "[ok] devices: model server on nvidia, judge service on amd",
             "[ok] GPU memory 32 GiB covers the profile requirement of 31 GiB",
-            "[ok] AMD GPU memory 47 GiB covers the judge server's 5 GiB",
-            "[ok] system memory 93 GiB covers the judge server's 5 GiB",
+            "[ok] AMD GPU memory 47 GiB covers the judge service's 5 GiB",
+            "[ok] system memory 93 GiB covers the judge service's 5 GiB",
             f"[ok] the CDI configuration lists the requested NVIDIA device: {DEVICE}",
         ]
         self.assertEqual([line for line in lines if line in order], order)
         # On the CPU it counts against system memory alone.
         lines = evaluate(facts, llama="nvidia", judge="cpu", required_vram_gib=31)
-        self.assertIn("[ok] system memory 93 GiB covers the judge server's 6 GiB", lines)
+        self.assertIn("[ok] system memory 93 GiB covers the judge service's 6 GiB", lines)
         self.assertFalse(any(line.startswith("[ok] AMD") for line in lines))
 
 
@@ -843,7 +845,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(status, 0)
         lines = output.splitlines()
         self.assertEqual(lines[0], "== TokenCrate host doctor ==")
-        self.assertEqual(lines[1], "[ok] devices: llama on nvidia")
+        self.assertEqual(lines[1], "[ok] devices: model server on nvidia")
         self.assertEqual(lines[2], "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k")
         self.assertIn(NOTE, lines)
         self.assertEqual(lines[-2], "")
@@ -860,7 +862,7 @@ class RunTests(unittest.TestCase):
         facts = healthy_facts(nvidia=None, nvidia_ctk_present=False, cdi_devices=[])
         status, output = self.run_doctor(facts, {"LLM_DEVICE": "cpu"})
         self.assertEqual(status, 0)
-        self.assertIn("[ok] devices: llama on cpu; the NVIDIA checks are skipped\n", output)
+        self.assertIn("[ok] devices: model server on cpu; the NVIDIA checks are skipped\n", output)
         self.assertTrue(output.endswith("\nDoctor completed with 0 failure(s) and 0 warning(s).\n"))
 
     def test_the_requested_gpu_device_comes_from_the_settings(self) -> None:

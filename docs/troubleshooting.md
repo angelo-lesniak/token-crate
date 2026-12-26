@@ -72,7 +72,7 @@ larger slot, choose a profile whose id ends in a larger context from
 The port of a browser UI or of the llama API refused the request's
 `Host`, `Origin`, or `Sec-Fetch-Site` header; the response names the
 header and the address to use. Open that address directly, not through a
-page of another site. [Forwarder](privacy.md#forwarder), for a browser
+page of another site. [Browser UIs](privacy.md#browser-uis), for a browser
 UI, and [llama API](privacy.md#llama-api) list the values a reverse
 proxy must pass on.
 
@@ -176,8 +176,8 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
 
 Ask a question in
 [Discussions](https://github.com/angelo-lesniak/token-crate/discussions/categories/q-a);
-the issue chooser links the categories. Report a failure with a
-[bug report](https://github.com/angelo-lesniak/token-crate/issues/new?template=bug-report.yml).
-Remove host paths, prompts, project content, and other private
-information from logs and reports first. For security problems, follow
+the issue chooser links the categories. Report a failure with a [bug
+report](https://github.com/angelo-lesniak/token-crate/issues/new?template=bug-report.yml).
+Remove host paths, prompts, project content, and other private information
+from logs and reports first. For security problems, follow
 [SECURITY.md](../SECURITY.md) instead.

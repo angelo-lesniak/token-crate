@@ -84,10 +84,14 @@ def run_agent(
     try:
         with launch.helpers(engine):
             started = True
-            status = launch.run(engine, (agent, *arguments), tty=terminal_is_ours())
+            tty = terminal_is_ours()
+            status = launch.run(engine, (agent, *arguments), tty=tty)
         if status == 128 + signal.SIGTERM:
             # Nothing in the session ended it, and the agent says nothing.
             warn("the session's container was stopped from outside, as by: bash bin/tokencrate down")
+        elif tty and not arguments:
+            # pi names its own command, which the host does not have.
+            warn("to reopen this session from the host, run the same command with -- --continue at its end")
         return status
     finally:
         # After the session's end: the proxy has stopped, so its log is whole.

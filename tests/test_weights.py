@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import shipped
-from tokencrate import PROJECT_ROOT, TokenCrateError, models
+from tokencrate import PROJECT_ROOT, TokenCrateError, cli, models
 from tokencrate.models import download, drafts, gguf, hub, library
 from tokencrate.names import select_entries
 
@@ -532,6 +532,20 @@ class WeightsTests(unittest.TestCase):
             # A refusal leaves the library as it found it: no owner/repository directories.
             self.assertEqual(list(Path(directory).iterdir()), [])
         self.assertEqual(requests, [])
+
+    def test_only_the_fetch_command_names_up_as_the_next_step(self):
+        # `up --weights` runs the same download and then starts the server itself.
+        weights, _ = self.fixture_weights(b"small pinned model")
+        context = types.SimpleNamespace(settings=None)
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(cli, "run_weights") as run:
+            run.side_effect = lambda *_, **__: models.fetch([weights], Path(directory), None) or 0
+            self.use_hub(self.serve(lambda handler: serve_bytes(handler, b"small pinned model")))
+            with contextlib.redirect_stdout(io.StringIO()) as download_only:
+                run()
+            with contextlib.redirect_stdout(io.StringIO()) as command:
+                self.assertEqual(cli.cmd_weights("fetch", context, {}, ["fixture"]), 0)
+        self.assertNotIn("bin/tokencrate up", download_only.getvalue())
+        self.assertIn("The selected weights are ready.\nStart the model server with them: bash", command.getvalue())
 
     def test_a_second_fetch_into_the_same_library_is_refused(self):
         # flock is per open file description, so a second entry in-process conflicts like a second process.
