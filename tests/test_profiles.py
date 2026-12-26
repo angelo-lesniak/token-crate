@@ -339,7 +339,7 @@ class ProfileTests(unittest.TestCase):
             return stderr.getvalue()
 
         outdated = (
-            f"TokenCrate: {path} is not the pinned version, probably an earlier one; it is still served. To update, "
+            f"TokenCrate: {path} is not the pinned version; it is still served. To update, "
             "move it aside, run: bash bin/tokencrate weights fetch gpt-oss-20b-mxfp4 "
             f"({pinned.size / 1e9:.1f} GB), then down and up\n"
         )

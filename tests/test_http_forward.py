@@ -61,7 +61,8 @@ class Target(http.server.BaseHTTPRequestHandler):
         chunked = ("Transfer-Encoding", "chunked")
         if self.headers.get("Upgrade") == "websocket":
             self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
-            self.wfile.write(b"upgraded:" + self.rfile.readline())
+            last_words = int(self.path[6:]) if self.path.startswith("/last/") else 0
+            self.wfile.write(b"upgraded:" + self.rfile.readline() + b"." * last_words)
             self.close_connection = True
         elif self.path == "/cut":
             self.begin(chunked)
@@ -174,9 +175,14 @@ class ForwarderCase(unittest.TestCase):
         self.addCleanup(forwarder.wait)
         self.addCleanup(forwarder.kill)
 
-    def connect(self) -> socket.socket:
-        connection = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+    def connect(self, buffer: int | None = None) -> socket.socket:
+        """A connection, with a receive buffer of this size."""
+        connection = socket.socket()
         self.addCleanup(connection.close)
+        connection.settimeout(10)
+        if buffer:
+            connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)
+        connection.connect(("127.0.0.1", self.port))
         return connection
 
     def client(self) -> http.client.HTTPConnection:
@@ -393,6 +399,18 @@ class ModelPortTests(ContentPolicyTests, ForwarderCase):
                     self.assertTrue(self.target.waiting.wait(10))
                     self.assertFalse(self.target.left.wait(0.1))
                 self.assertTrue(self.target.left.wait(2), "the server still works on the request")
+
+    def test_a_slow_client_gets_the_last_words_of_a_websocket(self) -> None:
+        # The sockets hold an unknown amount for a client that reads nothing
+        # yet; with one of these lengths, the end waits in the forwarder.
+        lengths = range(0, 4_000_000, 32_000)
+        clients = [self.connect(4096) for _ in lengths]
+        for client, length in zip(clients, lengths, strict=True):
+            head = f"GET /last/{length} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade"
+            client.sendall(head.encode() + b"\r\n\r\nframe\n")
+        time.sleep(0.5)
+        received = [len(read_all(client).partition(b"upgraded:frame\n")[2]) for client in clients]
+        self.assertEqual(received, list(lengths))
 
     def test_an_answered_request_leaves_no_connection_to_the_server(self) -> None:
         client = self.client()

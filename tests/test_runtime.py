@@ -655,7 +655,7 @@ class StackTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
             self.up(LLM_DEVICE="nvidia", LLM_DEFAULT_PROFILE="", LLM_JUDGE_SERVER="true", LLM_JUDGE_DEVICE="cpu")
         self.assertEqual(self.started()[-1], "tokencrate-judge")
-        self.assertRegex(stderr.getvalue(), r"\.gguf is not the pinned version, .* weights fetch kev-4b-q4-k-m \(")
+        self.assertRegex(stderr.getvalue(), r"\.gguf is not the pinned version; .* weights fetch kev-4b-q4-k-m \(")
 
 
 if __name__ == "__main__":

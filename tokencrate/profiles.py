@@ -428,7 +428,7 @@ def warn_outdated(files, models_root: Path) -> None:
         path = models_root / model_file.destination
         if models.is_outdated(path, model_file):
             warn(
-                f"{path} is not the pinned version, probably an earlier one; it is still served. To update, move it "
+                f"{path} is not the pinned version; it is still served. To update, move it "
                 f"aside, run: bash bin/tokencrate weights fetch {weights} ({model_file.size / 1_000_000_000:.1f} GB), "
                 "then down and up"
             )

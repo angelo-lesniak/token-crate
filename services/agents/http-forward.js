@@ -169,7 +169,8 @@ function forwardWebSocket(request, socket, head) {
     if (head.length) upstream.write(head);
     socket.pipe(upstream).pipe(socket);
     upstream.on("error", () => {});
-    upstream.on("close", () => socket.destroy());
+    // What the server sent last still goes out.
+    upstream.on("close", () => socket.destroySoon());
     socket.on("close", () => upstream.destroy());
   });
 }
