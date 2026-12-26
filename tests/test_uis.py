@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import io
 import os
+import signal
 import socket
 import unittest
 from pathlib import Path
@@ -15,9 +16,8 @@ from unittest.mock import patch
 from tests.fake_engine import FakeEngine, environment
 from tests.support import Scratch, free_port
 from tokencrate import TokenCrateError, env, profiles, publish, uis
-from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL
+from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL, SESSION_LABEL, UI_LABEL
 from tokencrate.engine import label
-from tokencrate.services import SESSION_LABEL, UI_LABEL
 
 PROFILE = "qwen3.8-27b-q4-mtp-2x128k"
 UI, FORWARD = "tokencrate-ui-pi-web", "tokencrate-ui-forward-pi-web"
@@ -160,6 +160,30 @@ class StartTests(UiTestCase):
                 self.assertEqual(set(self.fake.volumes()), {"tokencrate-model"})
                 self.assertEqual(list((self.settings.build_dir / "sessions").iterdir()), [])
 
+    def test_ctrl_c_while_a_ui_is_replaced_ends_the_start_with_nothing_left(self) -> None:
+        self.start(egress="pypi")
+        self.fake.forget_calls()
+        command = self.engine.command
+
+        def pressed(*arguments: str, **options):
+            if arguments[0] == "stop":
+                signal.raise_signal(signal.SIGINT)
+            return command(*arguments, **options)
+
+        with patch.object(self.engine, "command", pressed), self.assertRaises(KeyboardInterrupt):
+            self.start(egress="pypi")
+        self.assertEqual((self.ours(), self.fake.calls("run")), (set(), []))
+        self.assertEqual(set(self.fake.volumes()), {"tokencrate-model"})
+
+    def test_a_port_taken_during_the_build_leaves_the_running_ui_alone(self) -> None:
+        self.start()
+        port = free_port()
+        with contextlib.ExitStack() as servers:
+            self.building.side_effect = lambda *_: servers.enter_context(socket.create_server(("127.0.0.1", port)))
+            with self.assertRaisesRegex(TokenCrateError, f"cannot use host port {port}"):
+                self.start(ports=(publish.Port(port, 5000),))
+        self.assertEqual(self.ours(), {UI, FORWARD})
+
     def test_a_ui_that_does_not_become_ready_stays_for_its_logs(self) -> None:
         self.start()
         # The model's server keeps the state it has.
@@ -175,21 +199,27 @@ class StartTests(UiTestCase):
 
     def test_a_name_held_by_another_checkout_is_refused_and_its_container_kept(self) -> None:
         # The names are not project-scoped.
-        labels = {PROJECT_LABEL: "other", ROLE_LABEL: "ui", SESSION_LABEL: "ui-pi-web", UI_LABEL: "pi-web"}
-        self.fake.add_container(UI, labels)
-        with self.assertRaisesRegex(
-            TokenCrateError,
-            f"^the container {UI} belongs to another checkout's UI; "
-            "free it there with: bash bin/tokencrate ui stop pi-web$",
-        ):
-            self.start()
-        self.building.assert_called()
-        self.assertEqual((self.ours(), self.fake.calls("run"), self.fake.calls("rm")), ({UI}, [], []))
+        labels = {PROJECT_LABEL: "other", SESSION_LABEL: "ui-pi-web", UI_LABEL: "pi-web"}
+        for name in (UI, FORWARD, "tokencrate-publish-ui-pi-web", "tokencrate-proxy-ui-pi-web"):
+            with self.subTest(name=name):
+                self.fake.add_container(name, labels)
+                with self.assertRaisesRegex(
+                    TokenCrateError,
+                    f"^the container {name} belongs to another checkout's UI; "
+                    "free it there with: bash bin/tokencrate ui stop pi-web$",
+                ):
+                    self.start()
+                self.building.assert_called()
+                self.assertEqual((self.ours(), self.fake.calls("run"), self.fake.calls("rm")), ({name}, [], []))
+                self.fake.end(name)
+                self.engine.command("rm", name, capture=True)
+                self.fake.forget_calls()
         self.assertFalse(self.engine.foreign_container("tokencrate-llama"))
         self.assertFalse(self.engine.foreign_container("nothing"))
 
     def test_an_older_stack_is_refused(self) -> None:
-        self.fake.add_container("tokencrate-llama-1", {"com.docker.compose.project": "tokencrate"})
+        older = {"com.docker.compose.project": "tokencrate", "com.docker.compose.service": "llama"}
+        self.fake.add_container("tokencrate-llama-1", older)
         with self.assertRaisesRegex(TokenCrateError, "older TokenCrate version are present; run: .* up$"):
             self.start()
         self.building.assert_not_called()
@@ -223,6 +253,22 @@ class CommandTests(UiTestCase):
                 "UI pi-web: forwarder running http://127.0.0.1:4224/ project=unknown",
             ],
         )
+        # The forwarder of a UI that ended still runs, and nothing answers.
+        self.fake.end(UI)
+        self.assertIn(
+            "UI pi-web: exited, see: bash bin/tokencrate ui logs pi-web; project=unknown\n",
+            self.output(uis.print_status),
+        )
+
+    def test_a_ui_of_an_older_version_is_named_with_the_command_that_ends_it(self) -> None:
+        self.assertEqual(self.output(uis.stop), "no browser UIs are running\n")
+        older = {"com.docker.compose.project": "tokencrate", "com.docker.compose.service": "agent-ui"}
+        self.fake.add_container(UI, older)
+        for command, name in ((uis.stop, ""), (uis.stop, "pi-web"), (uis.logs, ""), (uis.logs, "pi-web")):
+            with self.subTest(command=command.__name__, name=name):
+                with self.assertRaisesRegex(TokenCrateError, f"older TokenCrate version are running: {UI}; .* down$"):
+                    command(self.engine, name)
+        self.assertEqual(self.fake.containers()[UI]["State"]["Status"], "running")
 
     def test_stop_removes_one_ui_or_all_of_them_with_everything_they_own(self) -> None:
         for name in ("pi-web", "custom", "third"):
@@ -233,12 +279,14 @@ class CommandTests(UiTestCase):
         # The UI container of the third is gone; its helpers count.
         self.fake.end("tokencrate-ui-third")
         self.engine.command("rm", "tokencrate-ui-third")
+        # Of a fourth, a failed end left a volume.
+        self.fake.add_volume("tokencrate-ui-fourth-in", {**labels, SESSION_LABEL: "ui-fourth", UI_LABEL: "fourth"})
         with self.assertRaisesRegex(TokenCrateError, "^no UI container found: absent$"):
             uis.stop(self.engine, "absent")
         self.assertEqual(self.output(uis.stop, "pi-web"), "Stopped UI pi-web\n")
         left = {label(item, UI_LABEL) for item in (*self.fake.containers().values(), *self.fake.volumes().values())}
-        self.assertEqual(left - {""}, {"custom", "third"})
-        self.assertEqual(self.output(uis.stop), "Stopped UI custom\nStopped UI third\n")
+        self.assertEqual(left - {""}, {"custom", "third", "fourth"})
+        self.assertEqual(self.output(uis.stop), "Stopped UI custom\nStopped UI fourth\nStopped UI third\n")
         self.assertEqual((set(self.fake.containers()), set(self.fake.volumes())), (MODEL, {"tokencrate-model"}))
         self.assertEqual(self.output(uis.stop), "no browser UIs are running\n")
 

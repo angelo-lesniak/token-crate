@@ -14,34 +14,53 @@ from .engine import Engine, label, name_of, publishes, state_of
 
 PROJECT_LABEL = "com.docker.compose.project"
 SERVICE_LABEL = "com.docker.compose.service"
-MODEL_SERVICES = ("llama", "llama-forward", "judge", "judge-forward")
+# Its model services and their publishers, with the role that `doctor` knows
+# each by. The judge has no publisher any more.
+MODEL_SERVICES = {
+    "llama": "llama",
+    "llama-forward": "model-publish",
+    "judge": "judge",
+    "judge-forward": "judge",
+}
 
 
 def containers(engine: Engine) -> list[dict]:
     return engine.containers(owner=PROJECT_LABEL)
 
 
+def by_role(engine: Engine) -> list[tuple[str, dict]]:
+    """Its containers with their roles; a session's is empty."""
+    return [(MODEL_SERVICES.get(label(item, SERVICE_LABEL), ""), item) for item in containers(engine)]
+
+
 def holds_port(engine: Engine, port: str) -> bool:
     return any(publishes(item, port) for item in containers(engine))
 
 
+def running_sessions(engine: Engine) -> str:
+    """The refusal that names its terminal sessions and browser UIs that
+    run, or empty. No command of this version ends one of them alone."""
+    names = sorted(name_of(item) for role, item in by_role(engine) if not role and state_of(item) == "running")
+    if not names:
+        return ""
+    return (
+        f"sessions of an older TokenCrate version are running: {', '.join(names)}; exit a terminal session where it "
+        "runs, or end all of them, browser UIs and the model server included, with: bash bin/tokencrate down"
+    )
+
+
 def require_no_session(engine: Engine) -> None:
     """Before `up` replaces the model services: a session they serve could
-    not reach the new ones, and it is the user's to end."""
-    names = sorted(
-        name_of(item)
-        for item in containers(engine)
-        if state_of(item) == "running" and label(item, SERVICE_LABEL) not in MODEL_SERVICES
-    )
-    if names:
-        raise TokenCrateError(
-            f"sessions of an older TokenCrate version are running: {', '.join(names)}; "
-            "end them, or end all of them with: bash bin/tokencrate down"
-        )
+    not reach the new ones, and it is the user's to end. And for `ui stop`
+    and `ui logs`, which find no UI of the older version."""
+    if found := running_sessions(engine):
+        raise TokenCrateError(found)
 
 
 def problem(engine: Engine) -> str:
     """What a session that starts, and `status`, say about them."""
+    if found := running_sessions(engine):
+        return found
     if not containers(engine):
         return ""
     command = "up" if engine.settings.model_server else "down"

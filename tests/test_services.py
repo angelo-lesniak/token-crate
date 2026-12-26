@@ -23,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import SOURCE_ROOT
-from tokencrate import TokenCrateError, agentmodels, allowlists, env, keyfiles, models, runtime, services
+from tokencrate import TokenCrateError, agentmodels, allowlists, devices, env, keyfiles, models, runtime, services
 from tokencrate.containers import SPEC_LABEL, Container, Host, run_arguments
 from tokencrate.features import Feature, UiSpec
 from tokencrate.services import Session
@@ -51,6 +51,14 @@ AMD = {"LLM_DEVICE": "amd", "LLM_JUDGE_DEVICE": "amd"}
 NVIDIA = {"LLM_DEVICE": "nvidia", "LLM_JUDGE_DEVICE": "nvidia"}
 CPU = {"LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "cpu"}
 NAME_FILES = {"/etc/hosts": "services/agents/hosts", "/etc/resolv.conf": "services/agents/resolv.conf"}
+
+
+def llama(host: Host, settings: env.Settings) -> Container:
+    return services.llama(host, settings, devices.model_device(settings, "LLM_DEVICE"))
+
+
+def judge(host: Host, settings: env.Settings) -> Container:
+    return services.judge(host, settings, devices.model_device(settings, "LLM_JUDGE_DEVICE"))
 
 
 def session(**changes) -> Session:
@@ -87,7 +95,7 @@ class ShapeTestCase(unittest.TestCase):
             ("tokencrate.devices.vendor_render_node", lambda *_: NODE),
             ("tokencrate.devices.amd_backend", lambda *_: (self.backend, "")),
             ("tokencrate.devices.kfd_problem", lambda *_: self.kfd_problem),
-            ("tokencrate.services.render_group", self.render_group),
+            ("tokencrate.devices.render_group", self.render_group),
         ):
             patcher = mock.patch(target, fake)
             patcher.start()
@@ -109,13 +117,9 @@ class ShapeTestCase(unittest.TestCase):
 
 class GoldenTests(ShapeTestCase):
     def shapes(self, host: Host) -> dict[str, Container]:
-        def llama(backend: str = "", **values: str) -> Container:
+        def on(shape: Callable, backend: str = "", **values: str) -> Container:
             self.backend = backend
-            return services.llama(host, self.settings(**values))
-
-        def judge(backend: str = "", **values: str) -> Container:
-            self.backend = backend
-            return services.judge(host, self.settings(**values))
+            return shape(host, self.settings(**values))
 
         def of(shape: Callable, *arguments, settings: dict[str, str] | None = None, **changes) -> Container:
             return shape(host, self.settings(**(settings or {})), session(**changes), *arguments)
@@ -124,15 +128,15 @@ class GoldenTests(ShapeTestCase):
         ports = ((4300, 80), (5000, 5000))
         self.group = ""
         shapes = {
-            "llama-cpu": llama(**CPU),
-            "llama-cuda": llama(**NVIDIA),
-            "llama-cuda-metrics": llama(**NVIDIA, LLM_DASHBOARD="true"),
-            "llama-vulkan": llama("vulkan", **AMD),
-            "llama-rocm": llama("rocm", **AMD),
-            "judge-cpu": judge(**CPU),
-            "judge-cuda": judge(**NVIDIA),
-            "judge-vulkan": judge("vulkan", **AMD),
-            "judge-rocm": judge("rocm", **AMD),
+            "llama-cpu": on(llama, **CPU),
+            "llama-cuda": on(llama, **NVIDIA),
+            "llama-cuda-metrics": on(llama, **NVIDIA, LLM_DASHBOARD="true"),
+            "llama-vulkan": on(llama, "vulkan", **AMD),
+            "llama-rocm": on(llama, "rocm", **AMD),
+            "judge-cpu": on(judge, **CPU),
+            "judge-cuda": on(judge, **NVIDIA),
+            "judge-vulkan": on(judge, "vulkan", **AMD),
+            "judge-rocm": on(judge, "rocm", **AMD),
             "llama-publish": services.model_publisher(host, self.settings(RESTART_POLICY="unless-stopped")),
             "agent-pi": of(services.agent, ("pi", "--print", "two words")),
             "agent-pi-judge": of(services.agent, judge=True),
@@ -157,8 +161,8 @@ class GoldenTests(ShapeTestCase):
         }
         self.group = "a group"
         shapes |= {
-            "llama-vulkan-render-group": llama("vulkan", **AMD),
-            "judge-rocm-render-groups": judge("rocm", **AMD),
+            "llama-vulkan-render-group": on(llama, "vulkan", **AMD),
+            "judge-rocm-render-groups": on(judge, "rocm", **AMD),
             "agent-pi-render-group": of(services.agent, render_node=NODE),
         }
         return shapes
@@ -217,8 +221,8 @@ class BoundaryTests(ShapeTestCase):
         self.stack = {
             container.role: container
             for container in (
-                services.llama(self.host, settings),
-                services.judge(self.host, settings),
+                llama(self.host, settings),
+                judge(self.host, settings),
                 services.model_publisher(self.host, settings),
                 services.agent(*shape),
                 services.ui(*shape),
@@ -356,12 +360,12 @@ class BoundaryTests(ShapeTestCase):
 class ShapeTests(ShapeTestCase):
     def test_the_model_services_and_their_publisher_take_the_restart_policy(self) -> None:
         settings = self.settings(RESTART_POLICY="unless-stopped")
-        for shape in (services.llama, services.judge, services.model_publisher):
+        for shape in (llama, judge, services.model_publisher):
             self.assertEqual(shape(HOSTS[0], settings).restart, "unless-stopped", shape.__name__)
 
     def test_a_changed_file_that_is_read_once_changes_the_container(self) -> None:
         for shape, file in (
-            (services.llama, "build/models.ini"),
+            (llama, "build/models.ini"),
             (services.model_publisher, "services/agents/shim.js"),
         ):
             before = shape(HOSTS[0], self.settings())
@@ -372,20 +376,30 @@ class ShapeTests(ShapeTestCase):
     def test_the_configuration_label_is_what_a_session_start_compares(self) -> None:
         settings = self.settings()
         self.assertEqual(
-            dict(services.llama(HOSTS[0], settings).labels),
+            dict(llama(HOSTS[0], settings).labels),
             {"io.tokencrate.config-sha256": runtime.config_digest(settings)},
         )
 
     def test_rocm_without_its_compute_node_is_refused_naming_the_setting(self) -> None:
         self.backend, self.kfd_problem = "rocm", "/dev/kfd does not exist"
-        for shape, key in ((services.llama, "LLM_DEVICE"), (services.judge, "LLM_JUDGE_DEVICE")):
+        for shape, key in ((llama, "LLM_DEVICE"), (judge, "LLM_JUDGE_DEVICE")):
             with self.assertRaisesRegex(TokenCrateError, f"^{key}=amd with the ROCm backend: /dev/kfd does not exist"):
                 shape(HOSTS[0], self.settings(**AMD))
+
+    def test_the_judge_has_as_long_as_its_device_takes(self) -> None:
+        for values, timeout in (
+            ({}, "60000"),
+            ({"LLM_JUDGE_DEVICE": "nvidia"}, "5000"),
+            ({"LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "amd"}, "180000"),
+        ):
+            with self.subTest(**values):
+                environment = dict(services.agent(HOSTS[0], self.settings(**values), session()).environment)
+                self.assertEqual(environment["TOKENCRATE_JUDGE_TIMEOUT_MS"], timeout)
 
     def test_a_process_limit_that_limits_nothing_is_refused(self) -> None:
         for value in ("0", "-1", "many", ""):
             with self.assertRaisesRegex(TokenCrateError, "^LLM_PIDS_LIMIT must be a number of processes"):
-                services.llama(HOSTS[0], self.settings(LLM_PIDS_LIMIT=value))
+                llama(HOSTS[0], self.settings(LLM_PIDS_LIMIT=value))
 
     def test_the_shipped_files_a_container_mounts_exist(self) -> None:
         settings = env.load(SOURCE_ROOT, {})
@@ -393,7 +407,7 @@ class ShapeTests(ShapeTestCase):
         shape = (HOSTS[0], settings, start)
         with mock.patch("tokencrate.services._digest", return_value=""):
             containers = [
-                services.llama(HOSTS[0], settings),
+                llama(HOSTS[0], settings),
                 services.model_publisher(HOSTS[0], settings),
                 services.ui(*shape),
                 services.proxy(*shape),
@@ -485,18 +499,17 @@ class AmdHostTests(unittest.TestCase):
             patcher = mock.patch(target, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        for target in ("tokencrate.devices.os.stat", "tokencrate.engine.os.stat"):
-            patcher = mock.patch(target, side_effect=fake_stat)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch("tokencrate.devices.os.stat", side_effect=fake_stat)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         patcher = mock.patch("tokencrate.devices.os.access", return_value=True)
         patcher.start()
         self.addCleanup(patcher.stop)
         return root
 
-    def llama(self, host: Host, **values: str) -> services.Gpu:
-        settings = self.settings(**values)
-        return services._gpu(host, settings, settings.device, "LLM_DEVICE")
+    def llama(self, host: Host, **values: str) -> Container:
+        with mock.patch("tokencrate.services._digest", return_value=""):
+            return llama(host, self.settings(**values))
 
     def test_auto_chooses_rocm_only_for_a_supported_gpu_with_a_usable_compute_node(self) -> None:
         for kfd, version, nodes in (
@@ -535,7 +548,7 @@ class AmdHostTests(unittest.TestCase):
         root = self.amd_host()
         (root / "sys/class/drm/renderD128/device/vendor").write_text("0x10de\n")
         with self.assertRaisesRegex(TokenCrateError, "^LLM_DEVICE=amd needs the render node of an AMD GPU"):
-            services.llama(HOSTS[0], self.settings())
+            self.llama(HOSTS[0])
 
 
 if __name__ == "__main__":

@@ -39,15 +39,16 @@ class LegacyTests(unittest.TestCase):
                 legacy.refuse(self.engine(LLM_MODEL_SERVER=server))
 
     def test_up_replaces_the_model_services_and_spares_a_running_session(self) -> None:
-        for service in legacy.MODEL_SERVICES:
+        for service in ("llama", "llama-forward", "judge", "judge-forward"):
             self.add(f"tokencrate_{service}_1", service, port="4207" if service == "llama-forward" else "")
         self.add("tokencrate-agent-0123456789ab", "agent-pi", state="exited")
         engine = self.engine()
         legacy.require_no_session(engine)
         self.assertEqual([legacy.holds_port(engine, port) for port in ("4207", "4208")], [True, False])
         self.add("tokencrate-ui-pi-web", "agent-ui")
-        with self.assertRaisesRegex(TokenCrateError, "are running: tokencrate-ui-pi-web; end them, or .* down$"):
-            legacy.require_no_session(engine)
+        for refusal in (legacy.require_no_session, legacy.refuse):
+            with self.assertRaisesRegex(TokenCrateError, "are running: tokencrate-ui-pi-web; exit .* down$"):
+                refusal(engine)
 
     def test_the_whole_stack_goes_with_its_pods_and_networks(self) -> None:
         self.add("tokencrate_llama_1", "llama", Pod="pod1")

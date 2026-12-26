@@ -8,8 +8,7 @@ import json
 
 from tests.support import Scratch
 from tokencrate import engine, env
-from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL
-from tokencrate.services import SESSION_LABEL, UI_LABEL
+from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL, SESSION_LABEL, UI_LABEL
 
 
 class FakeEngine:

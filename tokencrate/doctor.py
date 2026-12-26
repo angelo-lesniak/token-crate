@@ -239,7 +239,7 @@ def _meminfo_kb(key: str) -> int | None:
 
 
 def _amd_facts(settings: Settings) -> AmdFacts:
-    """The AMD GPU as `up` finds it (engine.model_files), with what doctor
+    """The AMD GPU as `up` finds it (devices.model_device), with what doctor
     reports of it; the refusal `up` would raise is kept as the problem."""
     who = " and ".join(
         f"{key}=amd"
@@ -338,10 +338,10 @@ def _model_containers(engine: EngineFacts | None, settings: Settings) -> list[tu
     listing = Engine(engine.name, settings)
     try:
         ours = [(label(item, ROLE_LABEL), item) for item in listing.containers(all_states=False)]
-        old = [(label(item, legacy.SERVICE_LABEL), item) for item in legacy.containers(listing)]
+        found = ours + legacy.by_role(listing)
     except (TokenCrateError, OSError):
         return []
-    return [(role, item) for role, item in ours + old if state_of(item) == "running"]
+    return [(role, item) for role, item in found if state_of(item) == "running"]
 
 
 def gather(settings: Settings) -> HostFacts:
@@ -370,7 +370,7 @@ def gather(settings: Settings) -> HostFacts:
         port=settings.port,
         port_in_use=bool(loopback_bind_error(settings.port)),
         own_container_holds_port=any(
-            role in ("model-publish", "llama-forward") and publishes(item, settings.port) for role, item in running
+            role == "model-publish" and publishes(item, settings.port) for role, item in running
         ),
         own_model_service_running=any(role in ("llama", "judge") for role, _ in running),
         judge_server=settings.judge_server,

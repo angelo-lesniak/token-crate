@@ -15,9 +15,8 @@ from unittest import mock
 
 from tests.fake_engine import FakeEngine
 from tests.support import Scratch
-from tokencrate import engine, stale
-from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL
-from tokencrate.services import SESSION_LABEL
+from tokencrate import session, stale
+from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL, SESSION_LABEL, WRAPPER_LABEL
 
 # A wrapper mark no process carries: its wrapper was killed.
 DEAD = "999999999:1"
@@ -29,14 +28,14 @@ class SweepTests(unittest.TestCase):
         self.addCleanup(self.scratch.close)
         self.fake = FakeEngine(self.scratch)
         self.engine = self.fake.engine()
-        self.live = engine.process_mark(os.getpid())
+        self.live = session.process_mark(os.getpid())
 
     def session(
         self, session: str, mark: str, *, state: str = "running", helpers: bool = True, project: str = "tokencrate"
     ) -> None:
         """A session's volume and helpers, and its own container in `state`
         unless that is empty."""
-        labels = {PROJECT_LABEL: project, SESSION_LABEL: session, engine.WRAPPER_LABEL: mark}
+        labels = {PROJECT_LABEL: project, SESSION_LABEL: session, WRAPPER_LABEL: mark}
         self.fake.add_volume(f"{project}-{session}-proxy", labels)
         if helpers:
             for role in ("proxy", "publish"):
@@ -111,15 +110,15 @@ class SweepTests(unittest.TestCase):
 
     def test_a_killed_wrapper_that_nobody_reaped_counts_as_gone(self) -> None:
         child = subprocess.Popen(["sleep", "60"])
-        mark = engine.process_mark(child.pid)
-        self.assertTrue(engine.process_alive(mark))
+        mark = session.process_mark(child.pid)
+        self.assertTrue(session.process_alive(mark))
         child.send_signal(signal.SIGKILL)
         deadline = time.monotonic() + 5
-        while engine.process_mark(child.pid) and time.monotonic() < deadline:
+        while session.process_mark(child.pid) and time.monotonic() < deadline:
             time.sleep(0.01)
         try:
             # A zombie keeps its /proc entry and start time until reaped.
             self.assertTrue(os.path.exists(f"/proc/{child.pid}"))
-            self.assertFalse(engine.process_alive(mark))
+            self.assertFalse(session.process_alive(mark))
         finally:
             child.wait()

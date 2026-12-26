@@ -9,11 +9,10 @@ route out and a publisher that holds host ports, so `up` and every `agent`,
 from __future__ import annotations
 
 from . import TokenCrateError, warn
-from .containers import ROLE_LABEL
-from .engine import WRAPPER_LABEL, Engine, label, name_of, process_alive, state_of
+from .containers import ROLE_LABEL, SESSION_LABEL, WRAPPER_LABEL
+from .engine import Engine, label, name_of, state_of
 from .runtime import STOPPED_STATES
-from .services import SESSION_LABEL
-from .session import end_session
+from .session import end_session, process_alive
 
 
 def orphans(engine: Engine) -> list[str]:
@@ -38,7 +37,7 @@ def sweep(engine: Engine) -> None:
     """Remove the sessions nobody owns, in this project alone (its label).
     They are listed again under the stack lock, which a start holds while
     it creates what a session owns. One that cannot be removed is named and
-    left to `down`."""
+    left to the next start."""
     if not orphans(engine):
         return
     with engine.lock("sweep"):
@@ -47,3 +46,5 @@ def sweep(engine: Engine) -> None:
                 end_session(engine, session)
             except TokenCrateError as error:
                 warn(f"the ended session {session} left something behind: {error}")
+            if engine.interrupted:
+                raise KeyboardInterrupt

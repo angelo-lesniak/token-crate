@@ -24,8 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from . import TokenCrateError, devices
-from .engine import DEVICE_BACKENDS, Engine
+from . import TokenCrateError
+from .engine import Engine
 from .env import LLAMA_TAG_KEYS, Settings, load_pins
 
 INPUTS_LABEL = "io.tokencrate.inputs"
@@ -58,16 +58,9 @@ def _pinned(settings: Settings, *keys: str) -> tuple[tuple[str, str], ...]:
     return tuple((key, pins[key]) for key in keys)
 
 
-def llama(settings: Settings, device: str) -> Image:
-    """The llama.cpp image of the model services on `device`: one
-    Dockerfile, with the pins of the device's backend."""
-    if device == "amd":
-        node = devices.vendor_render_node("amd", "a model service on amd", devices.DRM_CLASS, devices.DRI_DIRECTORY)
-        backend, _ = devices.amd_backend(
-            settings.amd_backend, node, devices.KFD, devices.KFD_TOPOLOGY, devices.DRM_CLASS
-        )
-    else:
-        backend = DEVICE_BACKENDS[device]
+def llama(settings: Settings, backend: str) -> Image:
+    """The llama.cpp image of a model service: one Dockerfile, with the pins
+    of the backend (`devices.ModelDevice`)."""
     key = LLAMA_TAG_KEYS[backend]
     (_, tag), (_, digest) = _pinned(settings, key, key.removesuffix("_TAG") + "_DIGEST")
     return Image(

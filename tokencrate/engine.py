@@ -20,7 +20,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import TokenCrateError, warn
@@ -41,9 +41,6 @@ from .env import Settings
 from .files import write_atomic
 
 ENGINES = ("podman", "docker")
-# On everything a session starts: the wrapper process that started it
-# (`process_mark`), so `stale.sweep` leaves a start that still runs alone.
-WRAPPER_LABEL = "io.tokencrate.wrapper"
 # Docker's bridges, by `Container.network`. No container reaches another on
 # its bridge; a publisher's packets keep their private source address, so
 # none of them finds a way back from outside the host.
@@ -54,23 +51,6 @@ DOCKER_BRIDGES = {
     },
     "out": {"com.docker.network.bridge.enable_icc": "false"},
 }
-
-
-def process_mark(pid: int) -> str:
-    """`<pid>:<start time>` of a running process (its start in clock ticks
-    after boot, /proc/<pid>/stat), which no later process with a reused
-    PID shares; empty for a process that is gone, a zombie included."""
-    try:
-        fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
-    except (OSError, IndexError):
-        return ""
-    return f"{pid}:{fields[19]}" if len(fields) > 19 and fields[0] != "Z" else ""
-
-
-def process_alive(mark: str) -> bool:
-    """Whether the process a `process_mark` names still runs."""
-    pid = mark.partition(":")[0]
-    return pid.isdigit() and process_mark(int(pid)) == mark
 
 
 def publishes(container: dict, port: str) -> bool:
@@ -103,28 +83,13 @@ def missing_only(errors: str | None) -> bool:
     return bool(lines) and all(any(text in line for text in gone) for line in lines)
 
 
-@contextlib.contextmanager
-def uninterrupted() -> Iterator[None]:
-    """Ctrl-C is ignored, by the engine commands of the block too, so that
-    a second one cannot cut a removal short."""
-    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGINT, before)
-
-
 def _run(command: list[str], env: dict[str, str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(command, env=env, check=False, **kwargs)
 
 
-def _refuse_on_failure(result: subprocess.CompletedProcess, capture: bool, summary: str) -> None:
-    """One wording for a failed engine call: the summary, and the first
-    line of stderr when it was captured."""
-    if result.returncode == 0:
-        return
-    detail = (result.stderr or "").strip() if capture else ""
-    raise TokenCrateError(summary + (f": {detail}" if detail else ""))
+def cause_of(result: subprocess.CompletedProcess) -> str:
+    """What a failed command said; its status when it said nothing."""
+    return (result.stderr or "").strip() or f"exit status {result.returncode}"
 
 
 def run_tool(command: list[str], env: dict[str, str]) -> tuple[str | None, str]:
@@ -139,8 +104,7 @@ def run_tool(command: list[str], env: dict[str, str]) -> tuple[str | None, str]:
         return None, str(error)
     if result.returncode == 0:
         return result.stdout, ""
-    cause = (result.stderr or "").strip().partition("\n")[0]
-    return None, cause or f"exit status {result.returncode}"
+    return None, cause_of(result).partition("\n")[0]
 
 
 def tool_output(command: list[str], env: dict[str, str]) -> str | None:
@@ -222,27 +186,13 @@ def inspect_engine(name: str, env: dict[str, str]) -> EngineFacts:
     return facts
 
 
-def render_group(engine: str, node: str) -> str:
-    """The group a container needs to open a device node, as the engine
-    spells it, or empty for a node everyone may read and write. Rootless
-    Podman maps no host group into the container; crun's keep-groups keeps
-    the caller's own, all of them, for access checks. Docker adds the
-    node's group by number (devices.vendor_render_node and
-    devices.kfd_problem refuse group 0)."""
-    info = os.stat(node)
-    if info.st_mode & 0o006 == 0o006:
-        return ""
-    return "keep-groups" if engine == "podman" else str(info.st_gid)
-
-
-# The llama.cpp backend of each device; `amd` has two (devices.amd_backend).
-DEVICE_BACKENDS = {"nvidia": "cuda", "cpu": "cpu"}
-
-
 @dataclass
 class Engine:
     name: str
     settings: Settings
+    # Whether Ctrl-C came during an `uninterrupted` block.
+    interrupted: bool = field(default=False, init=False)
+    _apart: bool = field(default=False, init=False)
 
     @property
     def env(self) -> dict[str, str]:
@@ -260,10 +210,30 @@ class Engine:
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
             text=True,
+            start_new_session=self._apart,
         )
-        if check:
-            _refuse_on_failure(result, capture, f"{self.name} {args[0]} failed")
+        if check and result.returncode:
+            raise TokenCrateError(f"{self.name} {args[0]} failed" + (f": {cause_of(result)}" if capture else ""))
         return result
+
+    @contextlib.contextmanager
+    def uninterrupted(self) -> Iterator[None]:
+        """Ctrl-C does not cut the block short; `interrupted` tells the
+        caller that one came. The block's engine commands run in a session
+        of their own, where the terminal's signal does not reach them: a
+        Podman command handles SIGINT even when it is started with the
+        signal ignored, and ends halfway."""
+
+        def note(*_) -> None:
+            self.interrupted = True
+
+        before = signal.signal(signal.SIGINT, note)
+        self._apart = True
+        try:
+            yield
+        finally:
+            self._apart = False
+            signal.signal(signal.SIGINT, before)
 
     @property
     def lock_file(self) -> Path:
@@ -323,7 +293,7 @@ class Engine:
             return []
         result = self.command(kind, "inspect", "--format", "{{json .}}", *names, capture=True, check=False)
         if result.returncode and not missing_only(result.stderr):
-            raise TokenCrateError(f"{self.name} {kind} inspect failed: {(result.stderr or '').strip()}")
+            raise TokenCrateError(f"{self.name} {kind} inspect failed: {cause_of(result)}")
         return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
     def containers(self, *, all_states: bool = True, only: str = "", owner: str = "") -> list[dict]:
@@ -337,17 +307,16 @@ class Engine:
         """The one container of a model service or its publisher, in any state."""
         return next(iter(self.containers(only=f"{ROLE_LABEL}={role}")), None)
 
-    def running_llama_id(self) -> str:
-        found = self.container("llama")
-        if found is None or state_of(found) != "running":
-            raise TokenCrateError("the llama container is not running (run: bash bin/tokencrate up)")
-        return str(found["Id"])
+    def running(self, role: str) -> dict | None:
+        """The container of a model service that runs."""
+        found = self.container(role)
+        return found if found and state_of(found) == "running" else None
 
-    def container_state(self, container_id: str) -> str:
-        """`.State.Status` of a container, by id or name (running, exited,
-        ...), or `removed` when the engine no longer knows the container."""
-        result = self.command("inspect", "--format", "{{.State.Status}}", container_id, capture=True, check=False)
-        return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "removed"
+    def container_state(self, name: str) -> str:
+        """The state of a container, by name or ID; `removed` when the
+        engine does not know it."""
+        found = self._inspect("container", [name])
+        return state_of(found[0]) if found else "removed"
 
     def foreign_container(self, name: str) -> bool:
         """Whether a container of this name exists that belongs to no
@@ -412,7 +381,7 @@ class Engine:
         try:
             return client.wait()
         except BaseException:
-            with uninterrupted():
+            with self.uninterrupted():
                 self._stop_client(client, container.name)
             raise
 
@@ -441,7 +410,7 @@ class Engine:
                     # `rm` is retried until that removal is done.
                     if not result.returncode or missing_only(result.stderr):
                         break
-                    detail = (result.stderr or "").strip()
+                    detail = cause_of(result)
                     removing = "removal of container " in detail and "is already in progress" in detail
                     if not removing or time.monotonic() >= deadline:
                         raise TokenCrateError(f"{self.name} {action} failed: {detail}")
@@ -460,7 +429,7 @@ class Engine:
         if names:
             result = self.command(kind, "rm", *names, capture=True, check=False)
             if result.returncode and not missing_only(result.stderr):
-                raise TokenCrateError(f"{self.name} {kind} rm failed: {(result.stderr or '').strip()}")
+                raise TokenCrateError(f"{self.name} {kind} rm failed: {cause_of(result)}")
 
     def _require_volumes(self, container: Container) -> None:
         """A `run` creates a missing volume as a plain directory on disk,
@@ -469,7 +438,8 @@ class Engine:
         names = {mount.source for mount in container.mounts if mount.volume}
         ours = {item["Name"] for item in self._inspect("volume", sorted(names)) if self._owns(item)}
         if missing := sorted(names - ours):
-            raise TokenCrateError(f"the volume {missing[0]} is gone; run: bash bin/tokencrate up")
+            remedy = "run: bash bin/tokencrate up" if self.settings.model_server else "start the session again"
+            raise TokenCrateError(f"the volume {missing[0]} is gone; {remedy}")
 
     def _owns(self, document: dict) -> bool:
         return label(document, PROJECT_LABEL) == self.settings.project_name
@@ -509,7 +479,7 @@ class Engine:
             if result.returncode:
                 raise TokenCrateError(
                     f"the {kind} {name} has other options than this start needs, and could not be replaced: "
-                    f"{(result.stderr or '').strip()}; run: bash bin/tokencrate down"
+                    f"{cause_of(result)}; run: bash bin/tokencrate down"
                 )
         self.command(*create, capture=True)
 

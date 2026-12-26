@@ -79,7 +79,7 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.clock, 0)
 
     def test_a_removed_container_fails_immediately(self) -> None:
-        # `removed` is what Engine.container_state reports when inspect fails.
+        # `removed` is what Engine.container_state reports for an unknown one.
         with self.assertRaisesRegex(TokenCrateError, "the container tokencrate-llama is removed before it was ready"):
             self.wait(self.settings(), Polled("running", "running", "removed"), {"models": None})
         with self.assertRaisesRegex(TokenCrateError, "the container tokencrate-llama is removed before it was ready"):
@@ -491,6 +491,14 @@ class StackTests(unittest.TestCase):
         self.assertEqual(self.started(), ["tokencrate-llama"])
         self.assertEqual({state_of(item) for item in self.fake.containers().values()}, {"running"})
 
+    def test_an_image_rebuilt_under_its_name_replaces_the_server(self) -> None:
+        self.up(FAKE_ENGINE_IMAGE="sha256:1")
+        self.fake.forget_calls()
+        self.up(FAKE_ENGINE_IMAGE="sha256:1")
+        self.assertEqual(self.started(), [])
+        self.up(FAKE_ENGINE_IMAGE="sha256:2")
+        self.assertEqual(self.started(), ["tokencrate-llama"])
+
     def test_up_refuses_a_volume_that_is_not_its_own(self) -> None:
         self.fake.add_volume("tokencrate-model")
         with self.assertRaisesRegex(TokenCrateError, "volume tokencrate-model was not made by TokenCrate; remove it"):
@@ -519,7 +527,7 @@ class StackTests(unittest.TestCase):
         port.assert_called_once()
         self.assertEqual(self.started(), ["tokencrate-llama-publish", "tokencrate-llama"])
         add("agent-ui")
-        with self.assertRaisesRegex(TokenCrateError, "are running: tokencrate-agent-ui-1; end them"):
+        with self.assertRaisesRegex(TokenCrateError, "are running: tokencrate-agent-ui-1; exit a terminal session"):
             self.up()
         runtime.stop_stack(engine)
         self.assertEqual(self.fake.containers(), {})

@@ -5,7 +5,7 @@ agent sessions as the browser asks for them, so unlike a terminal session
 it is detached, outlives any one conversation, is reachable on a published
 loopback port through a forwarder, and has to be findable afterwards for
 `ui stop` and `ui logs`. Everything of a UI carries its name as a label
-(`services.UI_LABEL`), which these commands go by.
+(`containers.UI_LABEL`), which these commands go by.
 """
 
 from __future__ import annotations
@@ -15,12 +15,11 @@ import urllib.parse
 from pathlib import Path
 
 from . import TokenCrateError, features, legacy, profiles, publish, runtime, services, stale
-from .containers import ROLE_LABEL
+from .containers import ROLE_LABEL, UI_LABEL
 from .engine import Engine, label, name_of, state_of
 from .env import SERVICE_HOST, Settings
 from .localhttp import http_get
-from .services import UI_LABEL
-from .session import SkillRequest, end_session, plan, resolve_project_directory
+from .session import SkillRequest, abandon, end_session, plan, resolve_project_directory
 
 # How long `ui` waits for the UI to answer on the published port.
 UI_START_TIMEOUT = 90
@@ -48,8 +47,11 @@ def access(container: dict) -> str:
 
 def stop(engine: Engine, name: str = "") -> int:
     with engine.lock("ui stop"):
-        # A UI whose own container is gone may still have a forwarder.
-        names = sorted({found for item in engine.containers() if (found := label(item, UI_LABEL))})
+        # A UI whose own container is gone may still have a forwarder, or a volume.
+        owned = [*engine.containers(), *engine.volumes()]
+        names = sorted({found for item in owned if (found := label(item, UI_LABEL))})
+        if not names or name and name not in names:
+            legacy.require_no_session(engine)
         if name and name not in names:
             raise TokenCrateError(f"no UI container found: {name}")
         for stopped in [name] if name else names:
@@ -66,13 +68,15 @@ def logs(engine: Engine, name: str = "") -> int:
         raise TokenCrateError("several UIs are present; name one: bash bin/tokencrate ui logs <name>")
     found = owned.get(name) if name else next(iter(owned.values()), None)
     if found is None:
+        legacy.require_no_session(engine)
         raise TokenCrateError(f"no UI container found{': ' + name if name else ''}")
     return engine.command("logs", "--follow", found["Id"], check=False).returncode
 
 
 def print_status(engine: Engine) -> None:
     """One line per UI, from its UI container: a UI whose forwarder
-    never started still holds its project, and with `--cloud` the keys."""
+    never started still holds its project, and with `--cloud` the keys. The
+    forwarder of a UI that ended still listens, and nothing answers."""
     forwarders = containers(engine, "ui-forward")
     for name, item in containers(engine, "ui").items():
         listening = "forwarder missing"
@@ -81,6 +85,8 @@ def print_status(engine: Engine) -> None:
             bound = ports.get(f"{services.SERVICE_PORT}/tcp") or []
             urls = ", ".join(f"http://{e['HostIp']}:{e['HostPort']}/" for e in bound)
             listening = f"forwarder {state_of(forwarder)} {urls}"
+        if (state := state_of(item)) != "running":
+            listening = f"{state}, see: bash bin/tokencrate ui logs {name};"
         project = environment(item).get("TOKENCRATE_PROJECT_DIR", "unknown")
         extra = access(item)
         print(f"UI {name}: {listening} project={project}{' ' + extra if extra else ''}")
@@ -200,12 +206,14 @@ def start(
                     f"free it there with: bash bin/tokencrate ui stop {ui_id}"
                 )
         end_session(engine, launch.session.id)
+        if engine.interrupted:
+            raise KeyboardInterrupt
         try:
             launch.start_helpers(engine)
             engine.start(services.ui(engine.host, settings, launch.session))
             engine.start(services.ui_forwarder(engine.host, settings, launch.session, int(port)))
         except BaseException:
-            end_session(engine, launch.session.id)
+            abandon(engine, launch.session.id)
             raise
     wait_for_ui(engine, (ui_name, forward_name), ui_id, port, UI_START_TIMEOUT)
     print(f"{ui_id} is ready at {address(entry, port, resolved)} for {resolved}")

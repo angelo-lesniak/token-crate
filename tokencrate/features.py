@@ -101,9 +101,9 @@ KNOWN_KEYS = {
 ASSET_KEYS = {"url", "sha256", "sha512", "into", "strip", "mode", "members"}
 UI_KEYS = {"command", "port", "state"}
 UI_OPTIONAL_KEYS = {"host_port", "path"}
-# A UI's name ends the names of its two containers, `tokencrate-ui-<name>`
-# and `tokencrate-ui-forward-<name>`: a DNS label (63 characters), and no
-# UI may name another UI's forwarder.
+# A UI's name ends the names of its containers and volumes, among them
+# `tokencrate-ui-<name>` and `tokencrate-ui-forward-<name>`, so no UI may be
+# called `forward-` and another UI's name.
 UI_NAME_RE = re.compile(r"^(?!forward-)[a-z0-9][a-z0-9-]{0,40}$")
 # These CLI verbs cannot also name a UI.
 UI_ACTIONS = ("list", "stop", "logs")
@@ -292,8 +292,6 @@ def read_ui(table: dict, name: str, kind: str, context: str) -> UiSpec | None:
         raise fail(context, "a UI needs a [ui] table")
     if name in UI_ACTIONS:
         raise fail(context, f"UI name {name!r} is reserved for a ui command")
-    # The name goes into the containers' names, one of which resolves on
-    # the ui network: a DNS label, and never a sibling's forwarder.
     if not UI_NAME_RE.fullmatch(name):
         raise fail(
             context,

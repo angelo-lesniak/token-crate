@@ -12,16 +12,16 @@ from pathlib import Path
 
 from . import TokenCrateError, devices, images, legacy, profiles, services
 from .agenthome import AGENTS
-from .containers import PROJECT_LABEL
-from .engine import Engine, label, state_of
+from .containers import PROJECT_LABEL, SESSION_LABEL
+from .engine import Engine, label
 from .env import Settings
 from .localhttp import http_get, http_post
-from .services import SESSION_LABEL
 
 # A container in one of these states will not answer (`restarting`: a crash
 # loop under a restart policy; `removed`: the engine no longer knows it);
 # anything else is polled again until the timeout.
 STOPPED_STATES = ("exited", "dead", "stopped", "restarting", "removing", "removed")
+LLAMA_NOT_RUNNING = "the llama container is not running (run: bash bin/tokencrate up)"
 # How many polls (two seconds apart) the default profile may still read
 # `unloaded` after this run's own load request before that counts as failed.
 LOAD_GRACE_POLLS = 3
@@ -158,12 +158,13 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         )
     if settings.dashboard:
         prepare_metrics_directory(settings)
-    images.build(engine, images.llama(settings, settings.device))
+    device = devices.model_device(settings, "LLM_DEVICE")
+    judge_device = devices.model_device(settings, "LLM_JUDGE_DEVICE") if settings.judge_server else device
     # The judge needs an image of its own only on another device.
-    if settings.judge_server and settings.judge_device != settings.device:
-        images.build(engine, images.llama(settings, settings.judge_device))
+    for backend in dict.fromkeys((device.backend, judge_device.backend)):
+        images.build(engine, images.llama(settings, backend))
     engine.pull(images.node(settings))
-    llama = services.llama(engine.host, settings)
+    llama = services.llama(engine.host, settings, device)
     with engine.lock("up"):
         legacy.require_no_session(engine)
         legacy.remove(engine)
@@ -178,7 +179,7 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     names = (llama.name, publisher.name)
     wait_until_ready(settings, engine, names, timeout, replace_other=shares_card(settings))
     if settings.judge_server:
-        judge = services.judge(engine.host, settings)
+        judge = services.judge(engine.host, settings, judge_device)
         with engine.lock("up"):
             engine.ensure_volume(services.judge_volume(engine.host))
             engine.ensure(judge)
@@ -389,7 +390,7 @@ def print_containers(settings: Settings, engine: Engine) -> None:
 
 
 def print_models(settings: Settings, engine: Engine) -> None:
-    if state_of(engine.container("llama") or {}) == "running":
+    if engine.running("llama"):
         print("Models (GET /models):")
         states = model_states(settings)
         if states is None:

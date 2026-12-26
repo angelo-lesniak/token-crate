@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import subprocess
@@ -17,8 +18,8 @@ from unittest.mock import patch
 
 from tests.fake_engine import FakeEngine
 from tests.support import Scratch, free_port
-from tokencrate import TokenCrateError, engine, env
-from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL, Container, Volume, volume_options
+from tokencrate import TokenCrateError, devices, engine, env
+from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL, Container, Mount, Volume, volume_options
 
 
 class FailingWrite:
@@ -182,24 +183,24 @@ class EngineTests(unittest.TestCase):
             ("podman", 0o666, ""),
         ):
             node = os.stat_result((stat.S_IFCHR | mode, 0, 0, 1, 0, 987, 0, 0, 0, 0))
-            with self.subTest(engine=name, mode=oct(mode)), patch.object(engine.os, "stat", return_value=node):
-                self.assertEqual(engine.render_group(name, "/dev/dri/renderD128"), group)
+            with self.subTest(engine=name, mode=oct(mode)), patch.object(devices.os, "stat", return_value=node):
+                self.assertEqual(devices.render_group(name, "/dev/dri/renderD128"), group)
 
     def test_containers_are_found_by_their_labels_alone(self) -> None:
         docker = self.fake.engine()
-        with self.assertRaisesRegex(TokenCrateError, "the llama container is not running"):
-            docker.running_llama_id()
+        self.assertIsNone(docker.running("llama"))
         self.fake.add_container("tokencrate-llama", {})
         self.assertEqual((docker.containers(), docker.container("llama")), ([], None))
         self.assertTrue(docker.foreign_container("tokencrate-llama"))
         self.assertFalse(docker.foreign_container("nothing"))
         self.fake.add_role("judge", state="exited")
         self.assertEqual(engine.name_of(docker.container("judge")), "tokencrate-judge")
+        self.assertIsNone(docker.running("judge"))
         self.assertEqual(docker.containers(all_states=False), [])
         self.assertEqual(docker.container_state("tokencrate-judge"), "exited")
         self.assertEqual(docker.container_state("nothing"), "removed")
         self.fake.add_container("mine", {PROJECT_LABEL: "tokencrate", ROLE_LABEL: "llama"})
-        self.assertEqual(docker.running_llama_id(), "id-mine")
+        self.assertEqual(docker.running("llama")["Id"], "id-mine")
 
     def test_a_container_that_ends_between_a_listing_and_its_inspection_is_left_out(self) -> None:
         docker = self.fake.engine()
@@ -243,6 +244,13 @@ class EngineTests(unittest.TestCase):
         self.fake.add_container("user", {}, Volumes=["x"])
         with self.assertRaisesRegex(TokenCrateError, "volume x has other options .*being used.*; run: .* down$"):
             docker.ensure_volume(Volume("x"))
+
+    def test_a_volume_that_cannot_be_removed_is_an_error(self) -> None:
+        docker = self.fake.engine()
+        self.fake.add_volume("x", {PROJECT_LABEL: "tokencrate"})
+        self.fake.add_container("user", {}, Volumes=["x"])
+        with self.assertRaisesRegex(TokenCrateError, "^docker volume rm failed: .*volume x is being used"):
+            docker.remove_all("volume")
 
     def test_docker_gets_a_bridge_for_each_kind_of_network_and_podman_none(self) -> None:
         for name in engine.ENGINES:
@@ -294,18 +302,31 @@ class EngineTests(unittest.TestCase):
             with self.assertRaisesRegex(TokenCrateError, "stop failed: permission denied"):
                 docker.remove_containers(["terminal"])
 
+    def test_a_missing_volume_names_up_only_where_up_makes_it(self) -> None:
+        container = Container(name="x", image="x", role="agent", mounts=(Mount("x-proxy", "/x", volume=True),))
+        for server, remedy in (("true", "run: bash bin/tokencrate up"), ("false", "start the session again")):
+            docker = self.fake.engine(LLM_MODEL_SERVER=server)
+            for start in (docker.start, docker.attach):
+                with self.assertRaisesRegex(TokenCrateError, f"^the volume x-proxy is gone; {remedy}$"):
+                    start(container)
+        self.assertEqual(self.fake.calls("run"), [])
+
     def test_an_interrupted_start_stops_the_container_its_client_still_creates(self) -> None:
         docker = self.fake.engine()
         client = mock.Mock()
         client.wait.side_effect = [KeyboardInterrupt, subprocess.TimeoutExpired("run", 0.5), 0, 0]
         client.poll.side_effect = [None, None, 137]
+        # Another Ctrl-C meanwhile does not end the tries.
         with (
             patch.object(engine.subprocess, "Popen", return_value=client),
-            patch.object(engine.Engine, "command") as command,
+            patch.object(
+                engine.Engine, "command", side_effect=lambda *_, **__: signal.raise_signal(signal.SIGINT)
+            ) as command,
             self.assertRaises(KeyboardInterrupt),
         ):
             docker.attach(Container(name="terminal", image="x", role="agent"))
         self.assertEqual([call.args for call in command.call_args_list], [("stop", "-t", "5", "terminal")] * 2)
+        self.assertTrue(docker.interrupted)
 
 
 if __name__ == "__main__":

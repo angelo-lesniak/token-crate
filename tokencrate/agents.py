@@ -12,12 +12,13 @@ from __future__ import annotations
 import os
 import secrets
 import shutil
+import signal
 import sys
 import tempfile
 from pathlib import Path
 
-from . import egresslog, features, legacy, profiles, publish, stale
-from .engine import Engine, state_of
+from . import egresslog, features, legacy, profiles, publish, stale, warn
+from .engine import Engine
 from .env import Settings
 from .session import SkillRequest, plan, resolve_project_directory
 
@@ -83,7 +84,11 @@ def run_agent(
     try:
         with launch.helpers(engine):
             started = True
-            return launch.run(engine, (agent, *arguments), tty=terminal_is_ours())
+            status = launch.run(engine, (agent, *arguments), tty=terminal_is_ours())
+        if status == 128 + signal.SIGTERM:
+            # Nothing in the session ended it, and the agent says nothing.
+            warn("the session's container was stopped from outside, as by: bash bin/tokencrate down")
+        return status
     finally:
         # After the session's end: the proxy has stopped, so its log is whole.
         if log and started:
@@ -127,8 +132,8 @@ def model_findings(engine: Engine) -> str:
     (TOKENCRATE_HOST_FINDINGS)."""
     findings = []
     for role in ("llama", "judge"):
-        found = engine.container(role)
-        if found is None or state_of(found) != "running":
+        found = engine.running(role)
+        if found is None:
             continue
         mode = (found.get("HostConfig") or {}).get("NetworkMode") or "unknown"
         findings.append(f"ok|{role} has no network" if mode == "none" else f"fail|{role} has the network {mode}")

@@ -38,9 +38,9 @@ from tokencrate import (
     runtime,
     session,
     stacks,
-    uis,
 )
 from tokencrate.cli import USAGE
+from tokencrate.containers import UI_LABEL
 
 PIN_KEYS = tuple(env.load_pins(PROJECT_ROOT / "pins.env"))
 # The pinned keys come from pins.env; none may grow a duplicate default
@@ -903,7 +903,7 @@ class ProjectContractTests(unittest.TestCase):
         for name in UI_SERVICES:
             self.assertEqual(
                 self.service(compose, name).get("labels"),
-                {uis.UI_LABEL: "${TOKENCRATE_UI:-}"},
+                {UI_LABEL: "${TOKENCRATE_UI:-}"},
                 f"{name} must carry the UI label the wrapper finds its containers by",
             )
         self.assertTrue(

@@ -40,9 +40,9 @@ from . import (
     warn,
 )
 from .agenthome import GLOBAL_MEMORY, MEMORY_DIRECTORY, agent_home_name, persistent_directories
-from .containers import ROLE_LABEL
+from .containers import CONFIG_LABEL, ROLE_LABEL, SESSION_LABEL
 from .devices import DRI_DIRECTORY, DRM_CLASS
-from .engine import Engine, label, name_of, process_mark, state_of, uninterrupted
+from .engine import Engine, label, name_of, state_of
 from .env import CLOUD_ONLY_HINT, Settings
 
 # The keys need a route out; which one is the user's to name. One constant,
@@ -63,6 +63,23 @@ OFFLINE_NEEDS_MODEL_SERVER = (
     f"an offline session reaches only the local model, and {NO_MODEL_SERVER}: name the "
     "provider's allowlist (agent: --cloud <allowlist>; smoke --agent: --egress <allowlist>)"
 )
+
+
+def process_mark(pid: int) -> str:
+    """`<pid>:<start time>` of a running process (its start in clock ticks
+    after boot, /proc/<pid>/stat), which no later process with a reused
+    PID shares; empty for a process that is gone, a zombie included."""
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+    except (OSError, IndexError):
+        return ""
+    return f"{pid}:{fields[19]}" if len(fields) > 19 and fields[0] != "Z" else ""
+
+
+def process_alive(mark: str) -> bool:
+    """Whether the process a `process_mark` names still runs."""
+    pid = mark.partition(":")[0]
+    return pid.isdigit() and process_mark(int(pid)) == mark
 
 
 def cloud_keys_file(settings: Settings, project: Path) -> Path:
@@ -304,12 +321,10 @@ def require_session_ready(
             )
     selection = resolve_skills(settings, request or SkillRequest(), selected)
     if settings.model_server:
-        llama = engine.container("llama") or {}
-        if state_of(llama) != "running":
-            raise TokenCrateError(
-                f"the llama container is not running (run: bash bin/tokencrate up); or, {CLOUD_ONLY_HINT}"
-            )
-        if label(llama, services.CONFIG_LABEL) != runtime.config_digest(settings):
+        llama = engine.running("llama")
+        if llama is None:
+            raise TokenCrateError(f"{runtime.LLAMA_NOT_RUNNING}; or, {CLOUD_ONLY_HINT}")
+        if label(llama, CONFIG_LABEL) != runtime.config_digest(settings):
             raise TokenCrateError(
                 "the running llama configuration differs from the rendered files; run: bash bin/tokencrate up"
             )
@@ -470,16 +485,11 @@ class Launch:
                 with engine.lock("agent"):
                     self.start_helpers(engine)
             yield
-            for item in engine.containers(only=f"{services.SESSION_LABEL}={self.session.id}") if needed else ():
+            for item in engine.containers(only=f"{SESSION_LABEL}={self.session.id}") if needed else ():
                 if state_of(item) == "exited":
                     warn(f"{name_of(item)} ended while the session ran: {last_lines(engine, item['Id'])}")
         except BaseException:
-            # The failure is what the user needs; what the end could not
-            # remove is a line before it.
-            try:
-                end_session(engine, self.session.id)
-            except TokenCrateError as error:
-                warn(str(error))
+            abandon(engine, self.session.id)
             raise
         end_session(engine, self.session.id)
 
@@ -496,16 +506,25 @@ class Launch:
         return engine.attach(replace(container, environment=(*container.environment, *environment)), tty=tty)
 
 
+def abandon(engine: Engine, session_id: str) -> None:
+    """End a session that failed or was interrupted. That failure is what the
+    user needs; what the end could not remove is a line before it."""
+    try:
+        end_session(engine, session_id)
+    except TokenCrateError as error:
+        warn(str(error))
+
+
 def end_session(engine: Engine, session_id: str) -> None:
     """Remove what a session owns: its agent or UI container before the
     others, so that the proxy logs what the session still had open; its
     volumes, which an engine keeps while a container uses them; and its
     proxy configuration and key copies. Every step runs; the first that
     failed is raised after the last."""
-    mine = f"{services.SESSION_LABEL}={session_id}"
+    mine = f"{SESSION_LABEL}={session_id}"
     directory = services.session_directory(engine.settings, session_id)
     errors: list[TokenCrateError] = []
-    with uninterrupted():
+    with engine.uninterrupted():
         try:
             owned = sorted(
                 engine.containers(only=mine), key=lambda item: label(item, ROLE_LABEL) not in services.SESSION_ROLES
@@ -522,7 +541,10 @@ def end_session(engine: Engine, session_id: str) -> None:
             shutil.rmtree(directory, ignore_errors=True)
             shutil.rmtree(keyfiles.private_directory(directory), ignore_errors=True)
     if errors:
-        raise TokenCrateError(f"{errors[0]}; bash bin/tokencrate down removes what is left")
+        # A UI is nobody's leftover until `ui stop` (`stale.orphans`).
+        stop = f"bash bin/tokencrate ui stop {session_id.removeprefix('ui-')}"
+        remover = stop if session_id.startswith("ui-") else "the next agent, ui, or up"
+        raise TokenCrateError(f"{errors[0]}; {remover} removes what is left")
 
 
 def plan(
@@ -597,7 +619,7 @@ def plan(
     tag = render_image(settings, selected)
     # The judge a session asks for and `up` has started; its entrypoint then
     # refuses to start without the judge's socket.
-    judge = "judge" in names and settings.judge_server and state_of(engine.container("judge") or {}) == "running"
+    judge = "judge" in names and settings.judge_server and engine.running("judge") is not None
     session = services.Session(
         name=name,
         project=project,

@@ -288,24 +288,29 @@ class ImageTests(unittest.TestCase):
         ]
         tag = features.render(settings.root, settings.build_dir, everything)
         return [
-            images.llama(settings, "nvidia"),
+            images.llama(settings, "cuda"),
             images.llama(settings, "cpu"),
             images.agent(settings, tag),
             images.session_proxy(settings),
         ]
 
-    def test_each_device_has_the_image_of_its_backends_pins(self) -> None:
-        for device, backend in (("nvidia", "CUDA"), ("cpu", "CPU")):
-            with self.subTest(device=device):
-                image = images.llama(self.settings(), device)
-                tag, digest = (self.pins[f"LLAMA_CPP_{backend}_{kind}"] for kind in ("TAG", "DIGEST"))
+    def test_each_backend_has_the_image_of_its_pins(self) -> None:
+        for backend in ("cuda", "vulkan", "rocm", "cpu"):
+            with self.subTest(backend=backend):
+                image = images.llama(self.settings(), backend)
+                tag, digest = (self.pins[f"LLAMA_CPP_{backend.upper()}_{kind}"] for kind in ("TAG", "DIGEST"))
                 self.assertEqual(image.name, f"tokencrate/llama:{tag}")
                 self.assertEqual(image.arguments, (("LLAMA_CPP_TAG", tag), ("LLAMA_CPP_DIGEST", digest)))
-        with mock.patch("tokencrate.devices.vendor_render_node", return_value="/dev/dri/renderD128"):
-            for backend in ("vulkan", "rocm"):
-                with self.subTest(backend=backend):
-                    image = images.llama(self.settings(LLM_AMD_BACKEND=backend), "amd")
-                    self.assertEqual(image.name, f"tokencrate/llama:{self.pins[env.LLAMA_TAG_KEYS[backend]]}")
+
+    def test_a_pin_is_read_from_pins_env_alone(self) -> None:
+        # Neither the shell nor .env can put another version into an image.
+        (self.scratch.root / ".env").write_text("SQUID_VERSION=from-file\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            settings = self.settings(PI_VERSION="from-shell", NODE_TAG="from-shell", LLAMA_CPP_CPU_TAG="from-shell")
+        for image in (images.llama(settings, "cpu"), images.agent(settings, "TAG"), images.session_proxy(settings)):
+            self.assertNotIn("from-", str(image))
+            for key, value in image.arguments:
+                self.assertIn(value, self.pins.values(), key)
 
     def test_the_names_are_the_ones_the_containers_start_from(self) -> None:
         text = "".join(
@@ -316,9 +321,7 @@ class ImageTests(unittest.TestCase):
             for name in re.findall(r'image: "(tokencrate/[^"]+)"', text)
         }
         settings = self.settings()
-        with mock.patch("tokencrate.devices.vendor_render_node", return_value="/dev/dri/renderD128"):
-            built = [images.llama(self.settings(LLM_AMD_BACKEND=name), "amd").name for name in ("vulkan", "rocm")]
-        built += [images.llama(settings, device).name for device in ("nvidia", "cpu")]
+        built = [images.llama(settings, backend).name for backend in env.LLAMA_TAG_KEYS]
         built += [images.agent(settings, "TAG").name, images.session_proxy(settings).name]
         self.assertEqual(named, set(built))
 

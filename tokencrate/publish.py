@@ -16,7 +16,7 @@ import threading
 from typing import NamedTuple
 
 from . import TokenCrateError, allowlists, services
-from .containers import ROLE_LABEL
+from .containers import ROLE_LABEL, SESSION_LABEL
 from .engine import Engine, label, name_of, state_of
 from .env import PORT_RE
 
@@ -101,7 +101,7 @@ def print_status(engine: Engine) -> None:
     """One line per session with published ports."""
     for item in sorted(engine.containers(only=f"{ROLE_LABEL}=publish"), key=name_of):
         ports = ", ".join(published(item)) or "no port"
-        print(f"Published for tokencrate-{label(item, services.SESSION_LABEL)}: {ports} ({state_of(item)})")
+        print(f"Published for tokencrate-{label(item, SESSION_LABEL)}: {ports} ({state_of(item)})")
 
 
 def reach(port: Port, stop: threading.Event, reached: set[int]) -> None:
@@ -145,7 +145,7 @@ def host_findings(engine: Engine, session_id: str, ports: tuple[Port, ...], reac
     through the publisher, and the engine's port table publishing it on
     127.0.0.1 alone. Returns the number of failures."""
     failures = 0
-    found = engine.containers(only=f"{services.SESSION_LABEL}={session_id}")
+    found = engine.containers(only=f"{SESSION_LABEL}={session_id}")
     table = [line for item in found if label(item, ROLE_LABEL) == "publish" for line in published(item)]
     for port in ports:
         if port.host in reached:

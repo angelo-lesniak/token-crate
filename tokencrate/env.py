@@ -77,8 +77,8 @@ PORT_RE = re.compile(r"^[1-9][0-9]{0,4}$")
 # major `doctor` checks. Every key exactly once, a plain value without quotes
 # or whitespace, and no other key shape.
 PIN_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*_(TAG|DIGEST|VERSION)$")
-# The llama.cpp server image of each backend (engine.DEVICE_BACKENDS and
-# devices.amd_backend name the backends).
+# The llama.cpp server image of each backend (devices.model_device
+# chooses one).
 LLAMA_TAG_KEYS = {
     "cuda": "LLAMA_CPP_CUDA_TAG",
     "vulkan": "LLAMA_CPP_VULKAN_TAG",

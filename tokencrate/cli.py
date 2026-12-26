@@ -317,7 +317,8 @@ def run_probe(context: Context, kind: str, selected: list[str], options: Options
     selected = selected or [session.chosen_profile(settings, "")]
     for name in selected:
         configuration.require(name)
-    engine.running_llama_id()
+    if engine.running("llama") is None:
+        raise TokenCrateError(runtime.LLAMA_NOT_RUNNING)
     url = settings.service_url
     if kind == "smoke":
         profile = selected[0]

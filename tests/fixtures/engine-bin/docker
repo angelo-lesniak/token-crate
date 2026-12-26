@@ -15,6 +15,8 @@ log of its calls are beside the scratch checkout (PYTHONPATH). Controls
   FAKE_ENGINE_RUN_STATUS=<n>        the status of a container in the foreground
   FAKE_ENGINE_EXEC_STATUS=<n>       `exec` exits with this status after its trace
   FAKE_ENGINE_FAIL=<regex>          a call whose arguments match fails with status 125
+  FAKE_ENGINE_SLOW=<regex>          a call whose arguments match creates engine.slow and takes a second
+  FAKE_ENGINE_IMAGE=<id>            the ID of every image (default: empty)
   FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN=true   `podman compose version` names the Docker plugin
   FAKE_PODMAN_ROOTLESS=false / FAKE_PODMAN_RUNTIME=runc   `podman info --format` values
 """
@@ -26,7 +28,9 @@ import json
 import os
 import re
 import shlex
+import signal
 import sys
+import time
 from pathlib import Path
 
 from tokencrate.containers import Host, volume_options
@@ -281,10 +285,16 @@ def objects(state):
     return 1
 
 
+# Like Podman, a Go program with a handler of its own: SIGINT ends a command
+# halfway and without a word, also one started with the signal ignored.
+signal.signal(signal.SIGINT, lambda *_: os._exit(1))
 if "HF_TOKEN" in os.environ:
     fail("Hugging Face token leaked into the engine environment", 1)
 if (pattern := os.environ.get("FAKE_ENGINE_FAIL")) and re.search(pattern, shlex.join(arguments)):
     fail("the test makes this call fail")
+if (pattern := os.environ.get("FAKE_ENGINE_SLOW")) and re.search(pattern, shlex.join(arguments)):
+    state_file.with_suffix(".slow").touch()
+    time.sleep(1)
 first = arguments[0] if arguments else ""
 if first == "--version":
     print(f"{name} version 6.1.0-fake" if name == "podman" else "Docker version fake")
@@ -307,8 +317,9 @@ elif arguments[:2] == ["compose", "version"]:
 elif arguments == ["version", "--format", "{{.Server.Version}}"]:
     print("29.7.2-fake")
 elif arguments[:2] == ["image", "inspect"]:
-    # No label: `images.build` builds, and `up` compares an empty image ID.
-    pass
+    # No label: `images.build` builds.
+    if "{{.Id}}" in arguments:
+        print(os.environ.get("FAKE_ENGINE_IMAGE", ""))
 elif first in ("build", "pull"):
     trace(first)
 elif first == "exec" and arguments[2:4] == ["getent", "hosts"]:

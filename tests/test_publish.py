@@ -19,8 +19,8 @@ from unittest.mock import Mock, patch
 
 from tests.fake_engine import FakeEngine
 from tests.support import SOURCE_ROOT, Scratch, free_port
-from tokencrate import TokenCrateError, agents, engine, publish, services, stale, uis
-from tokencrate.containers import ROLE_LABEL
+from tokencrate import TokenCrateError, agents, engine, publish, stale, uis
+from tokencrate.containers import ROLE_LABEL, SESSION_LABEL
 from tokencrate.publish import Port
 
 FORWARDER = SOURCE_ROOT / "services" / "agents" / "port-forward.js"
@@ -146,7 +146,7 @@ def publisher(session: str, **ports: str) -> dict:
     return {
         "Name": f"/tokencrate-publish-{session}",
         "State": {"Status": "running"},
-        "Config": {"Labels": {ROLE_LABEL: "publish", services.SESSION_LABEL: session}},
+        "Config": {"Labels": {ROLE_LABEL: "publish", SESSION_LABEL: session}},
         "NetworkSettings": {"Ports": table},
     }
 

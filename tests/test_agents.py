@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import fcntl
 import io
 import json
 import os
@@ -12,7 +13,9 @@ import pty
 import shutil
 import signal
 import stat
+import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -33,7 +36,10 @@ from tokencrate import (
     services,
     session,
 )
+from tokencrate.containers import CONFIG_LABEL
 from tokencrate.features import Feature
+
+OLDER_LLAMA = {"com.docker.compose.project": "tokencrate", "com.docker.compose.service": "llama"}
 
 
 class ProjectDirectoryTests(unittest.TestCase):
@@ -642,7 +648,7 @@ class HelperTests(SessionTestCase):
                 block()
             self.fail(err.getvalue())
 
-        with self.assertRaisesRegex(TokenCrateError, "^docker stop failed: .*; bash bin/tokencrate down removes what"):
+        with self.assertRaisesRegex(TokenCrateError, "^docker stop failed: .*; the next agent, ui, or up removes what"):
             run(lambda: None)
         self.assertFalse((self.sessions / "agent-x").exists())
         self.assertEqual(len([call for call in self.fake.calls("volume", "rm")]), 1)
@@ -653,22 +659,47 @@ class HelperTests(SessionTestCase):
         with self.assertRaises(KeyboardInterrupt):
             run(mock.Mock(side_effect=KeyboardInterrupt))
 
-    def test_a_second_interrupt_cannot_cut_the_end_short(self) -> None:
+    def test_an_end_that_fails_says_why_and_what_removes_the_rest(self) -> None:
+        # An engine that was killed says nothing.
+        killed = subprocess.CompletedProcess([], -9, "", "")
+        for name, remover in (
+            ("agent-x", "the next agent, ui, or up removes what is left"),
+            ("ui-pi-web", "bash bin/tokencrate ui stop pi-web removes what is left"),
+        ):
+            with (
+                self.subTest(session=name),
+                mock.patch("tokencrate.engine._run", return_value=killed),
+                self.assertRaisesRegex(TokenCrateError, f"^docker container failed: exit status -9; {remover}$"),
+            ):
+                session.end_session(self.engine, name)
+
+    def test_the_helpers_start_under_the_stack_lock(self) -> None:
+        # A `down` or a sweep would otherwise take them for leftovers.
         launch, _, _ = self.plan(egress="pypi")
-        during = []
-        command = self.engine.command
+        start, held = self.engine.start, []
 
-        def watched(*arguments: str, **options):
-            during.append((arguments[0], signal.getsignal(signal.SIGINT)))
-            return command(*arguments, **options)
+        def watched(container) -> None:
+            with open(self.engine.lock_file) as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    held.append(container.role)
+            start(container)
 
-        before = signal.getsignal(signal.SIGINT)
-        with self.quiet(), self.assertRaises(KeyboardInterrupt), launch.helpers(self.engine):
-            self.engine.command = watched
-            raise KeyboardInterrupt
-        self.assertIn(("stop", signal.SIG_IGN), during)
-        self.assertEqual({handler for _, handler in during}, {signal.SIG_IGN})
-        self.assertIs(signal.getsignal(signal.SIGINT), before)
+        with self.quiet(), mock.patch.object(self.engine, "start", watched), launch.helpers(self.engine):
+            pass
+        self.assertEqual(held, ["proxy"])
+
+    def test_the_session_waits_until_its_proxy_listens(self) -> None:
+        launch, _, _ = self.plan(egress="pypi")
+        self.settings.environ["FAKE_ENGINE_LOGS"] = "TokenCrate proxy: starting"
+        with (
+            mock.patch.object(session, "HELPER_START_TIMEOUT", 0),
+            self.quiet(),
+            self.assertRaisesRegex(TokenCrateError, "tokencrate-proxy-agent-x did not become ready within 0s"),
+            launch.helpers(self.engine),
+        ):
+            self.fail("the block ran")
         self.assert_ended()
 
 
@@ -700,6 +731,13 @@ class RunTests(SessionTestCase):
         self.assertEqual(self.fake.calls("run"), [])
         lock.assert_not_called()
 
+    def test_a_session_that_down_stopped_says_so_in_one_line(self) -> None:
+        for status, line in ((143, "TokenCrate: the session's container was stopped from outside, "), (1, "")):
+            with self.subTest(status=status), self.quiet() as (_, err):
+                self.assertEqual(self.run_agent(lambda *_, status=status, **__: status), status)
+            self.assertTrue(err.getvalue().startswith(line), err.getvalue())
+            self.assertEqual(err.getvalue().count("\n"), 1 if line else 0)
+
     def test_a_session_does_not_mount_a_volume_that_is_not_this_projects(self) -> None:
         attach = self.engine.attach
 
@@ -720,7 +758,7 @@ class RunTests(SessionTestCase):
             self.assertEqual(self.attached.call_args.kwargs, {"tty": ours})
 
     def test_an_older_stack_is_refused_before_anything_starts(self) -> None:
-        self.fake.add_container("tokencrate-llama-1", {"com.docker.compose.project": "tokencrate"})
+        self.fake.add_container("tokencrate-llama-1", OLDER_LLAMA)
         with self.assertRaisesRegex(TokenCrateError, "older TokenCrate version are present; run: .* up$"):
             self.run_agent(lambda *_, **__: 0)
         with self.assertRaisesRegex(TokenCrateError, "older TokenCrate version are present; run: .* up$"):
@@ -840,12 +878,12 @@ class RunTests(SessionTestCase):
             (126, "fail|llama: the resolver check did not run (getent exited 126)"),
         ):
             engine = mock.Mock()
-            engine.container.side_effect = {"llama": llama}.get
+            engine.running.side_effect = {"llama": llama}.get
             engine.command.return_value.returncode = status
             self.assertEqual(agents.model_findings(engine).split(";"), ["fail|llama has the network bridge", finding])
             self.assertEqual(engine.command.call_args.args, ("exec", "llama-id", "getent", "hosts", "example.com"))
         # Without a model service there is nothing to judge.
-        engine.container.side_effect = {}.get
+        engine.running.side_effect = {}.get
         self.assertEqual(agents.model_findings(engine), "")
 
     def test_the_terminal_is_ours_only_in_the_foreground_of_a_terminal(self) -> None:
@@ -1096,6 +1134,30 @@ class CloudSessionTests(unittest.TestCase):
         """The arguments of the last foreground container."""
         return [call for call in self.fake.calls("run") if "--detach" not in call][-1]
 
+    def test_ctrl_c_during_the_end_cannot_cut_it_short(self) -> None:
+        # From the terminal the signal goes to the whole process group.
+        slow = self.scratch.tmp / "engine.slow"
+        with subprocess.Popen(
+            [sys.executable, "-m", "tokencrate", *self.agent("--egress", "pypi")],
+            cwd=self.scratch.root,
+            env=self.scratch.environment(**self.running, FAKE_ENGINE_SLOW="^stop "),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        ) as wrapper:
+            deadline = time.monotonic() + 30
+            while not slow.exists() and wrapper.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            os.killpg(wrapper.pid, signal.SIGINT)
+            _, err = wrapper.communicate(timeout=30)
+        self.assertTrue(slow.exists(), err)
+        self.assertNotIn("failed", err)
+        self.assertEqual(wrapper.returncode, 0, err)
+        self.assertEqual(set(self.fake.containers()), {"tokencrate-llama", "tokencrate-llama-publish"})
+        self.assertEqual(set(self.fake.volumes()), {"tokencrate-model"})
+
     def test_without_cloud_a_session_stays_local_whatever_is_configured(self) -> None:
         for flags, access in (((), None), (("--egress", "report"), "1")):
             with self.subTest(flags=flags):
@@ -1266,12 +1328,12 @@ class SessionReadinessTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         engine = mock.MagicMock()
-        engine.container.return_value = llama
+        engine.running.return_value = llama
         engine.containers.return_value = []
         engine.host = services.Host("podman", "tokencrate", 1000, 1000)
         with contextlib.redirect_stdout(io.StringIO()):
             runtime.render(settings, configuration)
-        llama["Config"]["Labels"][services.CONFIG_LABEL] = runtime.config_digest(settings)
+        llama["Config"]["Labels"][CONFIG_LABEL] = runtime.config_digest(settings)
         session.require_session_ready(settings, engine, configuration, "ci-small")
         added = dataclasses.replace(next(p for p in configuration.profiles if p.name == "ci-small"), name="ci-added")
         configuration = dataclasses.replace(configuration, profiles=configuration.profiles + (added,))
@@ -1285,5 +1347,5 @@ class SessionReadinessTests(unittest.TestCase):
         self.assertIn("ci-added", profiles.rendered_model_ids(settings.build_dir))
         with self.assertRaisesRegex(TokenCrateError, "running llama configuration differs"):
             session.require_session_ready(settings, engine, configuration, "ci-added")
-        llama["Config"]["Labels"][services.CONFIG_LABEL] = runtime.config_digest(settings)
+        llama["Config"]["Labels"][CONFIG_LABEL] = runtime.config_digest(settings)
         session.require_session_ready(settings, engine, configuration, "ci-added")

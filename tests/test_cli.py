@@ -228,10 +228,14 @@ class CliTests(unittest.TestCase):
         )
         self.assertNotIn("LLM_DASHBOARD=true", self.fake.role("llama")["Config"]["Env"])
         self.assertFalse(metrics.exists())
+        # What a killed session left goes first: its proxy has a route out.
+        labels = {f"io.tokencrate.{key}": value for key, value in (("project", "tokencrate"), ("session", "agent-x"))}
+        self.fake.add_container("tokencrate-proxy-agent-x", labels)
         started = self.succeed(
             "up", "--timeout", "5", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_DEVICE="cpu", LLM_DASHBOARD="true"
         )
         self.assertIn("TokenCrate is healthy", started)
+        self.assertNotIn("tokencrate-proxy-agent-x", self.fake.containers())
         self.assertNotIn("dashboard", started.lower())
         llama = self.fake.role("llama")
         self.assertIn("LLM_DASHBOARD=true", llama["Config"]["Env"])
@@ -879,6 +883,13 @@ class CliTests(unittest.TestCase):
         output = self.succeed("status", FAKE_ENGINE_LLAMA_RUNNING="true")
         self.assertIn("args=ps --all --filter label=io.tokencrate.project=tokencrate\n", output)
         self.assertIn("(not reachable yet)", output)
+        self.assertNotIn("older", output)
+        # An older version's UI is in no list of this one.
+        older = {"com.docker.compose.project": "tokencrate", "com.docker.compose.service": "agent-ui"}
+        self.fake.add_container("tokencrate-ui-pi-web", older)
+        self.assertIn(
+            "sessions of an older TokenCrate version are running: tokencrate-ui-pi-web; ", self.succeed("status")
+        )
 
     def test_logs_follows_the_llama_container(self) -> None:
         self.expect_failure("there is no llama container (run: bash bin/tokencrate up)", "logs")

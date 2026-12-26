@@ -14,9 +14,20 @@ import json
 import re
 from dataclasses import dataclass
 
+# The labels: on everything the project it belongs to, on a container its role
+# and the digest of its description (`spec_digest`).
 PROJECT_LABEL = "io.tokencrate.project"
 ROLE_LABEL = "io.tokencrate.role"
 SPEC_LABEL = "io.tokencrate.spec"
+# The digest of the file a container reads once, at its start: the mount
+# names only the path, so without the label an edit would go unnoticed.
+CONFIG_LABEL = "io.tokencrate.config-sha256"
+# On everything a session starts: the session (`services.Session.id`), the
+# browser UI's name, and the process that started it (`session.process_mark`),
+# so that `stale.sweep` leaves a start that still runs alone.
+SESSION_LABEL = "io.tokencrate.session"
+UI_LABEL = "io.tokencrate.ui"
+WRAPPER_LABEL = "io.tokencrate.wrapper"
 # What both engines accept as a volume name; they bind any other source as a host path.
 VOLUME_NAME_RE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 
@@ -67,7 +78,7 @@ class Container:
     seccomp: str = ""  # a profile's path; the engine's own when empty
     sysctls: tuple[str, ...] = ()
     devices: tuple[str, ...] = ()
-    groups: tuple[str, ...] = ()  # as the engine spells them (engine.render_group)
+    groups: tuple[str, ...] = ()  # as the engine spells them (devices.render_group)
     restart: str = "no"
     stop_timeout: int | None = None
     workdir: str = ""

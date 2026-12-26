@@ -27,22 +27,24 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple
 
 from . import TokenCrateError, allowlists, devices, images, keyfiles, profiles
 from .agenthome import MEMORY_DIRECTORY, persistent_directories
-from .containers import Container, Host, Mount, Tmpfs, Volume
-from .engine import WRAPPER_LABEL, render_group
+from .containers import (
+    CONFIG_LABEL,
+    SESSION_LABEL,
+    UI_LABEL,
+    WRAPPER_LABEL,
+    Container,
+    Host,
+    Mount,
+    Tmpfs,
+    Volume,
+)
+from .devices import ModelDevice
 from .env import Settings
 from .features import Feature
 
-# The digest of the file a container reads once, at its start: the mount
-# names only the path, so without the label an edit would go unnoticed.
-CONFIG_LABEL = "io.tokencrate.config-sha256"
-# The session a container or volume belongs to (`Session.id`), and the
-# browser UI (its name).
-SESSION_LABEL = "io.tokencrate.session"
-UI_LABEL = "io.tokencrate.ui"
 # The roles of the containers an agent runs in; the others serve them.
 SESSION_ROLES = ("agent", "ui")
 
@@ -89,7 +91,7 @@ class Session:
     home: Path  # on the host; only the retained directories are mounted
     features_tag: str  # names the image (features.render)
     pids_limit: int
-    wrapper: str  # engine.process_mark of the process that starts it
+    wrapper: str  # session.process_mark of the process that starts it
     profile: str = ""  # empty without a model server
     skills: str = ""  # <source>/<skill>, comma-separated
     access: str = "offline"  # offline | filtered | report
@@ -159,7 +161,7 @@ def _labels(session: Session) -> tuple[tuple[str, str], ...]:
 # --- The model services -----------------------------------------------------
 
 
-def llama(host: Host, settings: Settings) -> Container:
+def llama(host: Host, settings: Settings, device: ModelDevice) -> Container:
     """The model server: llama-server as a router over the rendered profiles,
     one model loaded at a time. It has no network because it downloads the
     image URLs of a request itself, and no switch turns that off."""
@@ -168,8 +170,7 @@ def llama(host: Host, settings: Settings) -> Container:
         host,
         settings,
         role="llama",
-        device=settings.device,
-        device_key="LLM_DEVICE",
+        device=device,
         socket=MODEL_SOCKET,
         sockets=_sockets("model", model_volume(host), read_only=False),
         arguments=(
@@ -196,7 +197,7 @@ def llama(host: Host, settings: Settings) -> Container:
     )
 
 
-def judge(host: Host, settings: Settings) -> Container:
+def judge(host: Host, settings: Settings, device: ModelDevice) -> Container:
     """The decision model of the judge feature: a second llama-server beside
     the default profile, with one model and no router. It keeps no state and
     holds no secret."""
@@ -204,8 +205,7 @@ def judge(host: Host, settings: Settings) -> Container:
         host,
         settings,
         role="judge",
-        device=settings.judge_device,
-        device_key="LLM_JUDGE_DEVICE",
+        device=device,
         socket=JUDGE_SOCKET,
         sockets=_sockets("judge", judge_volume(host), read_only=False),
         arguments=(
@@ -236,19 +236,27 @@ def _model_server(
     settings: Settings,
     *,
     role: str,
-    device: str,
-    device_key: str,
+    device: ModelDevice,
     socket: str,
     sockets: Mount,
     arguments: tuple[str, ...],
 ) -> Container:
-    gpu = _gpu(host, settings, device, device_key)
+    environment: tuple[tuple[str, str], ...] = ()
+    if device.name == "nvidia":
+        environment = (
+            ("NVIDIA_DRIVER_CAPABILITIES", "compute,utility"),
+            # The CUDA backend multiplies fp32 matrices as TF32 unless told
+            # otherwise, which cost GLM-5.3-Flash a tenth of its top-1
+            # agreement (0.9995 to 0.896).
+            ("NVIDIA_TF32_OVERRIDE", "0"),
+            ("CUDA_CACHE_PATH", "/tmp/cuda-cache"),
+        )
     pids_limit = settings.get("LLM_PIDS_LIMIT")
     if not re.fullmatch("[1-9][0-9]*", pids_limit):
         raise TokenCrateError(f"LLM_PIDS_LIMIT must be a number of processes, 1 or more, not {pids_limit!r}")
     return Container(
         name=f"{host.project}-{role}",
-        image=images.llama(settings, device).name,
+        image=images.llama(settings, device.backend).name,
         role=role,
         entrypoint="/bin/sh",
         command=(
@@ -272,7 +280,7 @@ def _model_server(
             ("LLAMA_ARG_CORS_ORIGINS", "localhost"),
             ("HOME", "/tmp"),
             ("LLAMA_CACHE", "/tmp/llama-cache"),
-            *gpu.environment,
+            *environment,
         ),
         mounts=(sockets, Mount(str(settings.weights_dir), "/models"), *_name_files(settings)),
         tmpfs=(Tmpfs("/tmp", settings.get("LLM_TMPFS_SIZE")),),
@@ -281,50 +289,19 @@ def _model_server(
         # profile, and `doctor` checks that it fits.
         memory="",
         seccomp=ENGINE_SECCOMP,
-        devices=gpu.devices,
-        groups=gpu.groups,
+        # The one GPU: the CDI device GPU_DEVICE names, or the nodes of the
+        # AMD card with the groups that open them. No other device is passed.
+        devices=(settings.get("GPU_DEVICE"),) if device.name == "nvidia" else device.nodes,
+        groups=_groups(host, device.nodes),
         restart=settings.get("RESTART_POLICY"),
         # An idle server ends in seconds; a minute covers a busy one.
         stop_timeout=60,
     )
 
 
-class Gpu(NamedTuple):
-    environment: tuple[tuple[str, str], ...] = ()
-    devices: tuple[str, ...] = ()
-    groups: tuple[str, ...] = ()
-
-
-def _gpu(host: Host, settings: Settings, device: str, key: str) -> Gpu:
-    """What a model service needs for its device (the setting `key`): on
-    `nvidia` the CDI device GPU_DEVICE names, on `amd` the one render node of
-    that vendor, with ROCm the compute node too, and the groups that open
-    them. No other GPU and no other device is passed."""
-    if device == "nvidia":
-        environment = (
-            ("NVIDIA_DRIVER_CAPABILITIES", "compute,utility"),
-            # The CUDA backend multiplies fp32 matrices as TF32 unless told
-            # otherwise, which cost GLM-5.3-Flash a tenth of its top-1
-            # agreement (0.9995 to 0.896).
-            ("NVIDIA_TF32_OVERRIDE", "0"),
-            ("CUDA_CACHE_PATH", "/tmp/cuda-cache"),
-        )
-        return Gpu(environment, (settings.get("GPU_DEVICE"),))
-    if device != "amd":
-        return Gpu()
-    node = devices.vendor_render_node("amd", f"{key}=amd", devices.DRM_CLASS, devices.DRI_DIRECTORY)
-    nodes = [node]
-    backend, _ = devices.amd_backend(settings.amd_backend, node, devices.KFD, devices.KFD_TOPOLOGY, devices.DRM_CLASS)
-    if backend == "rocm":
-        if problem := devices.kfd_problem(devices.KFD):
-            raise TokenCrateError(f"{key}=amd with the ROCm backend: {problem}; set LLM_AMD_BACKEND=vulkan")
-        nodes.insert(0, str(devices.KFD))
-    return Gpu(devices=tuple(nodes), groups=_groups(host, nodes))
-
-
 def _groups(host: Host, nodes: Iterable[str]) -> tuple[str, ...]:
     """The groups that open device nodes not everyone may open."""
-    return tuple(sorted({render_group(host.engine, node) for node in nodes} - {""}))
+    return tuple(sorted({devices.render_group(host.engine, node) for node in nodes} - {""}))
 
 
 # --- Sessions ---------------------------------------------------------------
