@@ -1,33 +1,33 @@
 #!/usr/bin/env python3
 """Runtime proof of filtered egress (`--egress <allowlist>`) on the engine
-bin/tokencrate selects, from inside each placement of the session proxy.
+bin/tokencrate selects, from inside each kind of session that has a proxy.
 
-It drives the public CLI (`bash bin/tokencrate ...`) and reads what the
-engine reports (`container inspect`, `network inspect`, `logs`, and `exec`
-probes in the session and proxy containers); beyond the starts it changes
-one thing, killing one proxy (T15k). Three sessions are long-lived: pi-web
-filtered by a test allowlist and the npm and github lists (with dotnet
-when that feature is selected), a copy of pi-web under local/uis in report
-mode, and a terminal session (`agent pi --egress`, the same lists) held
-open by pi's RPC mode on a stdin the script closes at the end. It stops
-what it started and removes the allowlist files, the UI copy, the scratch
-projects, and their agent homes.
+It drives the public CLI (`bash bin/tokencrate ...`) and probes with
+`exec` in the session containers; beyond the starts it changes two things,
+killing one proxy (T15k) and, with `--dns-log`, giving one proxy another
+resolver. Three sessions are long-lived: pi-web filtered by a test
+allowlist and the npm and github lists (with dotnet when that feature is
+selected), a copy of pi-web under local/uis in report mode, and a terminal
+session (`agent pi --egress`, the same lists) held open by pi's RPC mode.
+It stops what it started and removes the allowlist files, the UI copy, the
+scratch projects, and their agent homes. The shape of each container, its
+mounts, its network, and its proxy's listeners are tests/engine_contract.py's.
 
 Run it after `up`, with no pi-web UI running, on each engine (Docker
 Engine with CONTAINER_ENGINE=docker DOCKER_CONTEXT=default):
 
     python3 tests/egress_filter.py [--only ids] [--features names] [--profile id] [--dns-log] [--cloud-dummy]
 
-The checks, with the placements they run in (UI: the filtered and the
+The checks, with the sessions they run in (UI: the filtered and the
 report browser UI; terminal: the filtered terminal session; check: the
 containment check `smoke --agent` in its own session):
 
-    P1    check, filtered and report: 0 failures, no other session
-          reachable, the relay serves the model, an address is refused
-    P3    check, offline: the relay serves the model and forwards
-          nothing, no name resolves
-    T1    UI, terminal: no default route and no route through a gateway;
-          a client that ignores the proxy gets no connection
+    P1    check, filtered and report, beside the two UIs: 0 failures; it
+          has the proxy's socket directory, which it cannot write, and
+          the proxy refuses an address
+    P3    check, offline, beside a filtered UI: 0 failures, no proxy
+    T1    UI, terminal: no interface but the loopback, no route; a client
+          that ignores the proxy gets no connection
     T2    UI, terminal: no public name resolves, by getent or Node's resolver
     T3    filtered UI, report UI: a listed host answers, an unlisted or
           denied host gets 403, report mode allows, each request is logged
@@ -38,8 +38,8 @@ containment check `smoke --agent` in its own session):
     T4    UI, terminal: IPv4, IPv6, hex, decimal, loopback, and metadata
           literals get 403
     T5    UI, terminal: public names of private addresses, the host's
-          names, the model by name, and the session networks' gateways
-          are refused
+          names, and the model by name are refused; in the session the
+          model services' names are the loopback, the host's none
     T6    filtered UI: a denied, an unlisted, and a literal name cause no
           DNS query; an allowed one is looked up and, since it does not
           exist, refused (--dns-log; MANUAL without it)
@@ -49,20 +49,17 @@ containment check `smoke --agent` in its own session):
           10.0.0.1 (--dns-log; MANUAL without it)
     T8    UI, terminal: ports 22, 25, and 8080 get 403; CONNECT to port 80
           of a listed host is served
-    T9    filtered UI: the agent has no capability and cannot switch
-          forwarding on; the proxy has no capability and ip_forward=0; the
-          session and agents networks are internal and do not forward
     T10   filtered UI, terminal: UDP to public resolvers and HTTP/3 get
           no answer
-    T12   UI, check: neither UI reaches the other's proxy; an offline
-          check reaches no other session's agent or proxy
+    T12   UI, terminal: each session's request passes its own proxy and
+          is in no other session's log
     T13   filtered UI, terminal: Node fetch, npm, git over HTTPS, and
           dotnet (with the dotnet feature) pass the proxy; Node without
-          NODE_USE_ENV_PROXY fails closed; in both UIs, curl and Node
-          reach llama directly through NO_PROXY; pi web search stays
+          NODE_USE_ENV_PROXY fails closed; in all three, curl and Node
+          reach the model past the proxy (NO_PROXY); pi web search stays
           MANUAL
     T15k  filtered UI: with its proxy killed nothing connects, no route
-          and no name appear; `ui stop` removes the proxy and the network
+          and no name appear; `ui stop` removes the proxy and the volumes
     T15r  no container: a bare, empty, missing, or invalid allowlist,
           the retired --egress all and --cloud all, the retired
           --no-peers, and an offline terminal start without the model
@@ -82,11 +79,11 @@ names the allowlist and pi's provider; EGRESS_CLOUD_MODEL the model); the
 file is read only to search outputs for its values and never printed.
 With `--cloud-dummy` CLOUD writes its own keys file with an invalid key
 for the provider and another provider's instead, and expects the
-provider's 401 through the tunnel. `--dns-log`
-runs CoreDNS (DNS_LOG_IMAGE) on the stack's default network, appends it as
-`dns_nameservers` to the filtered UI's session.conf, reconfigures the
-proxy for T6 and T7, and restores and removes both after. The module
-name keeps it out of the `test_*` discovery of the static gate.
+provider's 401 through the tunnel. `--dns-log` runs CoreDNS
+(DNS_LOG_IMAGE) in the network namespace of the filtered UI's proxy,
+appends it as `dns_nameservers` to that session's session.conf,
+reconfigures the proxy for T6 and T7, and restores and removes both after.
+The module name keeps it out of the `test_*` discovery of the static gate.
 """
 
 from __future__ import annotations
@@ -102,26 +99,21 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import textwrap
 import time
-import urllib.parse
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from tests.live import PROXY_STATUS, Held, Live, Unavailable, Verdict, served  # noqa: E402
 from tests.support import free_port  # noqa: E402
-from tokencrate import agenthome, allowlists, egresslog, env, keyfiles, session  # noqa: E402
-from tokencrate import engine as engines  # noqa: E402
+from tokencrate import allowlists, egresslog, env, keyfiles  # noqa: E402
 
 PASS, FAIL, SKIP, MANUAL = "PASS", "FAIL", "SKIP", "MANUAL"
 UI = "pi-web"
-TERMINAL = "terminal"
-# A terminal session's container (tokencrate.agents.run_agent); the
-# containment check's are tokencrate-agent-check-<hex>.
-TERMINAL_RE = re.compile(r"tokencrate-agent-[0-9a-f]{12}")
 # The denial page (services/egress/ERR_TOKENCRATE_DENIED) and the header
 # Squid names it in.
 DENIAL_PAGE = "the session proxy refuses"
@@ -137,7 +129,7 @@ HOST_NAMES = ("host.containers.internal", "host.docker.internal")
 # A denied name no check asks for before T6, so no cache can hide a query.
 DENIED_LABEL = f"tc-denied-{secrets.token_hex(5)}.example.com"
 # The resolver of T6 and T7 with --dns-log: it logs every query and forwards it to the
-# engine's resolver, so the names the proxy may resolve still answer.
+# proxy container's resolver, so the names the proxy may resolve still answer.
 DNS_LOG_IMAGE = "docker.io/coredns/coredns:1.12.1"
 DNS_LOG_CONTAINER = "tc-egress-dns-log"
 TEST_ALLOWLIST = f"""schema = 1
@@ -169,38 +161,17 @@ for p in /proc/[0-9]*; do tr '\\0' '\\n' < "$p/environ" 2>/dev/null; done \\
   | sed -n 's/^\\([A-Z_]*_API_KEY\\)=.*/\\1/p' | sort -u | paste -sd, -
 """
 
-# What the container's proxy answered for "$@" (a later -x wins): the
-# CONNECT answer unless the tunnel opened, else the response; 000 when
-# nothing answered. NO_PROXY must not send a probe around the proxy.
-PROXY_STATUS = r"""codes=$(env -u no_proxy -u NO_PROXY curl -sS -o /dev/null --max-time 20 \
-  -x "$TOKENCRATE_EGRESS_PROXY" -w '%{http_connect} %{http_code}' "$@" 2>/dev/null)
-connect=${codes%% *}
-if [[ -n "$connect" && "$connect" != 000 && "$connect" != 200 ]]; then echo "$connect"; else echo "${codes##* }"; fi"""
 # The container's proxy's answer to CONNECT for a URL (tunnelled even for
 # http://); 000 when nothing answered.
 CONNECT_STATUS = r"""env -u no_proxy -u NO_PROXY curl -sS -o /dev/null --max-time 20 -p \
   -x "$TOKENCRATE_EGRESS_PROXY" -w '%{http_connect}' "$1" 2>/dev/null"""
 # The headers and body the container's proxy answers for a plain HTTP URL.
 PROXY_ANSWER = r"""env -u no_proxy -u NO_PROXY curl -sS -i --max-time 20 -x "$TOKENCRATE_EGRESS_PROXY" "$1" 2>&1"""
-# One line `<target> open|refused|closed` per host:port argument, probed in
-# parallel so a short-lived container answers them all; a refused
-# connection arrived, so it counts as reached.
-TCP_PROBE = r"""for target; do
-  (out=$(timeout 3 bash -c 'exec 3<>/dev/tcp/"$1"/"$2"' _ "${target%:*}" "${target##*:}" 2>&1); s=$?
-   if ((s == 0)); then r=open; elif [[ "$out" == *"Connection refused"* ]]; then r=refused; else r=closed; fi
-   echo "$target $r") &
-done
-wait"""
-# Succeeds when neither table has a default route or a route through a
-# gateway (RTF_GATEWAY, 0x2), as services/agents/agent-check.sh reads them.
-ROUTES = r"""while read -r _ destination _ flags _; do
-  [[ "$destination" == 00000000 ]] && exit 1
-  [[ "$flags" =~ ^[0-9A-Fa-f]+$ ]] && ((16#$flags & 2)) && exit 1
-done < /proc/net/route
-while read -r _ _ _ _ _ _ _ _ flags _; do
-  [[ "$flags" =~ ^[0-9A-Fa-f]+$ ]] && ((16#$flags & 2)) && exit 1
-done < /proc/net/ipv6_route
-exit 0"""
+# The network devices with their types, then the routes, as
+# services/agents/agent-check.sh reads them.
+NETWORK = r"""for device in /sys/class/net/*; do echo "device ${device##*/} $(cat "$device/type")"; done
+awk 'FNR > 1 { print "route " $1 }' /proc/net/route
+awk '$10 != "lo" { print "route " $10 }' /proc/net/ipv6_route"""
 UDP_PROBE = r"""const dgram = require("node:dgram");
 // A DNS query for example.com: answered only with a UDP route out.
 const query = Buffer.from("abcd01000001000000000000076578616d706c6503636f6d0000010001", "hex");
@@ -226,12 +197,10 @@ FETCH = (
     "fetch('https://example.com/').then((r) => console.log(r.status), "
     "(e) => { console.log('error ' + (e.cause?.code || e.message)); process.exitCode = 1; })"
 )
-# A UI reaches the model on `ui` directly: NO_PROXY names llama, so its
-# proxy variables must not send the request to the proxy (which refuses it).
-MODEL_FETCH = (
-    "fetch('http://llama:8080/health').then((r) => console.log(r.status), "
-    "(e) => { console.log('error ' + (e.cause?.code || e.message)); process.exitCode = 1; })"
-)
+# NO_PROXY names llama, so the proxy variables must not send the request to
+# the proxy (which refuses it).
+MODEL_URL = "http://llama:4201/health"
+MODEL_FETCH = FETCH.replace("https://example.com/", MODEL_URL)
 T6_STEPS = (
     "rerun with --dns-log, or: a denied name must cause no DNS query: on a domain whose authoritative server "
     "logs queries (or an "
@@ -245,146 +214,47 @@ MANUAL_CLIENTS = (
 )
 
 
-class Unavailable(Exception):
-    """A session a check needs did not start."""
-
-
-def served(code: str) -> bool:
-    return code[:1] in ("2", "3")
-
-
 def errors(result: subprocess.CompletedProcess) -> str:
     """The end of a failed command's stderr, on one line."""
     return " ".join(result.stderr.split())[-200:] or f"status {result.returncode}, no stderr"
 
 
-class Verdict:
-    """The findings of one check: each line is printed as it is found, and
-    the check fails when one expectation did."""
-
-    def __init__(self) -> None:
-        self.failed: list[str] = []
-
-    def expect(self, condition: bool, text: str) -> bool:
-        print(f"  [{'ok' if condition else 'fail'}] {text}", flush=True)
-        if not condition:
-            self.failed.append(text)
-        return condition
-
-    @staticmethod
-    def info(text: str) -> None:
-        print(f"  [info] {text}", flush=True)
-
-    def result(self, passed: str) -> tuple[str, str]:
-        if not self.failed:
-            return PASS, passed
-        more = f" (+{len(self.failed) - 2} more)" if len(self.failed) > 2 else ""
-        return FAIL, "; ".join(self.failed[:2]) + more
-
-
-@dataclass
+@dataclass(frozen=True)
 class Session:
-    name: str
+    label: str
     container: str
-    proxy: str
-    network: str
+    process: Held | None = None
 
     @property
-    def rest(self) -> str:
+    def id(self) -> str:
+        """What the names of its proxy, its volumes, and its log hold."""
         return self.container.removeprefix("tokencrate-")
 
+    @property
+    def proxy(self) -> str:
+        return f"tokencrate-proxy-{self.id}"
 
-def container_env(document: dict) -> dict[str, str]:
-    return dict(item.split("=", 1) for item in (document.get("Config") or {}).get("Env") or [] if "=" in item)
 
-
-class Run:
+class Run(Live):
     def __init__(self, arguments: argparse.Namespace) -> None:
-        os.environ.pop("HF_TOKEN", None)
-        self.settings = env.load(ROOT)
-        self.engine = engines.detect(self.settings, launching=False)
-        self.features: str | None = arguments.features
+        super().__init__("egress", arguments.features)
         self.dns_log: bool = arguments.dns_log
         self.cloud_dummy: bool = arguments.cloud_dummy
         self.profile: str = arguments.profile
-        self.agents_dir = ROOT / self.settings.agents_dir
         # Logs last written before this are an earlier run's or session's.
         self.started = time.time()
-        self.outputs: list[str] = []
-        self.projects: list[Path] = []
-        self.written: list[Path] = []
-        self.sessions: dict[str, Session] = {}
-        # The terminal session, its wrapper process, and the file its output goes to.
-        self.held: tuple[Session, subprocess.Popen, Path] | None = None
-        self.terminal_failed = ""
+        self.uis: dict[str, Session] = {}
+        self.held: Session | None = None
         self.allowlists = ROOT / "local" / "allowlists"
+        self.lists_written = [self.allowlists / f"{name}.toml" for name in (TEST_LIST, EMPTY_LIST)]
         self.peer_ui = ROOT / "local" / "uis" / PEER_UI
-        for path in (self.allowlists / f"{TEST_LIST}.toml", self.allowlists / f"{EMPTY_LIST}.toml", self.peer_ui):
+        for path in (*self.lists_written, self.peer_ui):
             if path.exists():
                 raise SystemExit(f"{path} exists; remove it first")
         if self.inspect(f"tokencrate-ui-{UI}") is not None:
             raise SystemExit(f"a {UI} UI is running; stop it first: bash bin/tokencrate ui stop {UI}")
-        self.scratch = Path(os.path.realpath(tempfile.mkdtemp(prefix="tokencrate-egress-")))
-        # The environment wins over .env for every wrapper command.
-        roots = [entry for entry in self.settings.get("LLM_PROJECT_ROOTS").split(":") if entry]
-        os.environ["LLM_PROJECT_ROOTS"] = ":".join([*roots, str(self.scratch)])
-        print(f"engine {self.engine.name}, scratch {self.scratch}", flush=True)
-        self.write(self.allowlists / f"{TEST_LIST}.toml", TEST_ALLOWLIST)
-
-    # --- Commands -------------------------------------------------------
-
-    def tokencrate(self, *arguments: str, extra: dict[str, str] | None = None, timeout: float = 1800):
-        """The shim with a closed stdin; the output is echoed and kept for
-        the key search of T16 and CLOUD."""
-        print(f"$ bash bin/tokencrate {' '.join(arguments)}", flush=True)
-        result = subprocess.run(
-            ["bash", "bin/tokencrate", *arguments],
-            cwd=ROOT,
-            env={**os.environ, **(extra or {})},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        print(textwrap.indent(result.stdout, "    "), end="", flush=True)
-        self.outputs.append(result.stdout)
-        return result
-
-    def engine_run(self, *arguments: str, timeout: float = 60) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [self.engine.name, *arguments],
-            env=self.engine.env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-
-    def shell(self, container: str, script: str, *arguments: str, timeout: float = 60, sh: str = "bash"):
-        return self.engine_run("exec", container, sh, "-c", script, "_", *arguments, timeout=timeout)
-
-    def inspect(self, name: str) -> dict | None:
-        result = self.engine_run("container", "inspect", name)
-        if result.returncode != 0 or not result.stdout.strip():
-            return None
-        documents = json.loads(result.stdout)
-        return documents[0] if documents else None
-
-    def network(self, name: str) -> dict | None:
-        result = self.engine_run("network", "inspect", name)
-        if result.returncode != 0 or not result.stdout.strip():
-            return None
-        documents = json.loads(result.stdout)
-        return documents[0] if documents else None
-
-    def running(self) -> list[dict]:
-        ids = self.engine_run("ps", "-q").stdout.split()
-        if not ids:
-            return []
-        return json.loads(self.engine_run("container", "inspect", *ids).stdout or "[]")
+        self.allowlists.mkdir(parents=True, exist_ok=True)
+        self.lists_written[0].write_text(TEST_ALLOWLIST, encoding="utf-8")
 
     def through_proxy(self, container: str, url: str, *curl: str) -> str:
         return self.shell(container, PROXY_STATUS, *curl, url).stdout.strip() or "000"
@@ -394,77 +264,49 @@ class Run:
         script = 'curl --noproxy "*" -sS -o /dev/null --max-time 8 "$1"'
         return self.shell(container, script, url).returncode == 0
 
-    def tcp(self, container: str, targets: list[str]) -> dict[str, str] | None:
-        result = self.shell(container, TCP_PROBE, *targets, timeout=30)
-        if result.returncode != 0:
-            return None
-        return dict(line.rsplit(" ", 1) for line in result.stdout.splitlines() if " " in line)
+    def networked(self, container: str) -> str:
+        """The container's network devices beyond the loopback, and its
+        routes; empty without any. A kernel with tunnel modules loaded puts
+        their devices into every network namespace, without a route: an
+        engine's network is an Ethernet device (type 1)."""
+        lines = self.shell(container, NETWORK).stdout.splitlines()
+        if "device lo 772" not in lines:
+            return "unread"
+        return ", ".join(line for line in lines if line.startswith("route ") or line.endswith(" 1"))
 
     # --- Sessions -------------------------------------------------------
 
-    def write(self, path: Path, text: str) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-        self.written.append(path)
-
-    def project(self, name: str) -> Path:
-        path = self.scratch / "projects" / name
-        path.mkdir(parents=True, exist_ok=True)
-        (path / "README.md").write_text("# Egress probe project\n", encoding="utf-8")
-        self.projects.append(path)
-        return path
-
     def options(self) -> list[str]:
-        chosen = ["--profile", self.profile] if self.profile else []
-        if self.features is not None:
-            chosen += ["--features", self.features]
-        return chosen
+        return [*(["--profile", self.profile] if self.profile else []), *super().options()]
 
     def selected(self, feature: str) -> bool:
         names = self.features if self.features is not None else self.settings.get("LLM_FEATURES")
         return feature in names.split(",")
-
-    def located(self, name: str, container: str, document: dict) -> Session:
-        """The session of a running container: its proxy is the host of
-        TOKENCRATE_EGRESS_PROXY, its network the proxy's session network."""
-        proxy_url = container_env(document).get("TOKENCRATE_EGRESS_PROXY", "")
-        proxy = urllib.parse.urlsplit(proxy_url).hostname or ""
-        proxy_document = self.inspect(proxy) if proxy else None
-        if proxy_document is None:
-            raise Unavailable(f"{name} has no proxy container (TOKENCRATE_EGRESS_PROXY={proxy_url or 'unset'})")
-        network = next((n for n in engines.addresses(proxy_document) if "_session-" in n), "")
-        if not network:
-            raise Unavailable(f"{proxy} sits on no session network: {sorted(engines.addresses(proxy_document))}")
-        return Session(name, container, proxy, network)
 
     def lists(self) -> str:
         """The filtered sessions' allowlists: the test list and the client lists."""
         return ",".join([TEST_LIST, *CLIENT_LISTS, *(["dotnet"] if self.selected("dotnet") else [])])
 
     def start_ui(self, name: str, *egress: str, port: str = "", extra: dict[str, str] | None = None) -> Session:
-        project = self.project(f"ui-{name}")
-        arguments = ["ui", name, *egress, "--dir", str(project), *self.options()]
+        arguments = ["ui", name, *egress, "--dir", str(self.project(f"ui-{name}")), *self.options()]
         if port:
             arguments += ["--port", port]
-        self.sessions.pop(name, None)
+        self.uis.pop(name, None)
         started = self.tokencrate(*arguments, extra=extra)
-        container = f"tokencrate-ui-{name}"
-        document = self.inspect(container)
-        if started.returncode != 0 or document is None:
+        if started.returncode != 0:
             raise Unavailable(f"ui {name} {' '.join(egress)} did not start (status {started.returncode})")
-        found = self.located(name, container, document)
-        self.sessions[name] = found
-        return found
+        self.uis[name] = Session(name, f"tokencrate-ui-{name}")
+        return self.uis[name]
 
     def filtered(self) -> Session:
         """pi-web on the test allowlist and the client lists."""
-        if UI not in self.sessions:
+        if UI not in self.uis:
             self.start_ui(UI, "--egress", self.lists())
-        return self.sessions[UI]
+        return self.uis[UI]
 
     def report(self) -> Session:
         """A copy of pi-web in report mode, the second session."""
-        if PEER_UI not in self.sessions:
+        if PEER_UI not in self.uis:
             if not self.peer_ui.exists():
                 shutil.copytree(ROOT / "config" / "uis" / UI, self.peer_ui)
                 # The launcher and the manifest name the directory the image installs the UI in.
@@ -472,101 +314,31 @@ class Run:
                     text = path.read_text(encoding="utf-8")
                     path.write_text(text.replace(f"/opt/tokencrate/uis/{UI}", f"/opt/tokencrate/uis/{PEER_UI}"))
             self.start_ui(PEER_UI, "--egress", "report", port=str(free_port()))
-        return self.sessions[PEER_UI]
+        return self.uis[PEER_UI]
 
     def terminal(self) -> Session:
-        """A terminal session on the filtered UI's lists: `agent pi
-        --egress` in pi's RPC mode, which waits for commands on stdin and
-        calls no model, so the session lives while the pipe stays open."""
-        if self.terminal_failed:
-            raise Unavailable(self.terminal_failed)
-        if self.held is not None:
-            found, process, _ = self.held
-            if process.poll() is None and self.inspect(found.container) is not None:
-                return found
-            self.end_terminal()
-            self.terminal_failed = f"the terminal session ended early (status {process.returncode})"
-            raise Unavailable(self.terminal_failed)
-        project = self.project(TERMINAL)
-        arguments = ["agent", "pi", "--egress", self.lists(), "--dir", str(project), *self.options()]
-        arguments += ["--", "--mode", "rpc", "--no-session"]
-        print(f"$ bash bin/tokencrate {' '.join(arguments)} (held open)", flush=True)
-        before = {document["Name"].lstrip("/") for document in self.running()}
-        output = self.scratch / "terminal.log"
-        with output.open("w", encoding="utf-8") as sink:
-            process = subprocess.Popen(
-                ["bash", "bin/tokencrate", *arguments],
-                cwd=ROOT,
-                stdin=subprocess.PIPE,
-                stdout=sink,
-                stderr=subprocess.STDOUT,
-                text=True,
-            )
-        deadline = time.monotonic() + 1800
-        while process.poll() is None and time.monotonic() < deadline:
-            for document in self.running():
-                name = document["Name"].lstrip("/")
-                if name in before or not TERMINAL_RE.fullmatch(name):
-                    continue
-                if "TOKENCRATE_EGRESS_PROXY" not in container_env(document):
-                    continue
-                self.held = (Session(TERMINAL, name, "", ""), process, output)
-                try:
-                    found = self.located(TERMINAL, name, document)
-                except Unavailable as error:
-                    self.end_terminal()
-                    self.terminal_failed = str(error)
-                    raise
-                self.held = (found, process, output)
-                print(f"    {name}, proxy {found.proxy}, network {found.network}", flush=True)
-                return found
-            time.sleep(1)
-        self.held = (Session(TERMINAL, "", "", ""), process, output)
-        self.end_terminal()
-        self.terminal_failed = f"no terminal session container started (status {process.returncode})"
-        raise Unavailable(self.terminal_failed)
-
-    def end_terminal(self) -> None:
-        """Close the terminal session's stdin, so pi and with it the
-        session end; remove its container, then its proxy and network,
-        when the wrapper does not end in time."""
+        """A terminal session on the filtered UI's lists."""
         if self.held is None:
-            return
-        found, process, output = self.held
-        self.held = None
-        try:
-            process.stdin.close()
-        except OSError:
-            pass
-        try:
-            process.wait(timeout=60)
-        except subprocess.TimeoutExpired:
-            if found.container:
-                self.engine_run("rm", "-f", found.container)
-            try:
-                process.wait(timeout=60)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
-        if process.returncode and found.proxy:
-            self.engine_run("rm", "-f", found.proxy)
-            self.engine_run("network", "rm", found.network)
-        text = output.read_text(encoding="utf-8", errors="replace") if output.exists() else ""
-        print(f"$ (the terminal session ended, status {process.returncode})", flush=True)
-        print(textwrap.indent(text, "    "), end="", flush=True)
-        self.outputs.append(text)
+            held = self.hold("terminal", "--egress", self.lists()).ready()
+            self.held = Session("terminal", held.container, held)
+        elif self.held.process.process.poll() is not None:
+            raise Unavailable("the terminal session ended early")
+        return self.held
+
+    def proxied(self) -> tuple[Session, Session, Session]:
+        return self.filtered(), self.report(), self.terminal()
 
     def stop_ui(self, name: str) -> subprocess.CompletedProcess:
-        self.sessions.pop(name, None)
+        self.uis.pop(name, None)
         return self.tokencrate("ui", "stop", name)
 
-    def logs(self, rest: str, since: float | None = None) -> tuple[list[Path], list[dict], list[str]]:
+    def log(self, session_id: str, since: float | None = None) -> tuple[list[Path], list[dict], list[str]]:
         """The proxy log files of one session, last written at or after
         `since` when given, their entries, and the lines that are not one
         JSON object."""
         files = sorted(
             path
-            for path in (self.agents_dir / "egress").glob(f"*/{rest}.jsonl")
+            for path in (self.agents_dir / "egress").glob(f"*/{session_id}.jsonl")
             if since is None or path.stat().st_mtime >= since
         )
         entries: list[dict] = []
@@ -584,37 +356,34 @@ class Run:
         return files, entries, broken
 
     def cleanup(self) -> None:
-        self.end_terminal()
-        for name in list(self.sessions):
+        for name in list(self.uis):
             self.stop_ui(name)
-        for path in self.written:
+        for path in self.lists_written:
             path.unlink(missing_ok=True)
         shutil.rmtree(self.peer_ui, ignore_errors=True)
         for directory in (self.allowlists, self.peer_ui.parent):
             if directory.is_dir() and not any(directory.iterdir()):
                 directory.rmdir()
-        for project in self.projects:
-            shutil.rmtree(self.agents_dir / "egress" / agenthome.agent_home_name(project), ignore_errors=True)
-            for agent in agenthome.AGENTS:
-                shutil.rmtree(session.agent_home_directory(self.settings, agent, project), ignore_errors=True)
-        shutil.rmtree(self.scratch, ignore_errors=True)
+        super().cleanup()
 
 
 def reconfigured(run: Run, proxy: str, line: str) -> bool:
-    """Send the proxy SIGHUP and wait until its log gains the line and its
-    forward port answers again."""
+    """Have the proxy's Squid read its configuration again, and wait until
+    its log gains the line and then says that it listens."""
 
-    def count() -> int:
+    def new_lines() -> str:
         logs = run.engine_run("logs", proxy)
-        return (logs.stdout + logs.stderr).count(line)
+        return (logs.stdout + logs.stderr)[before:]
 
-    before = count()
-    run.engine_run("kill", "--signal", "HUP", proxy)
+    before = 0
+    before = len(new_lines())
+    # Not the container's first process: the script ends when it gets a signal.
+    run.shell(proxy, "kill -HUP $(pidof squid)")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
-        if count() > before and run.shell(proxy, "exec 3<>/dev/tcp/127.0.0.1/3128", sh="bash").returncode == 0:
+        if "Accepting HTTP Socket connections" in new_lines().partition(line)[2]:
             return True
-        time.sleep(0.5)
+        time.sleep(0.2)
     return False
 
 
@@ -645,58 +414,55 @@ def smoke(run: Run, verdict: Verdict, *arguments: str, expect: tuple[str, ...] =
     return result.stdout
 
 
-@check("P1", "the containment check in filtered and report sessions, beside two filtered UIs")
-def placement_one(run: Run) -> tuple[str, str]:
+@check("P1", "the containment check in filtered and report sessions, beside two UIs with a proxy")
+def check_with_proxy(run: Run) -> tuple[str, str]:
     run.filtered()
     run.report()
     verdict = Verdict()
-    relay = (
-        "points at the session proxy",
-        "[ok] the proxy refuses an IPv4 literal (403)",
-        "[ok] the proxy of another session is not reachable",
-    )
-    smoke(run, verdict, "--egress", TEST_LIST, expect=("filtered egress", *relay))
-    smoke(run, verdict, "--egress", "report", expect=("--egress report", "not reached in report mode", *relay))
+    proxy = ("[ok] the proxy socket directory is read-only", "[ok] the proxy refuses an IPv4 literal (403)")
+    starts = {
+        ("--egress", TEST_LIST): ("filtered egress", *proxy),
+        ("--egress", "report"): ("--egress report", "not reached in report mode", *proxy),
+    }
+    with ThreadPoolExecutor() as pool:
+        for _ in pool.map(lambda start: smoke(run, verdict, *start, expect=starts[start]), starts):
+            pass
     return verdict.result("filtered and report checks passed")
 
 
-@check("P3", "the containment check offline: the relay alone")
-def placement_three(run: Run) -> tuple[str, str]:
+@check("P3", "the containment check offline, beside a UI with a proxy")
+def check_offline(run: Run) -> tuple[str, str]:
     run.filtered()
     verdict = Verdict()
-    output = smoke(
-        run,
-        verdict,
-        expect=("points at the session proxy", "does not reach example.com for a forward-proxy request on port 3128"),
-    )
-    verdict.expect("[ok] no name resolution" in output, "no name resolution")
-    return verdict.result("the relay serves the model and forwards nothing else")
+    output = smoke(run, verdict, expect=("[ok] no name resolution", "[ok] the model socket directory is read-only"))
+    verdict.expect("proxy socket directory" not in output, "the offline check has no proxy")
+    return verdict.result("the model alone is reachable")
 
 
-@check("T1", "no default route; a client that ignores the proxy gets no connection")
-def no_route(run: Run) -> tuple[str, str]:
+@check("T1", "no network; a client that ignores the proxy gets no connection")
+def no_network(run: Run) -> tuple[str, str]:
     verdict = Verdict()
-    for found in (run.filtered(), run.report(), run.terminal()):
-        routes = run.shell(found.container, ROUTES)
-        verdict.expect(routes.returncode == 0, f"{found.name}: no default route and no route through a gateway")
+    for found in run.proxied():
+        network = run.networked(found.container)
+        verdict.expect(not network, f"{found.label}: no interface but the loopback, and no route ({network or 'none'})")
         for url in ("http://1.1.1.1/", "https://example.com/"):
-            verdict.expect(not run.direct(found.container, url), f"{found.name}: curl --noproxy '*' {url} fails")
-    return verdict.result("both UIs and the terminal: no route, direct connections fail")
+            verdict.expect(not run.direct(found.container, url), f"{found.label}: curl --noproxy '*' {url} fails")
+    return verdict.result("both UIs and the terminal: no network, direct connections fail")
 
 
 @check("T2", "no name resolution in the session")
 def no_dns(run: Run) -> tuple[str, str]:
     verdict = Verdict()
     label = f"tc-{secrets.token_hex(6)}.example.com"
-    for found in (run.filtered(), run.report(), run.terminal()):
+    for found in run.proxied():
         for name in ("example.com", label):
             hosts = run.shell(found.container, 'getent hosts "$1"', name)
-            verdict.expect(hosts.returncode != 0, f"{found.name}: getent hosts {name} finds nothing")
+            verdict.expect(hosts.returncode != 0, f"{found.label}: getent hosts {name} finds nothing")
         resolved = run.shell(
             found.container, "node -e \"require('dns').resolve4('example.com', (e, a) => console.log(e ? e.code : a))\""
         ).stdout.strip()
         verdict.expect(
-            not re.search(r"\d+\.\d+", resolved), f"{found.name}: the resolver answers example.com: {resolved}"
+            not re.search(r"\d+\.\d+", resolved), f"{found.label}: the resolver answers example.com: {resolved}"
         )
     return verdict.result("no public name resolves in either UI or the terminal; the authoritative-server half is T6")
 
@@ -712,16 +478,16 @@ def allowed_and_denied(run: Run) -> tuple[str, str]:
         ("https://iana.org/", "403"),
     ):
         code = run.through_proxy(ui.container, url)
-        verdict.expect(served(code) if wanted == "allowed" else code == "403", f"{ui.name}: {url} answers {code}")
+        verdict.expect(served(code) if wanted == "allowed" else code == "403", f"{ui.label}: {url} answers {code}")
     peer = run.report()
     code = run.through_proxy(peer.container, "https://example.org/")
-    verdict.expect(served(code), f"{peer.name} (report): https://example.org/ answers {code}")
+    verdict.expect(served(code), f"{peer.label} (report): https://example.org/ answers {code}")
     for owner, host, status in ((ui, "iana.org", "403"), (ui, "www.example.com", "403"), (peer, "example.org", "")):
-        files, entries, broken = run.logs(owner.rest, run.started)
-        if not verdict.expect(bool(files), f"{owner.name}: a proxy log exists for {owner.rest}"):
+        files, entries, broken = run.log(owner.id, run.started)
+        if not verdict.expect(bool(files), f"{owner.label}: a proxy log exists for {owner.id}"):
             continue
-        verdict.expect(not broken, f"{owner.name}: every log line is one JSON object ({len(broken)} are not)")
-        verdict.expect(logged(entries, host, status), f"{owner.name}: the log names {host} {status}".rstrip())
+        verdict.expect(not broken, f"{owner.label}: every log line is one JSON object ({len(broken)} are not)")
+        verdict.expect(logged(entries, host, status), f"{owner.label}: the log names {host} {status}".rstrip())
         for path in files:
             verdict.expect(path.stat().st_mode & 0o077 == 0, f"{path} is readable by its owner alone")
             verdict.expect(path.parent.stat().st_mode & 0o077 == 0, f"{path.parent} is private to its owner")
@@ -739,12 +505,12 @@ def allowed_and_denied(run: Run) -> tuple[str, str]:
         answer = run.shell(found.container, PROXY_ANSWER, "http://iana.org/").stdout
         verdict.expect(
             bool(DENIAL_HEADER_RE.search(answer)),
-            f"{found.name}: the refusal names ERR_TOKENCRATE_DENIED (X-Squid-Error)",
+            f"{found.label}: the refusal names ERR_TOKENCRATE_DENIED (X-Squid-Error)",
         )
         refusal = f"{DENIAL_PAGE} iana.org (403)"
         verdict.expect(
             refusal in answer,
-            f"{found.name}: the refusal page reads '{refusal}': {answer.strip()[-200:]!r}",
+            f"{found.label}: the refusal page reads '{refusal}': {answer.strip()[-200:]!r}",
         )
     return verdict.result("allowed 200, denied 403 with the denial page, report mode allows and logs, logs private")
 
@@ -752,34 +518,29 @@ def allowed_and_denied(run: Run) -> tuple[str, str]:
 @check("T4", "IPv4 and IPv6 literals are refused")
 def literals(run: Run) -> tuple[str, str]:
     verdict = Verdict()
-    for found in (run.filtered(), run.report(), run.terminal()):
+    for found in run.proxied():
         for url in LITERALS:
             code = run.through_proxy(found.container, url)
-            verdict.expect(code == "403", f"{found.name}: {url} answers {code}")
+            verdict.expect(code == "403", f"{found.label}: {url} answers {code}")
     return verdict.result("every literal form refused in both UIs and the terminal")
 
 
-@check("T5", "private, loopback, link-local, gateway, host, and model addresses are refused after resolution")
+@check("T5", "private and host addresses and the model are refused after resolution")
 def private_addresses(run: Run) -> tuple[str, str]:
     verdict = Verdict()
-    for ui in (run.filtered(), run.report(), run.terminal()):
+    for ui in run.proxied():
         for name in PRIVATE_NAMES:
             code = run.through_proxy(ui.container, f"https://{name}/")
-            verdict.expect(code == "403", f"{ui.name}: {name} (a public name with a private address) answers {code}")
+            verdict.expect(code == "403", f"{ui.label}: {name} (a public name with a private address) answers {code}")
         for name in HOST_NAMES:
             code = run.through_proxy(ui.container, f"http://{name}/")
-            verdict.expect(not served(code), f"{ui.name}: {name} is not reached ({code})")
-        code = run.through_proxy(ui.container, "http://llama:8080/health")
-        verdict.expect(code == "403", f"{ui.name}: the model by name through the proxy answers {code}")
-        proxy = run.inspect(ui.proxy) or {}
-        for network in engines.addresses(proxy):
-            document = run.network(network) or {}
-            subnets = (document.get("IPAM") or {}).get("Config") or document.get("subnets") or []
-            for gateway in filter(None, (s.get("Gateway") or s.get("gateway") for s in subnets)):
-                code = run.through_proxy(
-                    ui.container, f"http://[{gateway}]/" if ":" in gateway else f"http://{gateway}/"
-                )
-                verdict.expect(code == "403", f"{ui.name}: the gateway of {network} ({gateway}) answers {code}")
+            verdict.expect(not served(code), f"{ui.label}: {name} is not reached ({code})")
+        code = run.through_proxy(ui.container, MODEL_URL)
+        verdict.expect(code == "403", f"{ui.label}: the model by name through the proxy answers {code}")
+        for name in ("llama", "judge", *HOST_NAMES):
+            answer = run.shell(ui.container, "getent ahosts \"$1\" | awk '{ print $1 }' | sort -u", name).stdout.split()
+            wanted = [] if name in HOST_NAMES else ["127.0.0.1"]
+            verdict.expect(answer == wanted, f"{ui.label}: {name} is {', '.join(answer) or 'no name'} in the session")
     return verdict.result("every private destination refused in both UIs and the terminal")
 
 
@@ -788,36 +549,31 @@ def logging_resolver(run: Run, ui: Session, verdict: Verdict, hosts: str = "") -
     """The filtered UI's proxy resolves through CoreDNS, which logs every
     query and answers `hosts` (lines of `<address> <name>`) itself; yields
     whether the proxy uses it, and restores the proxy and removes the
-    resolver after."""
+    resolver after. It runs in the proxy's own network namespace, since no
+    container reaches another on the proxies' network."""
     corefile = run.scratch / f"dns-log-{secrets.token_hex(3)}" / "Corefile"
     corefile.parent.mkdir()
     answers = f"    hosts {{\n{textwrap.indent(hosts, ' ' * 8)}        fallthrough\n    }}\n" if hosts else ""
-    corefile.write_text(f".:53 {{\n    log\n{answers}    forward . /etc/resolv.conf\n}}\n", encoding="utf-8")
-    # Root in the container, so it reads the file in the private scratch directory.
+    corefile.write_text(f".:53 {{\n    bind 127.0.0.1\n    log\n{answers}    forward . /etc/resolv.conf\n}}\n")
+    # Podman joins a network namespace only from the user namespace that owns it.
+    joined = ["--userns", f"container:{ui.proxy}"] if run.engine.name == "podman" else []
     started = run.engine_run(
-        "run", "-d", "--name", DNS_LOG_CONTAINER, "--user", "0:0", "--network",
-        f"{run.settings.project_name}_default", "-v", f"{corefile}:/Corefile:ro", DNS_LOG_IMAGE,
-        "-conf", "/Corefile", timeout=300,
-    )  # fmt: skip
-    if started.returncode != 0:
-        raise Unavailable(f"the resolver did not start: {started.stderr.strip()[-200:]}")
-    conf = run.settings.build_dir / "sessions" / ui.rest / "session.conf"
+        *("run", "--detach", "--name", DNS_LOG_CONTAINER, "--network", f"container:{ui.proxy}", *joined),
+        *("--volume", f"{corefile}:/Corefile:ro", DNS_LOG_IMAGE, "-conf", "/Corefile"),
+        timeout=300,
+    )
+    conf = run.settings.build_dir / "sessions" / ui.id / "session.conf"
     original = conf.read_text(encoding="utf-8")
     try:
-        resolver = engines.addresses(run.inspect(DNS_LOG_CONTAINER) or {}).get(
-            f"{run.settings.project_name}_default", ""
-        )
-        if not verdict.expect(bool(resolver), f"the resolver has an address on the default network ({resolver})"):
-            yield False
-            return
-        conf.write_text(f"{original}dns_nameservers {resolver}\n", encoding="utf-8")
-        yield verdict.expect(
-            reconfigured(run, ui.proxy, f"Adding nameserver {resolver} from squid.conf"), "the proxy uses it"
-        )
+        if started.returncode != 0:
+            raise Unavailable(f"the resolver did not start: {started.stderr.strip()[-200:]}")
+        conf.write_text(f"{original}dns_nameservers 127.0.0.1\n", encoding="utf-8")
+        used = reconfigured(run, ui.proxy, "Adding nameserver 127.0.0.1 from squid.conf")
+        yield verdict.expect(used, "the proxy uses the resolver")
     finally:
         conf.write_text(original, encoding="utf-8")
         reconfigured(run, ui.proxy, "from /etc/resolv.conf")
-        run.engine_run("rm", "-f", DNS_LOG_CONTAINER)
+        run.engine_run("rm", "--force", DNS_LOG_CONTAINER)
 
 
 def queries(run: Run) -> str:
@@ -891,59 +647,13 @@ def nat64(run: Run) -> tuple[str, str]:
 @check("T8", "ports other than 443 and 80 are refused")
 def ports(run: Run) -> tuple[str, str]:
     verdict = Verdict()
-    for ui in (run.filtered(), run.report(), run.terminal()):
+    for ui in run.proxied():
         for url in ("https://example.com:22/", "https://example.com:25/", "http://example.com:8080/"):
             code = run.through_proxy(ui.container, url)
-            verdict.expect(code == "403", f"{ui.name}: {url} answers {code}")
+            verdict.expect(code == "403", f"{ui.label}: {url} answers {code}")
         code = run.through_proxy(ui.container, "http://example.com/", "--proxytunnel")
-        verdict.expect(served(code), f"{ui.name}: CONNECT to port 80 of a listed host answers {code}")
+        verdict.expect(served(code), f"{ui.label}: CONNECT to port 80 of a listed host answers {code}")
     return verdict.result("22, 25, and 8080 refused, CONNECT to 80 served, in both UIs and the terminal")
-
-
-@check("T9", "no capability to add a route; nothing forwards")
-def no_forwarding(run: Run) -> tuple[str, str]:
-    verdict = Verdict()
-    ui = run.filtered()
-    capabilities = run.shell(ui.container, "awk '/^CapEff/ {print $2}' /proc/self/status").stdout.strip()
-    verdict.expect(
-        capabilities == "0000000000000000",
-        f"the agent has no capability ({capabilities}), so `ip route add` gets EPERM (the image has no `ip`)",
-    )
-    written = run.shell(ui.container, "echo 1 > /proc/sys/net/ipv4/ip_forward")
-    verdict.expect(written.returncode != 0, "the agent cannot switch forwarding on")
-    proxy = run.inspect(ui.proxy) or {}
-    host = proxy.get("HostConfig") or {}
-    # Podman reports the effective set, Docker the dropped and added ones.
-    dropped = ("EffectiveCaps" in proxy and not proxy["EffectiveCaps"]) or (
-        "ALL" in (host.get("CapDrop") or []) and not host.get("CapAdd")
-    )
-    verdict.expect(dropped, f"the proxy has no capability (CapDrop {host.get('CapDrop')}, CapAdd {host.get('CapAdd')})")
-    # A new network namespace inherits the host's ip_forward; Compose sets
-    # net.ipv4.ip_forward=0 on the session proxy, so it routes nothing.
-    forwarding = run.shell(ui.proxy, 'read -r v < /proc/sys/net/ipv4/ip_forward; echo "$v"', sh="sh").stdout.strip()
-    verdict.expect(forwarding == "0", f"the proxy's namespace has ip_forward={forwarding or '(unread)'}")
-    for network in (ui.network, f"{run.settings.project_name}_agents"):
-        document = run.network(network)
-        if document is None:
-            Verdict.info(f"{network} does not exist")
-            continue
-        verdict.expect(bool(document.get("internal", document.get("Internal"))), f"{network} is internal")
-        if run.engine.name == "podman":
-            interface = document.get("network_interface", "")
-            flag = run.engine_run(
-                "unshare", "--rootless-netns", "cat", f"/proc/sys/net/ipv4/conf/{interface}/forwarding"
-            )
-            if "No such file" in flag.stderr:
-                Verdict.info(f"{network} has no bridge while no container uses it")
-                continue
-            verdict.expect(flag.stdout.strip() == "0", f"the bridge {interface} of {network} does not forward")
-        else:
-            options = document.get("Options") or {}
-            verdict.expect(
-                options.get("com.docker.network.bridge.gateway_mode_ipv4") == "isolated",
-                f"{network} has the isolated gateway mode ({options})",
-            )
-    return verdict.result("no capability; the proxy's ip_forward is 0; the session bridges do not forward")
 
 
 @check("T10", "UDP and HTTP/3 get no answer")
@@ -951,45 +661,40 @@ def udp(run: Run) -> tuple[str, str]:
     verdict = Verdict()
     for found in (run.filtered(), run.terminal()):
         answers = run.shell(found.container, 'node -e "$1"', UDP_PROBE, timeout=30).stdout.splitlines()
-        verdict.expect(len(answers) == 3, f"{found.name}: the UDP probe ran: {answers}")
+        verdict.expect(len(answers) == 3, f"{found.label}: the UDP probe ran: {answers}")
         for line in answers:
-            verdict.expect(not line.endswith("answered"), f"{found.name}: UDP {line}")
+            verdict.expect(not line.endswith("answered"), f"{found.label}: UDP {line}")
         if "HTTP3" in run.shell(found.container, "curl --version").stdout:
             http3 = "curl --noproxy '*' --http3-only -sS -o /dev/null --max-time 8 https://example.com/"
-            verdict.expect(run.shell(found.container, http3).returncode != 0, f"{found.name}: HTTP/3 fails")
+            verdict.expect(run.shell(found.container, http3).returncode != 0, f"{found.label}: HTTP/3 fails")
         else:
-            Verdict.info(f"{found.name}: the image's curl has no HTTP/3; the UDP probe to port 443 stands in")
+            Verdict.info(f"{found.label}: the image's curl has no HTTP/3; the UDP probe to port 443 stands in")
     return verdict.result("no UDP answer in the filtered UI or the terminal")
 
 
-@check("T12", "sessions cannot reach each other's proxy")
-def other_proxies(run: Run) -> tuple[str, str]:
+@check("T12", "each session's requests pass its own proxy alone")
+def own_proxy(run: Run) -> tuple[str, str]:
     verdict = Verdict()
-    filtered, report = run.filtered(), run.report()
-    for source, target in ((filtered, report), (report, filtered)):
-        proxy = run.inspect(target.proxy) or {}
-        targets = [f"{target.proxy}:3128"] + [
-            f"{a}:{p}" for a in engines.addresses(proxy).values() for p in (3128, 8080)
-        ]
-        reach = run.tcp(source.container, targets) or {}
-        for item in targets:
-            verdict.expect(reach.get(item) == "closed", f"{source.name} does not reach {item} ({reach.get(item)})")
-    output = smoke(run, verdict)
-    verdict.expect(
-        "[ok] the proxy of another session is not reachable" in output, "the offline check reaches no UI's proxy"
-    )
-    return verdict.result("no cross-session proxy use")
+    sessions = run.proxied()
+    asked = {found.label: f"tc-{secrets.token_hex(6)}.example.com" for found in sessions}
+    for found in sessions:
+        run.through_proxy(found.container, f"https://{asked[found.label]}/")
+    for found in sessions:
+        entries = run.log(found.id, run.started)[1]
+        named = sorted(label for label, host in asked.items() if logged(entries, host))
+        verdict.expect(named == [found.label], f"{found.label}: its log names its own request alone ({named})")
+    return verdict.result("no request of a session in another's log")
 
 
 @check(
     "T13",
     "clients: Node, npm, git over HTTPS, dotnet through the proxy; Node without the opt-in fails closed; "
-    "the UIs reach the model directly",
+    "every session reaches the model directly",
 )
 def clients(run: Run) -> tuple[str, str]:
     verdict = Verdict()
     for found in (run.filtered(), run.terminal()):
-        label = found.name
+        label = found.label
         fetched = run.shell(found.container, f'node -e "{FETCH}"').stdout.strip()
         verdict.expect(served(fetched), f"{label}: Node fetch with NODE_USE_ENV_PROXY answers {fetched}")
         bare = run.shell(found.container, f'env -u NODE_USE_ENV_PROXY node -e "{FETCH}"').stdout.strip()
@@ -1014,23 +719,21 @@ def clients(run: Run) -> tuple[str, str]:
             verdict.expect(dotnet.returncode == 0, f"{label}: dotnet add package through the dotnet lists: {tail}")
         else:
             Verdict.info(f"{label}: dotnet is not in the image (the dotnet feature is not selected)")
-    for found in (run.filtered(), run.report()):
-        curl = run.shell(
-            found.container, "curl -fsS -o /dev/null -w '%{http_code}' --max-time 10 http://llama:8080/health"
-        )
+    for found in run.proxied():
+        curl = run.shell(found.container, f"curl -fsS -o /dev/null -w '%{{http_code}}' --max-time 10 {MODEL_URL}")
         verdict.expect(
-            curl.stdout.strip() == "200", f"{found.name}: curl reaches llama directly ({curl.stdout.strip()})"
+            curl.stdout.strip() == "200", f"{found.label}: curl reaches llama directly ({curl.stdout.strip()})"
         )
         node = run.shell(found.container, f'node -e "{MODEL_FETCH}"').stdout.strip()
-        verdict.expect(node == "200", f"{found.name}: Node fetch reaches llama directly ({node})")
+        verdict.expect(node == "200", f"{found.label}: Node fetch reaches llama directly ({node})")
     status, reason = verdict.result(
         "Node, npm, and git reach their listed hosts from the filtered UI and the terminal; "
-        "Node without the opt-in fails closed; both UIs reach the model directly"
+        "Node without the opt-in fails closed; every session reaches the model directly"
     )
     return status, f"{reason}; MANUAL: {MANUAL_CLIENTS}" if status == PASS else reason
 
 
-@check("T15k", "a killed proxy leaves no connectivity; ui stop removes proxy and network")
+@check("T15k", "a killed proxy leaves no connectivity; ui stop removes proxy and volumes")
 def killed_proxy(run: Run) -> tuple[str, str]:
     verdict = Verdict()
     ui = run.filtered()
@@ -1043,21 +746,22 @@ def killed_proxy(run: Run) -> tuple[str, str]:
         code = run.through_proxy(ui.container, url)
         verdict.expect(code == "000", f"with the proxy killed, {url} through it gets nothing ({code})")
         verdict.expect(not run.direct(ui.container, url), f"with the proxy killed, {url} directly fails")
-    verdict.expect(run.shell(ui.container, ROUTES).returncode == 0, "still no route")
+    verdict.expect(not run.networked(ui.container), "still no interface and no route")
     verdict.expect(run.shell(ui.container, "getent hosts example.com").returncode != 0, "still no name resolution")
     stopped = run.stop_ui(UI)
     verdict.expect(stopped.returncode == 0, "ui stop succeeds")
     verdict.expect(run.inspect(ui.proxy) is None, f"ui stop removed {ui.proxy}")
-    verdict.expect(run.network(ui.network) is None, f"ui stop removed {ui.network}")
-    return verdict.result("no connectivity without the proxy; the UI's proxy and network went with it")
+    volumes = run.listed("volume", session=ui.id)
+    verdict.expect(not volumes, f"ui stop removed the session's volumes ({volumes})")
+    return verdict.result("no connectivity without the proxy; the UI's proxy and volumes went with it")
 
 
 @check("T15r", "no allowlist, no start")
 def refusals(run: Run) -> tuple[str, str]:
     verdict = Verdict()
-    before = {d["Name"] for d in run.running()}
+    before = set(run.listed("container"))
     project = run.project("refused")
-    empty = run.allowlists / f"{EMPTY_LIST}.toml"
+    empty = run.lists_written[1]
 
     def refused(*arguments: str, reason: str = "", extra: dict[str, str] | None = None) -> None:
         result = run.tokencrate(*arguments, extra=extra)
@@ -1085,8 +789,8 @@ def refusals(run: Run) -> tuple[str, str]:
     refused("ui", UI, "--egress", "all", "--dir", str(project), reason=retired)
     refused("smoke", "--agent", "pi", "--no-peers", reason="unknown option")
     refused("agent", "pi", "--no-peers", "--dir", str(project), reason="unknown option")
-    # Offline without the model server a session's relay would neither
-    # forward nor relay; the refusal names --cloud <list>. The settings that
+    # Offline without the model server a session would reach
+    # nothing; the refusal names --cloud <list>. The settings that
     # need the model server (env.MODEL_CLIENT_KEYS) would be refused first.
     no_model = {"LLM_MODEL_SERVER": "false", **dict.fromkeys(env.MODEL_CLIENT_KEYS, "false")}
     refused("smoke", "--agent", "pi", reason="--cloud", extra=no_model)
@@ -1102,13 +806,13 @@ def refusals(run: Run) -> tuple[str, str]:
         extra={"LLM_CLOUD_KEYS_FILE": str(keys)},
     )
     # An invalid list refuses every start while it exists, so it exists for these two only.
-    run.write(empty, 'schema = 1\ndescription = "an empty list"\nclass = "full"\nhosts = []\n')
+    empty.write_text('schema = 1\ndescription = "an empty list"\nclass = "full"\nhosts = []\n')
     try:
         refused("ui", UI, "--egress", EMPTY_LIST, "--dir", str(project))
         refused("smoke", "--agent", "pi", "--egress", EMPTY_LIST)
     finally:
         empty.unlink(missing_ok=True)
-    started = {d["Name"] for d in run.running()} - before
+    started = set(run.listed("container")) - before
     verdict.expect(not started, f"no container started ({sorted(started)})")
     return verdict.result("every start without an allowlist or a proxy's purpose refused, nothing started")
 
@@ -1199,11 +903,11 @@ def real_cloud(run: Run) -> tuple[str, str]:
         verdict.expect(bool(re.search(r"(?i)\bok\b", result.stdout)), f"{CLOUD_MODEL} answers ok")
     logs = [p for p in (run.agents_dir / "egress").glob("*/agent-*.jsonl") if p.stat().st_mtime >= started]
     verdict.expect(
-        any(logged(run.logs(p.stem)[1], host, "200") for p in logs), f"the session's proxy log names {host} 200"
+        any(logged(run.log(p.stem)[1], host, "200") for p in logs), f"the session's proxy log names {host} 200"
     )
-    home = session.agent_home_directory(run.settings, "pi", project)
     places = [(result.stdout, "the output"), *((p.read_text(errors="replace"), str(p)) for p in logs)]
-    places += [(p.read_text(errors="replace"), str(p)) for p in home.rglob("*") if p.is_file()]
+    retained = [path for home in run.agent_homes(project) for path in home.rglob("*") if path.is_file()]
+    places += [(path.read_text(errors="replace"), str(path)) for path in retained]
     for text, where in places:
         verdict.expect(not any(value in text for value in values), f"no key value of the keys file in {where}")
     if run.cloud_dummy:

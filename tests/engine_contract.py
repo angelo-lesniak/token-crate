@@ -1,46 +1,50 @@
 #!/usr/bin/env python3
-"""Runtime contract of every container the project starts, on the engine
-bin/tokencrate selects, and an inspect snapshot of those starts.
+"""Runtime contract of every container, volume, and network the project
+makes, on the engine bin/tokencrate selects.
 
-Each start runs through the public CLI (`bash bin/tokencrate ...`);
-while it runs, every container of the Compose project that it adds is
-inspected. Each must carry the hardening of its service: a read-only
-root, an init process, no capability (none added, all dropped, and none
-effective or bounding for its first process, which the host's /proc
-shows), no privilege gain, the host user, the memory limit (the agent
-services' LLM_AGENT_MEMORY_LIMIT, no other service has one) and process
-limit of its service, and `net.ipv4.ip_forward=0` where the service sets
-it. Every port the engine publishes is bound to 127.0.0.1 alone: the
-host connects to it there, and a connection to each of the host's other
-addresses on that port fails.
+It starts terminal sessions side by side (held open by pi's RPC mode), then
+the pi-web UI, through the public CLI, beside the stack that `up` left:
 
-The starts, each a snapshot entry:
+    agent-npm-publish    agent pi --egress npm --publish <port>
+    agent-offline        agent pi
+    agent-report         agent pi --egress report
+    agent-judge          agent pi --features judge (--judge)
+    ui-offline           ui pi-web
+    ui-npm-publish       ui pi-web --egress npm --publish <port>
 
-    up                       the running stack (llama, llama-forward)
-    agent-offline            smoke --agent pi
-    agent-npm-publish        smoke --agent pi --egress npm --publish 47001
-    agent-report             smoke --agent pi --egress report
-    pi-web-offline           ui pi-web, then ui stop
-    pi-web-filtered-publish  ui pi-web --egress npm --publish 47002, then ui stop
-    judge-up                 up with LLM_JUDGE_SERVER=true (--judge)
-    judge-offline            smoke --agent pi --features judge (--judge)
+and compares what the engine reports and what the kernel shows of each
+container's first process (/proc) with the tables below:
 
-`--judge` needs the weights of the judge service (kev-4b-q4-k-m, or a
-stand-in file at its path) and leaves the judge running unless `--down`
-follows. `--down` ends with `down` and checks that no container and no
-network of the project is left.
+- Hardening: a read-only root, an init process, no effective or bounding
+  capability, no privilege gain, a seccomp profile, the host user, the
+  process limit, and the memory limit of a session.
+- Network: none for llama, judge, sessions, and UIs, with no route, the
+  shipped hosts file, and an empty resolv.conf; for the others the one
+  network of their kind, ip_forward off, and no listener but their own (the
+  proxy's on its loopback). Each published port is on 127.0.0.1 alone: the
+  host connects to it there and on none of its other addresses. The model's
+  port refuses a Host that does not name this machine.
+- Mounts: exactly the socket volumes of the container's role, the listener's
+  writable and every other read-only; the host paths it may write; and the
+  session directory for that session's proxy alone.
+- The volumes are private tmpfs volumes, the names, labels, and owners are
+  the declared ones, and nothing else carries the project's label. Docker's
+  two bridges join no containers, and the publishers' has no way out.
+- A session that replaces a published socket with a link gets the host to
+  nothing the publisher does not mount.
+- A second `up` keeps the containers. A volume under the project's name that
+  TokenCrate did not make is refused and kept. A session leaves nothing when
+  it ends, on a repeated Ctrl-C too, and the next start removes what a killed
+  wrapper left.
 
-`--snapshot out.json` writes each start's containers and networks as the
-engine inspects them, normalised so that two runs of one tree on one
-engine are equal: IDs, timestamps, addresses, MAC addresses, state,
-random name parts, and the scratch paths are replaced or dropped, and
-environment lists and mounts are sorted. A later tree's snapshot is
-compared to it with `diff`.
+`--judge` starts the judge service first and needs its weights
+(kev-4b-q4-k-m, or a stand-in file at its path); it runs until `down`.
+`--down` ends with `down` and checks that nothing of the project is left.
 
-Run it after `up`, with no pi-web UI running, on each engine (Docker
-Engine with CONTAINER_ENGINE=docker DOCKER_CONTEXT=default):
+Run it after `up`, with no pi-web UI and no other session running, on each
+engine (Docker Engine with CONTAINER_ENGINE=docker DOCKER_CONTEXT=default):
 
-    python3 tests/engine_contract.py [--only starts] [--features names] [--judge] [--down] [--snapshot out.json]
+    python3 tests/engine_contract.py [--features names] [--judge] [--down]
 
 Each container prints one line per expectation and the status is 1 when
 one failed. It removes the UIs, the scratch projects, and their agent
@@ -51,129 +55,71 @@ of the static gate.
 from __future__ import annotations
 
 import argparse
+import http.client
 import ipaddress
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
-import tempfile
-import textwrap
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tests.egress_filter import Verdict  # noqa: E402
-from tokencrate import agenthome, env, features, session  # noqa: E402
-from tokencrate import engine as engines  # noqa: E402
-from tokencrate.engine import PROJECT_LABEL, SERVICE_LABEL, WRAPPER_LABEL  # noqa: E402
+from tests.live import Held, Live, Verdict, finish, name_of, role_of  # noqa: E402
+from tests.support import free_port  # noqa: E402
+from tokencrate import features, session  # noqa: E402
 
 UI = "pi-web"
-AGENT_PUBLISH = "47001"
-UI_PUBLISH = "47002"
-# A fixed host port per UI start keeps the snapshot's port table equal
-# between runs.
-UI_PORTS = {"pi-web-offline": "47010", "pi-web-filtered-publish": "47011"}
-AGENT_SERVICES = ("agent-pi", "agent-ui")
-# compose.yaml's `pids_limit` of the services with a fixed one.
-FIXED_PIDS = {name: 64 for name in ("llama-forward", "judge-forward", "port-forward", "ui-forward", "session-proxy")}
-# The services whose namespace routes nothing (compose.yaml `sysctls`).
-NO_FORWARDING = ("llama-forward", "judge-forward", "port-forward", "session-proxy")
-# Each start after `up` and what it adds to its command (`smoke --agent pi`,
-# `ui pi-web`, or `up`).
-STARTS = {
-    "agent-offline": (),
-    "agent-npm-publish": ("--egress", "npm", "--publish", AGENT_PUBLISH),
-    "agent-report": ("--egress", "report"),
-    "pi-web-offline": (),
-    "pi-web-filtered-publish": ("--egress", "npm", "--publish", UI_PUBLISH),
-    "judge-up": (),
-    "judge-offline": ("--features", "judge"),
+# The network of each role; a session and a model service have none.
+NETWORKS = {"model-publish": "publish", "publish": "publish", "ui-forward": "publish", "proxy": "out"}
+DOCKER_BRIDGES = {
+    "pub": {
+        "com.docker.network.bridge.enable_icc": "false",
+        "com.docker.network.bridge.enable_ip_masquerade": "false",
+    },
+    "out": {"com.docker.network.bridge.enable_icc": "false"},
 }
-# The services whose containers each start adds.
-SERVICES = {
-    "up": {"llama", "llama-forward"},
-    "agent-offline": {"agent-pi", "session-proxy"},
-    "agent-npm-publish": {"agent-pi", "session-proxy", "port-forward"},
-    "agent-report": {"agent-pi", "session-proxy"},
-    "pi-web-offline": {"agent-ui", "ui-forward"},
-    "pi-web-filtered-publish": {"agent-ui", "ui-forward", "session-proxy", "port-forward"},
-    "judge-up": {"judge", "judge-forward"},
-    "judge-offline": {"agent-pi", "session-proxy"},
-}
-START_TIMEOUT = 1800
-# An agent check container can live for 0.2 s only: poll without a pause
-# worth mentioning, and start again when a poll still missed it.
-POLL = 0.02
-ATTEMPTS = 3
-# Inspect keys that change between two runs of one tree, at any depth;
-# matched case-insensitively.
-VOLATILE = {
-    key.lower()
-    for key in (
-        "Id",
-        "Created",
-        "State",
-        "Image",
-        "ImageDigest",
-        "Pod",
-        "Dependencies",
-        "ExecIDs",
-        "RestartCount",
-        "SizeRw",
-        "SizeRootFs",
-        "LogPath",
-        "ConmonPidFile",
-        "PidFile",
-        "OCIConfigPath",
-        "StaticDir",
-        "Rootfs",
-        "GraphDriver",
-        "ResolvConfPath",
-        "HostnamePath",
-        "HostsPath",
-        "Hostname",
-        "SandboxID",
-        "SandboxKey",
-        "EndpointID",
-        "NetworkID",
-        "MacAddress",
-        "mac_address",
-        "IPAddress",
-        "IPPrefixLen",
-        "Gateway",
-        "IPv6Gateway",
-        "GlobalIPv6Address",
-        "GlobalIPv6PrefixLen",
-        "LinkLocalIPv6Address",
-        "LinkLocalIPv6PrefixLen",
-        "lockNumber",
-        "ExitCommand",
-        "network_interface",
-        "containers",
-        "Containers",
-        "ContainerIDFile",
-    )
-}
-IPV4_RE = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-KEEP_ADDRESSES = {"127.0.0.1", "0.0.0.0"}
-# Also inside a cgroup path (`user-libpod_pod_<id>.slice`).
-LONG_ID_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
-SHORT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
-# A start's random name part (tokencrate.agents: tokencrate-agent-<hex>,
-# tokencrate-agent-check-<hex>, with their proxy, forwarder, network, and
-# log), the agent check's scratch directory (mkdtemp), and a project's
-# home or log directory name (agenthome.agent_home_name).
-RANDOM_NAME_RE = re.compile(r"(agent-(?:check-)?)[0-9a-f]{12}\b")
-CHECK_SCRATCH_RE = re.compile(r"(tokencrate-agent-check-)[a-z0-9_]{8}(?![a-z0-9_])")
-HOME_NAME_RE = re.compile(r"\b(project-)[0-9a-f]{12}\b")
+HOSTS = ["127.0.0.1 localhost llama judge"]
+GREETING = "tokencrate-contract"
+# A server of the project: it greets whoever sends something.
+SERVER = """require("net").createServer((s) => {
+  s.on("error", () => {});
+  s.once("data", () => s.end(process.argv[2]));
+}).listen(Number(process.argv[1]), "127.0.0.1")"""
+# Prints `open` when a connection to <host> <port> succeeds.
+CONNECT = """const s = require("net").connect({ host: process.argv[1], port: Number(process.argv[2]), timeout: 3000 });
+for (const [event, text] of [["connect", "open"], ["timeout", "closed"], ["error", "closed"]])
+  s.on(event, () => { console.log(text); process.exit(); });"""
 
 
-def tokencrate_command(*arguments: str) -> list[str]:
-    return ["bash", "bin/tokencrate", *arguments]
+@dataclass(frozen=True)
+class Start:
+    """One start and what its options give it."""
+
+    label: str
+    egress: str = ""
+    port: int = 0
+    judge: bool = False
+    ui_port: int = 0
+
+    @property
+    def options(self) -> list[str]:
+        return [
+            *(("--egress", self.egress) if self.egress else ()),
+            *(("--publish", str(self.port)) if self.port else ()),
+            *(("--features", "judge") if self.judge else ()),
+        ]
+
+    @property
+    def roles(self) -> set[str]:
+        helpers = {"proxy": bool(self.egress), "publish": bool(self.port), "ui-forward": bool(self.ui_port)}
+        return {"ui" if self.ui_port else "agent", *(role for role, needed in helpers.items() if needed)}
 
 
 def host_addresses() -> list[str]:
@@ -206,406 +152,505 @@ def host_addresses() -> list[str]:
     return sorted(usable)
 
 
-def connects(address: str, port: int, timeout: float = 2) -> bool:
+def connects(address: str, port: int, wait: float = 0) -> bool:
+    """Whether the host connects, tried again for `wait` seconds."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            with socket.create_connection((address, port), timeout=2):
+                return True
+        except OSError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
+
+
+def answer(port: int) -> bytes:
+    """What a server behind a published port sends for a request."""
+    received = b""
     try:
-        with socket.create_connection((address, port), timeout=timeout):
-            return True
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
+            connection.sendall(b"GET /health HTTP/1.0\r\n\r\n")
+            while chunk := connection.recv(4096):
+                received += chunk
     except OSError:
-        return False
+        pass
+    return received
+
+
+def health(port: int, host: str) -> int:
+    """The status of the model API's health check for a Host header."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        connection.request("GET", "/health", headers={"Host": host})
+        return connection.getresponse().status
+    finally:
+        connection.close()
 
 
 def memory_bytes(text: str) -> int:
-    """A Compose `mem_limit` (`8g`, `512m`, a byte count) in bytes."""
+    """LLM_AGENT_MEMORY_LIMIT (`8g`, `512m`, a byte count) in bytes."""
     match = re.fullmatch(r"(\d+)([bkmg]?)", text.strip().lower())
     if not match:
         raise SystemExit(f"LLM_AGENT_MEMORY_LIMIT={text!r} is no size this check reads")
     return int(match[1]) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[match[2]]
 
 
-def process_caps(pid: int) -> dict[str, str]:
-    """The effective and bounding capabilities of a host process; empty when
-    it is gone. An exec into the container would need it to outlive the
-    engine's own start of the exec."""
-    try:
-        lines = Path(f"/proc/{pid}/status").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return {}
-    return {line.split(":")[0]: line.split()[-1] for line in lines if line.startswith(("CapEff", "CapBnd"))}
+class Kernel:
+    """What /proc shows of a container's first process."""
+
+    def __init__(self, pid: int) -> None:
+        self.proc = Path(f"/proc/{pid}")
+
+    def rows(self, name: str) -> list[list[str]]:
+        return [line.split() for line in (self.proc / name).read_text(encoding="utf-8").splitlines()]
+
+    def status(self, *keys: str) -> dict[str, str]:
+        values = {row[0].rstrip(":"): row[-1] for row in self.rows("status") if row}
+        return {key: values.get(key, "") for key in keys}
+
+    def routed(self) -> set[str]:
+        """The devices that have a route, without the loopback's own."""
+        devices = {row[0] for row in self.rows("net/route")[1:]} | {row[-1] for row in self.rows("net/ipv6_route")}
+        return devices - {"lo"}
+
+    def listeners(self) -> set[str]:
+        """The TCP listeners, without Docker's resolver on 127.0.0.11."""
+        found = set()
+        for row in self.rows("net/tcp")[1:] + self.rows("net/tcp6")[1:]:
+            address, port = row[1].split(":")
+            if row[3] == "0A":
+                shown = str(ipaddress.ip_address(bytes.fromhex(address)[::-1])) if len(address) == 8 else address
+                found.add(f"{shown}:{int(port, 16)}")
+        return {listener for listener in found if not listener.startswith("127.0.0.11:")}
+
+    def mounts(self) -> dict[str, tuple[set[str], str, set[str]]]:
+        """The mount's options, the file system, and its options, by target."""
+        found = {}
+        for row in self.rows("mountinfo"):
+            kind, _, options = row[row.index("-") + 1 :]
+            found[row[4]] = (set(row[5].split(",")), kind, set(options.split(",")))
+        return found
 
 
-class Seen:
-    """What the polls of one start saw: the containers' inspect documents,
-    their networks', and the capabilities of each container's process 1."""
-
-    def __init__(self) -> None:
-        self.documents: dict[str, dict] = {}
-        self.networks: dict[str, dict] = {}
-        self.caps: dict[str, dict[str, str]] = {}
-        self.checked: set[str] = set()
-
-
-class Contract:
+class Contract(Live):
     def __init__(self, arguments: argparse.Namespace) -> None:
-        os.environ.pop("HF_TOKEN", None)
-        self.settings = env.load(ROOT)
-        self.engine = engines.detect(self.settings, launching=False)
-        self.project = self.settings.project_name
-        self.features: str | None = arguments.features
+        super().__init__("contract", arguments.features)
         self.verdict = Verdict()
-        self.snapshot: dict[str, dict] = {}
-        # The features of the start being checked (None: LLM_FEATURES).
-        self.selection: str | None = self.features
-        self.probed: set[tuple[str, int]] = set()
         self.addresses = host_addresses()
-        self.agents_dir = ROOT / self.settings.agents_dir
-        self.memory = memory_bytes(self.settings.get("LLM_AGENT_MEMORY_LIMIT"))
-        self.model_pids = int(self.settings.get("LLM_PIDS_LIMIT"))
         self.user = f"{os.getuid()}:{os.getgid()}"
+        self.memory = memory_bytes(self.settings.get("LLM_AGENT_MEMORY_LIMIT"))
+        self.sessions_dir = self.settings.build_dir / "sessions"
+        # By container name; then the names of what this run's starts made,
+        # and the volumes' labels.
+        self.starts: dict[str, Start] = {}
+        self.seen: set[str] = set()
+        self.volumes: dict[str, dict[str, str]] = {f"{self.project_name}-model": {}}
         if self.inspect(f"tokencrate-ui-{UI}") is not None:
             raise SystemExit(f"a {UI} UI is running; stop it first: bash bin/tokencrate ui stop {UI}")
-        self.scratch = Path(os.path.realpath(tempfile.mkdtemp(prefix="tokencrate-contract-")))
-        self.projects: list[Path] = []
-        # The environment wins over .env for every wrapper command.
-        roots = [entry for entry in self.settings.get("LLM_PROJECT_ROOTS").split(":") if entry]
-        os.environ["LLM_PROJECT_ROOTS"] = ":".join([*roots, str(self.scratch)])
-        print(f"engine {self.engine.name}, host addresses {', '.join(self.addresses) or 'none'}", flush=True)
+        self.expect(bool(self.addresses), f"the host has another address to probe ({', '.join(self.addresses)})")
 
-    # --- Engine ---------------------------------------------------------
+    def expect(self, condition: bool, text: str) -> bool:
+        return self.verdict.expect(condition, text)
 
-    def engine_run(self, *arguments: str, timeout: float = 60) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [self.engine.name, *arguments],
-            env=self.engine.env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+    # --- One container --------------------------------------------------
 
-    def inspect_all(self, names: list[str], kind: str = "container") -> list[dict]:
-        """The documents of those that exist, in one engine call."""
-        if not names:
-            return []
-        result = self.engine_run(kind, "inspect", *names)
-        return json.loads(result.stdout) if result.stdout.strip() else []
+    def check(self, label: str, document: dict, start: Start | None = None, project: Path | None = None) -> None:
+        """Compare one container with its role's place in the tables; `start`
+        and `project` are its session's."""
+        name, role = name_of(document), role_of(document)
+        host, config = document["HostConfig"], document["Config"]
+        kernel = Kernel(document["State"]["Pid"])
+        self.seen.add(name)
 
-    def inspect(self, name: str, kind: str = "container") -> dict | None:
-        documents = self.inspect_all([name], kind)
-        return documents[0] if documents else None
+        def expect(condition: bool, text: str) -> None:
+            self.expect(condition, f"{label}: {role}: {text}")
 
-    def project_ids(self, kind: str = "container") -> list[str]:
-        if kind == "network":
-            listing = ["network", "ls", "--quiet"]
+        in_session = role in ("agent", "ui")
+        # --- Hardening
+        expect(host.get("ReadonlyRootfs") is True and "ro" in kernel.mounts()["/"][0], "read-only root")
+        expect(host.get("Init") is True, "init process")
+        expect(not host.get("CapAdd"), "no capability added")
+        none = "0" * 16
+        wanted = {"CapEff": none, "CapBnd": none, "NoNewPrivs": "1", "Seccomp": "2"}
+        wanted |= {"Uid": str(os.getuid()), "Gid": str(os.getgid())}
+        status = kernel.status(*wanted)
+        expect(status == wanted, f"process 1: the user, no capability or privilege gain, a seccomp filter ({status})")
+        if in_session:
+            options = [option for option in host.get("SecurityOpt") or [] if option.startswith("seccomp=")]
+            expect(bool(options), "the shipped seccomp profile")
+        expect(config.get("User") == self.user, f"user {self.user} ({config.get('User')})")
+        memory = self.memory if in_session else 0
+        expect(host.get("Memory") == memory, f"memory limit {memory} ({host.get('Memory')})")
+        if in_session:
+            selection = "judge" if start.judge else self.features
+            pids = features.pids_limit(session.selected_features(self.settings, selection))
         else:
-            listing = ["ps", "--all", "--quiet"]
-        result = self.engine_run(*listing, "--filter", f"label={PROJECT_LABEL}={self.project}")
-        return result.stdout.split()
+            pids = int(self.settings.get("LLM_PIDS_LIMIT")) if role in ("llama", "judge") else 64
+        expect(host.get("PidsLimit") == pids, f"pids limit {pids} ({host.get('PidsLimit')})")
+        self.check_network(expect, role, name, document, kernel, start)
+        self.check_mounts(expect, role, name, document, kernel, project)
 
-    def tokencrate(self, *arguments: str, extra: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-        print(f"$ bash bin/tokencrate {' '.join(arguments)}", flush=True)
-        result = subprocess.run(
-            tokencrate_command(*arguments),
-            cwd=ROOT,
-            env={**os.environ, **(extra or {})},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=START_TIMEOUT,
-            check=False,
+    def check_network(self, expect, role: str, name: str, document: dict, kernel: Kernel, start: Start | None) -> None:
+        kind = NETWORKS.get(role, "none")
+        docker = f"{self.project_name}_{'pub' if kind == 'publish' else 'out'}"
+        network = kind if kind == "none" else "pasta" if self.engine.name == "podman" else docker
+        mode = document["HostConfig"].get("NetworkMode")
+        expect(mode == network, f"network {network} ({mode})")
+        if self.engine.name == "docker":
+            joined = sorted((document.get("NetworkSettings") or {}).get("Networks") or {})
+            expect(joined == [network], f"no other network ({joined})")
+        if kind == "none":
+            expect(not kernel.routed(), f"no route ({', '.join(kernel.routed())})")
+            files = [
+                [line for line in self.engine_run("exec", name, "cat", path).stdout.splitlines() if line]
+                for path in ("/etc/hosts", "/etc/resolv.conf")
+            ]
+            expect(files == [HOSTS, []], f"the shipped hosts and resolv.conf ({files})")
+            if role in ("llama", "judge"):
+                healthy = self.engine_run("exec", name, "curl", "-sf", "http://localhost:8080/health")
+                expect(healthy.returncode == 0, f"healthy on localhost ({healthy.stdout.strip()})")
+        else:
+            forwarding = self.engine_run("exec", name, "cat", "/proc/sys/net/ipv4/ip_forward").stdout.strip()
+            expect(forwarding == "0", f"ip_forward 0 ({forwarding})")
+            own = {"proxy": "127.0.0.1:3128", "publish": f"0.0.0.0:{start.port if start else 0}"}
+            listeners = kernel.listeners()
+            expect(listeners == {own.get(role, "0.0.0.0:8080")}, f"its own listener alone ({sorted(listeners)})")
+        # What the start asked for and what the engine bound.
+        bound = [
+            item
+            for table in (document["HostConfig"].get("PortBindings"), document["NetworkSettings"].get("Ports"))
+            for items in (table or {}).values()
+            for item in items or []
+        ]
+        expect({item.get("HostIp") for item in bound} <= {"127.0.0.1"}, f"ports on 127.0.0.1 alone ({bound})")
+        ports = {int(item["HostPort"]) for item in bound if item.get("HostPort")}
+        published = {
+            "model-publish": {int(self.settings.port)},
+            "publish": {start.port if start else 0},
+            "ui-forward": {start.ui_port if start else 0},
+        }
+        expect(ports == published.get(role, set()), f"publishes {sorted(ports) or 'no port'}")
+        for port in ports:
+            expect(connects("127.0.0.1", port, wait=15), f"the host connects to 127.0.0.1:{port}")
+            for address in self.addresses:
+                expect(not connects(address, port), f"no connection to {address} port {port}")
+            if role == "model-publish":
+                for sent, wanted in (("evil.example", 403), ("localhost:1", 200)):
+                    status = health(port, sent)
+                    expect(status == wanted, f"answers {wanted} with Host: {sent} ({status})")
+
+    def check_mounts(self, expect, role: str, name: str, document: dict, kernel: Kernel, project: Path | None) -> None:
+        owner = document["Config"]["Labels"].get("io.tokencrate.session", "")
+        volumes, writable, private = set(), set(), set()
+        for mount in document.get("Mounts") or []:
+            options, kind, own = kernel.mounts()[mount["Destination"]]
+            if ("rw" in options) is not mount["RW"]:
+                expect(False, f"{mount['Destination']} is mounted as the engine reports it ({options})")
+            if mount["Type"] == "volume":
+                volumes.add((mount["Destination"], mount["Name"], mount["RW"]))
+                tight = {"nosuid", "nodev", "noexec"} <= options and {"size=1024k", "mode=700"} <= own
+                expect(kind == "tmpfs" and tight, f"{mount['Destination']} is a private tmpfs ({kind}, {sorted(own)})")
+                continue
+            if mount["RW"]:
+                writable.add(mount["Source"])
+            if Path(mount["Source"]).is_relative_to(self.sessions_dir):
+                private.add(mount["Source"])
+        wanted = self.sockets(role, owner, self.starts.get(name))
+        expect(volumes == wanted, f"mounts the socket volumes of its role alone ({sorted(volumes)})")
+        home = self.agent_homes(project)[0] if project else Path()
+        paths = {
+            "llama": {self.settings.metrics_dir} if self.settings.dashboard else set(),
+            "proxy": {self.egress_logs(project) / f"{owner}.jsonl"} if project else set(),
+            "agent": {project, home / ".pi/agent/sessions"},
+            "ui": {project, home / ".pi/agent/sessions", home / ".pi-web"},
+        }
+        allowed = {str(path) for path in paths.get(role, set())}
+        expect(writable == allowed, f"writes {', '.join(sorted(writable)) or 'no host path'}")
+        own_directory = {str(self.sessions_dir / owner)} if role == "proxy" else set()
+        expect(private == own_directory, f"reads {', '.join(sorted(private)) or 'no session directory'}")
+
+    def sockets(self, role: str, owner: str, start: Start | None) -> set[tuple[str, str, bool]]:
+        """The socket volumes of a role: target, name, writable."""
+        own = {directory: f"{self.project_name}-{owner}-{directory}" for directory in ("proxy", "in")}
+        shared = {directory: f"{self.project_name}-{directory}" for directory in ("model", "judge")}
+        if start:
+            wanted = {
+                "model": False,
+                **({"judge": False} if start.judge else {}),
+                **({"proxy": False} if start.egress else {}),
+                **({"in": True} if start.port or start.ui_port else {}),
+            }
+        else:
+            wanted = {
+                "llama": {"model": True},
+                "judge": {"judge": True},
+                "model-publish": {"model": False},
+                "proxy": {"proxy": True},
+                "publish": {"in": False},
+                "ui-forward": {"in": False},
+            }[role]
+        return {(f"/run/tc/{directory}", (own | shared)[directory], rw) for directory, rw in wanted.items()}
+
+    # --- The starts -----------------------------------------------------
+
+    def stack(self, *roles: str) -> dict[str, str]:
+        """Check the containers of `up`; their IDs by role."""
+        found = {role_of(item): item for item in self.containers()}
+        if set(found) != set(roles):
+            raise SystemExit(f"the project has containers of {sorted(found)}, not of {sorted(roles)}; run `up` first")
+        for role, item in found.items():
+            names = {"model-publish": f"{self.project_name}-llama-publish"}
+            self.expect(name_of(item) == names.get(role, f"{self.project_name}-{role}"), f"{role} is {name_of(item)}")
+            self.check("up", item)
+        return {role: item["Id"] for role, item in found.items()}
+
+    def check_session(self, start: Start, owner: str, container: str, project: Path, pid: int = 0) -> None:
+        """Check the containers and volumes of one session, found by its label."""
+        self.starts[container] = start
+        found = self.containers(session=owner)
+        roles = sorted(role_of(item) for item in found)
+        self.expect(roles == sorted(start.roles), f"{start.label}: containers of {sorted(start.roles)} run ({roles})")
+        names = {
+            "proxy": f"tokencrate-proxy-{owner}",
+            "publish": f"tokencrate-publish-{owner}",
+            "ui-forward": f"tokencrate-ui-forward-{UI}",
+        }
+        for item in found:
+            role, labels = role_of(item), item["Config"]["Labels"]
+            wrapper = labels.get("io.tokencrate.wrapper", "")
+            self.expect(
+                name_of(item) == names.get(role, container)
+                and labels.get("io.tokencrate.ui", "") == (UI if start.ui_port else "")
+                and re.fullmatch(rf"{pid or '[0-9]+'}:.+", wrapper) is not None,
+                f"{start.label}: {role}: the name and labels of its session ({name_of(item)}, {wrapper})",
+            )
+            self.check(start.label, item, start, project)
+        for directory in [*(["proxy"] if start.egress else []), *(["in"] if start.port or start.ui_port else [])]:
+            self.volumes[f"{self.project_name}-{owner}-{directory}"] = {"io.tokencrate.session": owner}
+
+    def terminals(self, starts: list[Start]) -> dict[str, Held]:
+        """The terminal sessions, all at once; the first alone, since it
+        builds the images of the others."""
+        first, *others = starts
+        held = {first.label: self.begin(first).ready()}
+        held |= {start.label: self.begin(start) for start in others}
+        for start in starts:
+            terminal = held[start.label].ready()
+            project = self.project(start.label)
+            self.check_session(start, terminal.id, terminal.container, project, terminal.process.pid)
+        return held
+
+    def begin(self, start: Start) -> Held:
+        chosen, self.features = self.features, None if start.judge else self.features
+        try:
+            return self.hold(start.label, *start.options)
+        finally:
+            self.features = chosen
+
+    def ui(self, start: Start) -> bool:
+        started = self.tokencrate(
+            *("ui", UI, *start.options, "--port", str(start.ui_port)),
+            *("--dir", str(self.project(start.label)), *self.options()),
         )
-        print(textwrap.indent(result.stdout, "    "), end="", flush=True)
-        return result
+        return started.returncode == 0
 
-    # --- Starts ---------------------------------------------------------
+    # --- Volumes and networks -------------------------------------------
 
-    def poll(self, start: str, seen: Seen, before: set[str]) -> None:
-        """Inspect the containers added since `before` and the networks they
-        are on; a running one replaces what an earlier poll saw. What a
-        short-lived container shows is read of all of them before the
-        checks, which take longer."""
-        for document in self.inspect_all([cid for cid in self.project_ids() if cid not in before]):
-            name = document["Name"].lstrip("/")
-            state = document.get("State") or {}
-            running = state.get("Running", False)
-            if running and name not in seen.caps and (caps := process_caps(state.get("Pid") or 0)):
-                seen.caps[name] = caps
-            if running or name not in seen.documents:
-                seen.documents[name] = document
-        for name, document in seen.documents.items():
-            for network in (document.get("NetworkSettings") or {}).get("Networks") or {}:
-                if network not in seen.networks and (found := self.inspect(network, "network")) is not None:
-                    seen.networks[network] = found
-            if name in seen.caps and name not in seen.checked:
-                seen.checked.add(name)
-                self.check(start, document, seen.caps[name])
+    def check_volumes(self) -> None:
+        found = {item["Name"]: item for item in self.inspect_all("volume", self.listed("volume"))}
+        self.seen |= set(found)
+        self.expect(set(found) == set(self.volumes), f"the project has these volumes alone: {', '.join(sorted(found))}")
+        uid, gid = (0, 0) if self.engine.name == "podman" else (os.getuid(), os.getgid())
+        wanted = {f"uid={uid}", f"gid={gid}", "mode=0700", "size=1m", "nosuid", "nodev", "noexec"}
+        for name, item in found.items():
+            options, labels = item.get("Options") or {}, item.get("Labels") or {}
+            declared = (options.get("type"), options.get("device")) == ("tmpfs", "tmpfs")
+            declared = declared and set(options.get("o", "").split(",")) == wanted
+            self.expect(declared, f"the volume {name} has the declared options ({options})")
+            self.expect(self.volumes.get(name, {}).items() <= labels.items(), f"the volume {name} names its session")
 
-    def unread(self, start: str, seen: Seen) -> set[str]:
-        """The services of a start that no poll read while they ran."""
-        return SERVICES[start] - {self.service(seen.documents[name]) for name in seen.checked}
+    def check_networks(self, proxy: str, publisher: str) -> None:
+        """Podman gives each container a stack of its own. Docker's bridges
+        are read, and tried from the two containers on them."""
+        found = {item["Name"]: item for item in self.inspect_all("network", self.listed("network"))}
+        docker = self.engine.name == "docker"
+        wanted = {f"{self.project_name}_{kind}": options for kind, options in DOCKER_BRIDGES.items()} if docker else {}
+        self.expect(set(found) == set(wanted), f"the project has these networks alone: {', '.join(found) or 'none'}")
+        for name, options in wanted.items():
+            present = found.get(name, {}).get("Options") or {}
+            self.expect(options.items() <= present.items(), f"the network {name} has the declared options ({present})")
+        if not docker:
+            return
+        address = {}
+        for name in (proxy, f"{self.project_name}-llama-publish"):
+            networks = self.inspect(name)["NetworkSettings"]["Networks"]
+            (address[name],) = (network["IPAddress"] for network in networks.values())
+        model = address[f"{self.project_name}-llama-publish"]
 
-    def finish(self, start: str, seen: Seen) -> None:
-        services = {self.service(document) for document in seen.documents.values()}
-        self.verdict.expect(
-            SERVICES[start] <= services, f"{start}: containers of {sorted(SERVICES[start])} ran ({sorted(services)})"
-        )
-        unread = sorted(set(seen.documents) - seen.checked)
-        self.verdict.expect(not unread, f"{start}: each container was read while it ran (not read: {unread})")
-        self.record(start, seen.documents, seen.networks)
+        def reached(container: str, host: str, port: int) -> bool:
+            result = self.engine_run("exec", container, "node", "-e", CONNECT, host, str(port))
+            if result.returncode or not result.stdout.strip():
+                raise RuntimeError(f"the probe in {container} did not run: {result.stderr.strip()}")
+            return result.stdout.strip() == "open"
 
-    def during(self, start: str, arguments: list[str], extra: dict[str, str] | None = None) -> None:
-        """Run a start that ends by itself (`smoke --agent`, `up`) and
-        inspect each container it adds while it runs; again when a
-        container ended before a poll read it."""
-        for attempt in range(1, ATTEMPTS + 1):
-            before = set(self.project_ids())
-            seen = Seen()
-            print(f"\n== {start} ==\n$ bash bin/tokencrate {' '.join(arguments)}", flush=True)
-            output = self.scratch / f"{start}.log"
-            with output.open("w", encoding="utf-8") as sink:
-                process = subprocess.Popen(
-                    tokencrate_command(*arguments),
-                    cwd=ROOT,
-                    env={**os.environ, **(extra or {})},
-                    stdin=subprocess.DEVNULL,
-                    stdout=sink,
-                    stderr=subprocess.STDOUT,
-                )
-                deadline = time.monotonic() + START_TIMEOUT
-                while process.poll() is None and time.monotonic() < deadline:
-                    self.poll(start, seen, before)
-                    time.sleep(POLL)
-                if process.poll() is None:
-                    process.kill()
-                process.wait()
-            # A detached start (`up`) leaves its containers running.
-            self.poll(start, seen, before)
-            print(textwrap.indent(output.read_text(encoding="utf-8", errors="replace"), "    "), end="", flush=True)
-            self.verdict.expect(process.returncode == 0, f"{start}: the start exits 0 ({process.returncode})")
-            unread = self.unread(start, seen)
-            if process.returncode != 0 or not unread or attempt == ATTEMPTS:
-                break
-            print(f"{start}: no poll read {sorted(unread)} while it ran; starting again", flush=True)
-        self.finish(start, seen)
+        self.expect(connects(model, 8080), f"the model's publisher listens on its bridge ({model}:8080)")
+        self.expect(not reached(publisher, model, 8080), "another publisher does not reach it there")
+        self.expect(reached(proxy, "1.1.1.1", 443), "a proxy reaches the internet")
+        self.expect(not reached(publisher, "1.1.1.1", 443), "a publisher does not")
+        self.expect(not connects(address[proxy], 3128), f"the host does not reach the proxy ({address[proxy]}:3128)")
 
-    def ui(self, start: str, *egress: str) -> None:
-        """Start pi-web, inspect what it added, and stop it."""
-        project = self.scratch / start
-        project.mkdir()
-        self.projects.append(project)
-        before = set(self.project_ids())
-        print(f"\n== {start} ==", flush=True)
-        started = self.tokencrate("ui", UI, *egress, "--port", UI_PORTS[start], "--dir", str(project), *self.options())
-        self.verdict.expect(started.returncode == 0, f"{start}: the start exits 0 ({started.returncode})")
-        seen = Seen()
-        self.poll(start, seen, before)
-        self.finish(start, seen)
-        stopped = self.tokencrate("ui", "stop", UI)
-        self.verdict.expect(stopped.returncode == 0, f"{start}: ui stop exits 0 ({stopped.returncode})")
+    # --- What a session may try, and how it ends --------------------------
 
-    def running_stack(self) -> None:
-        print("\n== up ==", flush=True)
-        seen = Seen()
-        self.poll("up", seen, set())
-        if self.unread("up", seen):
-            raise SystemExit("run `bash bin/tokencrate up` first")
-        self.finish("up", seen)
+    def planted_links(self, held: Held, port: int) -> None:
+        """The session owns `in`; its publisher follows a link there in its
+        own file system, which holds that directory alone."""
+        path = f"/run/tc/in/{port}.sock"
+        self.engine_run("exec", "--detach", held.container, "node", "-e", SERVER, str(port), GREETING)
+        connects("127.0.0.1", port, wait=5)
+        deadline = time.monotonic() + 10
+        while (received := answer(port)) != GREETING.encode() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        self.expect(received == GREETING.encode(), f"a published server answers the host ({received})")
+        for target in (
+            "/run/tc/model/llama.sock",
+            "/run/tc/proxy/proxy.sock",
+            "/proc/1/root/run/tc/model/llama.sock",
+            "/var/run/docker.sock",
+            f"/run/user/{os.getuid()}/podman/podman.sock",
+        ):
+            script = '[[ -S "$1.own" ]] || mv "$1" "$1.own"; ln -sfn "$2" "$1" && readlink "$1"'
+            planted = self.shell(held.container, script, path, target).stdout.strip()
+            received = answer(port)
+            self.expect(planted == target and not received, f"a link to {target} answers nothing ({received[:60]})")
+        self.shell(held.container, 'mv -T "$1.own" "$1"', path)
+        received = answer(port)
+        self.expect(received == GREETING.encode(), f"the published server answers again ({received})")
+
+    def leftovers(self, when: str, stack: dict[str, str]) -> None:
+        """Nothing but the stack exists."""
+        containers = {role_of(item): item["Id"] for item in self.containers()}
+        self.expect(containers == stack, f"{when}: the stack's containers alone, unchanged ({sorted(containers)})")
+        shared = {f"{self.project_name}-{name}" for name in ("model", *(["judge"] if "judge" in stack else []))}
+        volumes = set(self.listed("volume"))
+        self.expect(volumes == shared, f"{when}: the stack's volumes alone ({sorted(volumes)})")
+        directories = [path.name for path in self.sessions_dir.glob("*")]
+        self.expect(not directories, f"{when}: no session directory or key copy ({directories})")
+
+    def endings(self, stack: dict[str, str]) -> None:
+        killed = self.hold("killed", "--egress", "npm", "--publish", str(free_port())).ready()
+        os.kill(killed.process.pid, signal.SIGKILL)
+        killed.close()
+        deadline = time.monotonic() + 30
+        while self.containers(session=killed.id, role="agent") and time.monotonic() < deadline:
+            time.sleep(0.2)
+        left = sorted(role_of(item) for item in self.containers(session=killed.id))
+        self.expect(left == ["proxy", "publish"], f"a killed wrapper leaves its helpers ({left})")
+        interrupted = self.hold("interrupted", "--egress", "npm", "--publish", str(free_port())).ready()
+        left = [*self.listed("container", session=killed.id), *self.listed("volume", session=killed.id)]
+        self.expect(not left, f"the next start removes them ({left})")
+        while interrupted.process.poll() is None:
+            interrupted.interrupt()
+            time.sleep(0.7)
+        # A last Ctrl-C can come after the removal, while Python exits, and
+        # end it by the signal: 130 in a shell all the same.
+        status = interrupted.close()
+        ended = status in (130, -signal.SIGINT)
+        self.expect(ended, f"a session that gets Ctrl-C until it ends exits 130 ({status})")
+        self.leftovers("after Ctrl-C", stack)
+
+    def planted_volume(self, name: str, *arguments: str) -> None:
+        """A start refuses a volume under its name that TokenCrate did not
+        make, starts nothing, and leaves the volume: it may hold a user's data."""
+        before = set(self.listed("container"))
+        self.engine_run("volume", "create", name)
+        try:
+            refused = self.tokencrate(*arguments)
+            refusal = f"the volume {name} was not made by TokenCrate" in refused.stdout
+            self.expect(refused.returncode != 0 and refusal, f"{arguments[0]} refuses the planted volume {name}")
+            self.expect(set(self.listed("container")) <= before, f"{arguments[0]} started nothing beside it")
+            self.expect(self.inspect(name, "volume") is not None, f"{name} is kept")
+        finally:
+            self.engine_run("volume", "rm", name)
 
     def down(self) -> None:
-        print("\n== down ==", flush=True)
         result = self.tokencrate("down")
-        self.verdict.expect(result.returncode == 0, f"down exits 0 ({result.returncode})")
-        containers = self.project_ids()
-        networks = self.project_ids("network")
-        self.verdict.expect(not containers, f"no container of project {self.project} is left ({len(containers)})")
-        self.verdict.expect(not networks, f"no network of project {self.project} is left ({len(networks)})")
+        self.expect(result.returncode == 0, f"down exits 0 ({result.returncode})")
+        for kind in ("container", "volume", "network"):
+            field = "{{.Names}}" if kind == "container" else "{{.Name}}"
+            flags = ["--all"] if kind == "container" else []
+            names = self.engine_run(kind, "ls", *flags, "--format", field).stdout.split()
+            ours = (f"{self.project_name}-", f"{self.project_name}_")
+            left = [name for name in names if name.startswith(ours) or name in self.seen] + self.listed(kind)
+            self.expect(not left, f"no {kind} of the project is left ({left})")
+        self.expect(not (self.settings.build_dir / "stack.json").exists(), "no stack record is left")
 
-    def options(self) -> list[str]:
-        return ["--features", self.features] if self.features is not None else []
+    # --- The run --------------------------------------------------------
 
-    # --- Contract -------------------------------------------------------
+    def run(self, judge: bool) -> None:
+        print("\n== the stack ==", flush=True)
+        stack = self.stack("llama", "model-publish")
+        if judge:
+            os.environ["LLM_JUDGE_SERVER"] = "true"
+            self.volumes[f"{self.project_name}-judge"] = {}
+        again = self.tokencrate("up")
+        self.expect(again.returncode == 0, f"a second up exits 0 ({again.returncode})")
+        kept = {role_of(item): item["Id"] for item in self.containers()}
+        self.expect(stack.items() <= kept.items(), "a second up keeps the containers")
+        if judge:
+            stack = self.stack("llama", "model-publish", "judge")
 
-    @staticmethod
-    def service(document: dict) -> str:
-        return ((document.get("Config") or {}).get("Labels") or {}).get(SERVICE_LABEL, "")
+        print("\n== the terminal sessions ==", flush=True)
+        npm = Start("agent-npm-publish", egress="npm", port=free_port())
+        starts = [npm, Start("agent-offline"), Start("agent-report", egress="report")]
+        held = self.terminals([*starts, *([Start("agent-judge", judge=True)] if judge else [])])
 
-    def agent_pids(self) -> int:
-        """The agent services' pids_limit for the current start's selection."""
-        return features.pids_limit(session.selected_features(self.settings, self.selection))
+        print("\n== the UI ==", flush=True)
+        for start in (
+            Start("ui-offline", ui_port=free_port()),
+            Start("ui-npm-publish", egress="npm", port=free_port(), ui_port=free_port()),
+        ):
+            if self.expect(self.ui(start), f"{start.label}: the start exits 0"):
+                self.check_session(start, f"ui-{UI}", f"tokencrate-ui-{UI}", self.project(start.label))
 
-    def check(self, start: str, document: dict, caps: dict[str, str]) -> None:
-        name = document["Name"].lstrip("/")
-        service = self.service(document)
-        host = document.get("HostConfig") or {}
-        config = document.get("Config") or {}
-        label = f"{start}: {name} ({service})"
-        expect = self.verdict.expect
-        expect(host.get("ReadonlyRootfs") is True, f"{label}: read-only root")
-        expect(host.get("Init") is True, f"{label}: init process")
-        dropped = host.get("CapDrop") or []
-        # Docker reports the `ALL` it was given; Podman the capabilities
-        # it dropped, with none left effective or bounding.
-        no_caps = "ALL" in dropped or (not document.get("EffectiveCaps") and not document.get("BoundingCaps"))
-        expect(not host.get("CapAdd") and no_caps, f"{label}: no capability ({dropped})")
-        options = host.get("SecurityOpt") or []
-        expect(
-            any(o.startswith("no-new-privileges") and not o.endswith(":false") for o in options),
-            f"{label}: no-new-privileges ({options})",
-        )
-        expect(config.get("User") == self.user, f"{label}: user {self.user} ({config.get('User')})")
-        memory = self.memory if service in AGENT_SERVICES else 0
-        expect(host.get("Memory") == memory, f"{label}: memory limit {memory} ({host.get('Memory')})")
-        if service in AGENT_SERVICES:
-            pids = self.agent_pids()
-        elif service in ("llama", "judge"):
-            pids = self.model_pids
-        else:
-            pids = FIXED_PIDS.get(service)
-        expect(
-            pids is not None and host.get("PidsLimit") == pids, f"{label}: pids limit {pids} ({host.get('PidsLimit')})"
-        )
-        expect(
-            set(caps.values()) == {"0000000000000000"},
-            f"{label}: process 1 has no effective or bounding capability ({caps})",
-        )
-        if service in NO_FORWARDING:
-            # These run as long as the session or the stack; an engine can
-            # list one as running a moment before it accepts an exec.
-            for _ in range(10):
-                forwarding = self.engine_run("exec", name, "cat", "/proc/sys/net/ipv4/ip_forward")
-                if forwarding.returncode == 0:
-                    break
-                time.sleep(0.5)
-            shown = forwarding.stdout.strip() or " ".join(forwarding.stderr.split())[:200]
-            expect(shown == "0", f"{label}: ip_forward 0 ({shown})")
-        self.check_ports(label, document)
+        print("\n== the volumes and networks ==", flush=True)
+        self.check_volumes()
+        self.check_networks(held[npm.label].proxy, f"tokencrate-ui-forward-{UI}")
+        self.planted_links(held[npm.label], npm.port)
 
-    def check_ports(self, label: str, document: dict) -> None:
-        expect = self.verdict.expect
-        # What the start asked for and what the engine bound.
-        bindings = [
-            (f"{table} {key}", bound)
-            for table, source in (
-                ("PortBindings", (document.get("HostConfig") or {}).get("PortBindings") or {}),
-                ("Ports", (document.get("NetworkSettings") or {}).get("Ports") or {}),
-            )
-            for key, bound_list in source.items()
-            for bound in bound_list or []
-        ]
-        for where, bound in bindings:
-            expect(bound.get("HostIp") == "127.0.0.1", f"{label}: {where} on 127.0.0.1 ({bound})")
-        for port in sorted({int(bound["HostPort"]) for _, bound in bindings if bound.get("HostPort")}):
-            if (label, port) in self.probed:
-                continue
-            self.probed.add((label, port))
-            deadline = time.monotonic() + 15
-            while not (reached := connects("127.0.0.1", port)) and time.monotonic() < deadline:
-                time.sleep(0.5)
-            expect(reached, f"{label}: the host connects to 127.0.0.1:{port}")
-            expect(bool(self.addresses), f"{label}: the host has another address to probe port {port} on")
-            for address in self.addresses:
-                expect(not connects(address, port), f"{label}: no connection to {address} port {port}")
-
-    # --- Snapshot -------------------------------------------------------
-
-    def replacements(self) -> list[tuple[str, str]]:
-        pairs = [(str(self.scratch), "<scratch>"), (str(ROOT), "<root>"), (str(Path.home()), "<home>")]
-        for project in self.projects:
-            pairs.append((agenthome.agent_home_name(project), f"{project.name}-<home>"))
-        return sorted(pairs, key=lambda pair: -len(pair[0]))
-
-    def normal_text(self, text: str) -> str:
-        for old, new in self.replacements():
-            text = text.replace(old, new)
-        text = LONG_ID_RE.sub("<id>", text)
-        text = RANDOM_NAME_RE.sub(r"\1<hex>", text)
-        text = CHECK_SCRATCH_RE.sub(r"\1<tmp>", text)
-        text = HOME_NAME_RE.sub(r"\1<hex>", text)
-        if text.startswith(f"{WRAPPER_LABEL}="):
-            return f"{WRAPPER_LABEL}=<pid>"
-        return IPV4_RE.sub(lambda match: match[0] if match[0] in KEEP_ADDRESSES else "<ipv4>", text)
-
-    def normal(self, value, key: str = ""):
-        if isinstance(value, dict):
-            result = {}
-            for name, item in value.items():
-                if name.lower() in VOLATILE:
-                    continue
-                if name == WRAPPER_LABEL:
-                    item = "<pid>"
-                result[self.normal_text(name)] = self.normal(item, name)
-            return result
-        if isinstance(value, list):
-            items = [self.normal(item, key) for item in value]
-            if key in ("Aliases", "DNSNames"):
-                # The engines add the container's short ID.
-                items = [item for item in value if not SHORT_ID_RE.match(str(item))]
-                items = [self.normal(item, key) for item in items]
-            if key == "Env":
-                items = sorted(item for item in items if not str(item).startswith("HOSTNAME="))
-            if key in ("Mounts", "Binds"):
-                items = sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
-            return items
-        if isinstance(value, str):
-            return self.normal_text(value)
-        return value
-
-    def record(self, start: str, documents: dict[str, dict], networks: dict[str, dict]) -> None:
-        self.snapshot[start] = {
-            "containers": {self.normal_text(name): self.normal(document) for name, document in documents.items()},
-            "networks": {self.normal_text(name): self.normal(document) for name, document in networks.items()},
-        }
+        print("\n== the ends ==", flush=True)
+        for label, terminal in held.items():
+            status = terminal.close()
+            self.expect(status == 0, f"{label}: the session exits with pi's status 0 ({status})")
+        self.expect(self.tokencrate("ui", "stop", UI).returncode == 0, "ui stop exits 0")
+        self.leftovers("after every session", stack)
+        self.endings(stack)
+        project = str(self.project("planted"))
+        planted = ("ui", UI, "--port", str(free_port()), "--dir", project, *self.options())
+        self.planted_volume(f"{self.project_name}-ui-{UI}-in", *planted)
 
     def cleanup(self) -> None:
         if self.inspect(f"tokencrate-ui-{UI}") is not None:
             self.tokencrate("ui", "stop", UI)
-        for project in self.projects:
-            shutil.rmtree(self.agents_dir / "egress" / agenthome.agent_home_name(project), ignore_errors=True)
-            for agent in agenthome.AGENTS:
-                shutil.rmtree(session.agent_home_directory(self.settings, agent, project), ignore_errors=True)
-        shutil.rmtree(self.scratch, ignore_errors=True)
+        super().cleanup()
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.partition("\n\n")[0])
     parser.add_argument("--features", default=None, help="every start's features (default: LLM_FEATURES)")
-    parser.add_argument("--judge", action="store_true", help="also start the judge service and check it")
-    parser.add_argument("--down", action="store_true", help="end with down and check nothing is left")
-    parser.add_argument("--snapshot", default="", help="write the normalised inspect snapshot here")
-    parser.add_argument("--only", default="", help="comma-separated starts after up: " + ", ".join(STARTS))
+    parser.add_argument("--judge", action="store_true", help="start the judge service too, and a session with it")
+    parser.add_argument("--down", action="store_true", help="end with down and check that nothing is left")
     arguments = parser.parse_args()
-    only = [item for item in arguments.only.split(",") if item]
-    if unknown := sorted(set(only) - set(STARTS)):
-        parser.error(f"unknown starts: {', '.join(unknown)}")
-    chosen = [start for start in STARTS if start in (only or STARTS)]
-    if not arguments.judge:
-        chosen = [start for start in chosen if not start.startswith("judge-")]
-    run = Contract(arguments)
+    contract = Contract(arguments)
     try:
-        run.running_stack()
-        for start in chosen:
-            if start.startswith("agent-"):
-                run.during(start, ["smoke", "--agent", "pi", *STARTS[start], *run.options()])
-            elif start.startswith("pi-web-"):
-                run.ui(start, *STARTS[start])
-            elif start == "judge-up":
-                os.environ["LLM_JUDGE_SERVER"] = "true"
-                run.during(start, ["up"])
-            else:
-                run.selection = "judge"
-                run.during(start, ["smoke", "--agent", "pi", *STARTS[start]])
+        contract.run(arguments.judge)
         if arguments.down:
-            run.down()
+            print("\n== down ==", flush=True)
+            contract.down()
+            contract.planted_volume(f"{contract.project_name}-model", "up")
     finally:
-        run.cleanup()
-    if arguments.snapshot:
-        document = {"engine": run.engine.name, "starts": run.snapshot}
-        Path(arguments.snapshot).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(f"snapshot: {arguments.snapshot}", flush=True)
-    status, reason = run.verdict.result("every container is hardened and publishes on 127.0.0.1 alone")
-    print(f"\n== summary ({run.engine.name}) ==\n{status} {reason}", flush=True)
-    return 1 if run.verdict.failed else 0
+        contract.cleanup()
+    return finish(contract, contract.verdict, "every container, volume, and network is as declared")
 
 
 if __name__ == "__main__":

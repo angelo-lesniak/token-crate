@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -19,16 +21,16 @@ import urllib.request
 from pathlib import Path
 
 from tests.support import free_port
-from tokencrate import engine, env, runtime, session, uis
+from tokencrate import engine, env, runtime, uis
 
 RPC_TIMEOUT = float(os.environ.get("RPC_TIMEOUT", "1200"))
 
 
-def request(url: str, body: dict | None = None, **headers) -> object:
+def request(url: str, body: dict | None = None) -> object:
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"Content-Type": "application/json", **headers},
+        headers={"Content-Type": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=120) as response:
         return json.load(response)
@@ -114,9 +116,6 @@ class RpcClient:
         try:
             self.process.wait(timeout=20)
         except subprocess.TimeoutExpired:
-            # The caller's isolated stack cleanup owns any leftover container.
-            import signal
-
             os.killpg(self.process.pid, signal.SIGTERM)
             self.process.wait(timeout=20)
         self.reader.join(timeout=2)
@@ -141,7 +140,7 @@ def run(root: Path, project: Path) -> None:
         return result
 
     def identity():
-        cid = selected.running_llama_id()
+        cid = selected.container("llama")["Id"]
         # PID plus kernel start time for every router/model process, inside
         # the stable PID namespace. Neither a reused PID nor only a router ID
         # can hide a model reload.
@@ -153,31 +152,31 @@ def run(root: Path, project: Path) -> None:
         return cid, sorted((line.split()[0], line.split()[21]) for line in stats)
 
     def ui_ids(name):
-        return tuple(
-            selected.command("inspect", "--format", "{{.Id}}", n, capture=True).stdout.strip()
-            for n in uis.container_names(name)
-        )
+        """The UI's container and its forwarder's."""
+        return tuple(uis.containers(selected, role).get(name, {}).get("Id") for role in ("ui", "ui-forward"))
 
     port = str(free_port())
     before = stable_identity()
     assert len(before[1]) == 2, before
     cli("ui", "pi-web", "--features", "", "--dir", str(project), "--port", port)
     first = ui_ids("pi-web")
+    assert all(first), first
     assert before == stable_identity()
     print(f"client start: router/processes={before}, pi-web={first}, port={port}", flush=True)
     # The forwarder refuses another loopback origin as well as foreign hosts.
+    # Its own text tells its answer from one of pi-web, which has a check too.
     for headers in (
         {"Origin": "http://evil.example.com"},
         {"Host": f"evil.example.com:{port}"},
         {"Origin": f"http://127.0.0.1:{free_port()}"},
     ):
         try:
-            request(f"http://127.0.0.1:{port}/", **headers)
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/", headers=headers)).close()
+            answer = "accepted"
         except urllib.error.HTTPError as error:
-            assert error.code == 403, error
-            error.close()
-        else:
-            raise AssertionError(f"pi-web accepted foreign Host/Origin {headers}")
+            with error:
+                answer = error.read().decode()
+        assert answer.startswith("TokenCrate: refused"), (headers, answer[:200])
     clients = []
     try:
         clients = [RpcClient(root, "pi", project)]
@@ -203,48 +202,12 @@ def run(root: Path, project: Path) -> None:
         assert state["state"]["sessions"][sid]["pinnedAt"], state
         clients[0].prompt("hello")
         assert all(c.process.poll() is None for c in clients), "a terminal client stopped"
-        assert first == ui_ids("pi-web")
+        assert first == ui_ids("pi-web"), "pi-web was replaced"
         assert before == stable_identity(), (before, stable_identity())
         assert runtime.model_states(settings)["ci-small"] == "loaded"
         print(f"{len(clients) + 1} clients answered with the same router/model process identity", flush=True)
-        targets = uis.peer_targets(selected)
-        assert targets, "no UI peers discovered for containment"
-        probe_script = r"""
-fail=0
-for target in $TOKENCRATE_UI_TARGETS; do
-    peer=${target%:*}; port=${target##*:}
-    case "$peer" in
-        *[a-zA-Z]*) if getent hosts "$peer" >/dev/null; then echo "resolved $peer"; fail=1; fi;;
-    esac
-    if timeout 2 bash -c 'exec 3<>/dev/tcp/"$1"/"$2"' _ "$peer" "$port" 2>/dev/null; then
-        echo "reached $target"; fail=1
-    fi
-done
-exit "$fail"
-"""
         other = project.with_name(project.name + "-peer")
         other.mkdir(exist_ok=True)
-        peer_home = session.agent_home_directory(settings, "pi", other)
-        session.prepare_mountpoints(peer_home, "pi")
-        extra = session.session_variables(other, peer_home, "ci-small")
-        extra.update(session.render_image(settings, []))
-        selected.compose(
-            "run",
-            "--rm",
-            "--no-deps",
-            "-T",
-            "-e",
-            f"TOKENCRATE_UI_TARGETS={targets}",
-            "agent-pi",
-            "bash",
-            "-c",
-            probe_script,
-            compose_profiles=("agent-pi",),
-            capture=True,
-            **extra,
-        )
-        print(f"containment: targets={targets}", flush=True)
-        assert before == stable_identity()
         # A failed custom UI launch leaves the running UI available.
         failing = root / "local/uis/concurrent-failure"
         failing.mkdir(parents=True)
@@ -264,10 +227,10 @@ exit "$fail"
                 str(free_port()),
                 check=False,
             )
-            stopped = f"the container {uis.container_names('concurrent-failure')[0]} is exited before it answered"
+            stopped = "the container tokencrate-ui-concurrent-failure is exited before it was ready"
             assert failed.returncode and stopped in failed.stderr, failed
-            assert first == ui_ids("pi-web")
-            logs = selected.command("logs", uis.container_names("concurrent-failure")[0], capture=True)
+            assert first == ui_ids("pi-web"), "pi-web was replaced"
+            logs = selected.command("logs", "tokencrate-ui-concurrent-failure", capture=True)
             assert logs.returncode == 0
             cli("ui", "stop", "concurrent-failure")
             # Another UI on a held port is refused before anything starts.
@@ -275,16 +238,14 @@ exit "$fail"
                 "ui", "concurrent-failure", "--features", "", "--dir", str(other), "--port", port, check=False
             )
             assert refused.returncode and "belongs to the container" in refused.stderr, refused
-            assert first == ui_ids("pi-web")
+            assert first == ui_ids("pi-web"), "pi-web was replaced"
         finally:
-            import shutil
-
             shutil.rmtree(failing)
         assert before == stable_identity()
         # Stop and restart pi-web alone: the model stays, and the saved
         # session and its pin are retained and the session answers again.
         cli("ui", "stop", "pi-web")
-        assert selected.container_state(uis.container_names("pi-web")[0]) == "removed"
+        assert ui_ids("pi-web") == (None, None)
         assert before == stable_identity()
         cli("ui", "pi-web", "--features", "", "--dir", str(project), "--port", port)
         assert web_answers(), "pi-web transcript was not retained"
@@ -300,30 +261,21 @@ exit "$fail"
         # and leave the model alone.
         cli("ui", "pi-web", "--features", "coding", "--dir", str(other), "--port", str(free_port()))
         assert before == stable_identity()
-        changed = json.loads(
-            selected.command("inspect", "--format", "{{json .}}", ui_ids("pi-web")[0], capture=True).stdout
-        )
-        assert f"TOKENCRATE_PROJECT_DIR={other}" in changed["Config"]["Env"]
-        assert "TOKENCRATE_PROFILE=ci-small" in changed["Config"]["Env"]
+        changed = uis.environment(uis.containers(selected, "ui")["pi-web"])
+        assert changed["TOKENCRATE_PROJECT_DIR"] == str(other), changed
+        assert changed["TOKENCRATE_PROFILE"] == "ci-small", changed
         cli("ui", "stop")
-        assert not uis.containers(selected)
+        assert ui_ids("pi-web") == (None, None)
         assert before == stable_identity()
         print("UI lifecycle, retained state, and failed launches passed", flush=True)
-        # Both terminal run --rm containers are still alive. Whole-stack
-        # shutdown must remove them before removing their networks.
+        # The terminal client still runs: `down` ends its container first,
+        # since an engine keeps a volume that a container uses.
         cli("down")
         assert not selected.containers(), "down left project containers behind"
-        networks = selected.command(
-            "network",
-            "ls",
-            "--quiet",
-            "--filter",
-            f"label={engine.PROJECT_LABEL}={settings.project_name}",
-            capture=True,
-        ).stdout.strip()
-        assert not networks, "down left project networks behind"
+        assert not selected.volumes(), "down left project volumes behind"
+        assert clients[0].process.wait(timeout=20), "the client of a removed container exits 0"
         cli("up")
-        print("whole-stack shutdown with live terminal clients passed", flush=True)
+        print("whole-stack shutdown with a live terminal client passed", flush=True)
     finally:
         for client in clients:
             client.close()

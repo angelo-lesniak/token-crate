@@ -8,13 +8,12 @@ on:
       - bin/tokencrate
       - tokencrate/**
       - services/**
-      - compose.yaml
-      - compose/**
       - .dockerignore
       - pins.env
       - config/**
       - tests/integration.py
       - tests/concurrent_clients.py
+      - tests/live.py
       - tests/support.py
       - tests/egress_filter.py
       - tests/egress_learn.py
@@ -23,7 +22,6 @@ on:
       - tests/engine_contract.py
       - tests/fixtures/**
       - .env.example
-      - requirements-dev.txt
       - .github/workflows/integration.yml
   push:
     branches:
@@ -32,13 +30,12 @@ on:
       - bin/tokencrate
       - tokencrate/**
       - services/**
-      - compose.yaml
-      - compose/**
       - .dockerignore
       - pins.env
       - config/**
       - tests/integration.py
       - tests/concurrent_clients.py
+      - tests/live.py
       - tests/support.py
       - tests/egress_filter.py
       - tests/egress_learn.py
@@ -47,7 +44,6 @@ on:
       - tests/engine_contract.py
       - tests/fixtures/**
       - .env.example
-      - requirements-dev.txt
       - .github/workflows/integration.yml
   schedule:
     - cron: "17 5 * * 1"
@@ -90,9 +86,6 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install the test dependencies
-        run: python3 -m pip install -r requirements-dev.txt
-
       - name: Create .env and the host directories
         run: bash bin/tokencrate init
 
@@ -130,7 +123,7 @@ jobs:
         run: bash bin/tokencrate doctor
 
       - name: Run the containment check
-        run: bash bin/tokencrate smoke --agent pi
+        run: bash bin/tokencrate smoke --agent pi --egress npm
 
       - name: List the models and the default pi selects
         # An explicit bash adds pipefail, so the wrapper's status survives `tee`.
@@ -155,10 +148,10 @@ jobs:
         run: bash bin/tokencrate down
 
   podman:
-    # Rootless Podman with podman-compose, in the Podman project's image
-    # under the runner's Docker: the CPU fixture model, the agent check, the
-    # filtered egress check, the engine contract check, learn mode, the
-    # egress summary, and the Git token check. The image's settings set it
+    # Rootless Podman, in the Podman project's image under the runner's
+    # Docker: the CPU fixture model, the agent check, the filtered egress
+    # check, the engine contract check, learn mode, the egress summary, and
+    # the Git token check. The image's settings set it
     # up for image builds (the outer container's namespaces and /proc, no
     # cgroups); the job replaces them with the settings of a host without
     # systemd (cgroupfs, logs in files) and delegates a cgroup.
@@ -185,13 +178,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install podman-compose and hand the checkout to the podman user
+      - name: Set up rootless Podman and hand the checkout to the podman user
         shell: bash
         run: |
-          # The podman-compose version the static gate pins.
-          version=$(sed -n 's/^podman-compose==//p' requirements-dev.txt)
-          [[ -n "$version" ]]
-          dnf -y install --setopt=install_weak_deps=False "podman-compose-$version" < /dev/null
           # The image's settings are in containers.conf or the drop-in
           # directories; what replaces them keeps what a host without
           # systemd needs (cgroupfs, logs in files). A drop-in, because the
@@ -201,9 +190,9 @@ jobs:
           mkdir -p /etc/containers/containers.conf.d
           printf '[containers]\nlog_driver = "k8s-file"\n[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' \
             > /etc/containers/containers.conf.d/20-ci.conf
-          # The limits of the Compose files need a cgroup the podman user may
-          # write: the processes move to a leaf (where runc puts each later
-          # step), and the root delegates every controller to that user.
+          # The containers' limits need a cgroup the podman user may write:
+          # the processes move to a leaf (where runc puts each later step),
+          # and the root delegates every controller to that user.
           cgroup=/sys/fs/cgroup
           mkdir "$cgroup/init"
           for pid in $(< "$cgroup/cgroup.procs"); do
@@ -223,7 +212,6 @@ jobs:
         run: bash bin/tokencrate doctor < /dev/null
 
       - name: Start the stack on the CPU fixture
-        # A start that fails can leave podman-compose waiting for ever.
         timeout-minutes: 15
         run: bash bin/tokencrate up --weights ci-small < /dev/null
 

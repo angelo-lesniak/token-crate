@@ -229,9 +229,8 @@ python3 tests/integration.py -k concurrent_clients
 ```
 
 It checks two live clients, a terminal pi and pi-web, on one router
-and model process, containment from a pi container with and without
-egress, the forwarder's `Host` and `Origin` checks, and pi-web's
-transcript and sidebar state across a stop and restart.
+and model process, the forwarder's `Host` and `Origin` checks, and
+pi-web's transcript and sidebar state across a stop and restart.
 
 For browser and terminal-screen acceptance, follow [Use several
 clients with one model](agents.md#use-several-clients-with-one-model)
@@ -313,29 +312,31 @@ what it started.
 ### Engine contract check
 
 Run on each engine after a change to `tokencrate/services.py` or
-`tokencrate/containers.py`, after `up`, with no pi-web UI running and
-host ports 47001, 47002, 47010, and 47011 free; on Docker Engine with
-`CONTAINER_ENGINE=docker`:
+`tokencrate/containers.py`, after `up` and with no terminal
+session or UI running; on Docker Engine with `CONTAINER_ENGINE=docker`:
 
 ```bash
-python3 tests/engine_contract.py --judge --down --snapshot <file>
+python3 tests/engine_contract.py --judge --down
 ```
 
-It runs the agent check offline, with `--egress npm --publish 47001`,
-and with `--egress report`, starts pi-web offline and with `--egress npm
---publish 47002`, and with `--judge` starts the judge service and runs
-the agent check of the `judge` feature. Every container of these starts
-and of the running stack must have its hardening, networks, and mounts,
-and publish its ports on `127.0.0.1` alone; the script's docstring lists
-the expectations. `--judge` needs the judge's weights (`kev-4b-q4-k-m`,
-or a stand-in file at its path). `--down` ends with `down` and expects
-no container, volume, or network of the project to be left. `--snapshot`
-writes what each start creates as the engine inspects it, normalised so
-that two runs of one tree on one engine are equal: compare a later
-tree's snapshot with `diff`. It prints `[ok]` or `[fail]` per
-expectation, exits with status 1 when one failed, and stops the UIs and
-removes the scratch projects it started; the judge service runs until
-`down`.
+It holds terminal sessions open side by side (offline, with `--egress
+npm --publish <port>`, and with `--egress report`), then starts pi-web
+offline and with `--egress npm --publish <port>`. With `--judge` it also
+starts the judge service and a session with the `judge` feature.
+Every container of these starts and of the running stack must have its
+hardening, network, and mounts, and publish its ports on `127.0.0.1`
+alone. The socket volumes must have their options and labels. A link that
+a session plants in place of a published socket must reach nothing, and a
+volume that TokenCrate did not make must be refused. An interrupted
+session must leave nothing behind, and the next start must remove what a
+killed one left. The script's docstring lists the expectations.
+
+`--judge` needs the judge's weights (`kev-4b-q4-k-m`, or a stand-in file
+at its path), and the judge service runs until `down`. `--down` ends with
+`down` and expects no container, volume, or network of the project to be
+left. The script prints `[ok]` or `[fail]` per expectation and exits with
+status 1 when one failed. It stops the UIs and removes the scratch
+projects that it started.
 
 ### Egress contract check
 
