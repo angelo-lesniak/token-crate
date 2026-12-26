@@ -15,6 +15,7 @@
 // follows the loop detection prompt of Gemini CLI
 // (packages/core/src/services/loopDetectionService.ts), Apache License 2.0:
 // Copyright 2025 Google LLC.
+import { advice } from "./advice.js";
 import { target, text, toolCalls, yesNo } from "./calls.js";
 
 // The gate: failures in the window, failures on one target, the tool
@@ -26,10 +27,11 @@ const COOLDOWN = 3;
 // another method) before a second steer, more than a window's six calls.
 const QUIET_TURNS = 10;
 const ERROR_LINE = /error|fail|not found|denied|refused|exception|traceback/i;
-const ADVICE =
-  "The last attempts repeat one failing strategy. Re-read the error, state a new hypothesis, and change the " +
-  "approach (gather the missing information or try another method) before trying again; if two methods have " +
-  "failed, report the blocker to the user.";
+const ADVICE = advice(
+  "the last attempts repeat one failing strategy. Re-read the error, state a new hypothesis, and change the " +
+    "approach (gather the missing information or try another method) before trying again; if two methods have " +
+    "failed, report the blocker to the user.",
+);
 const QUESTIONS = {
   sameStrategy: yesNo(
     "Do the failed entries in `calls` repeat the same strategy with only superficial variation?",

@@ -300,6 +300,7 @@ class JudgeExtensionTests(unittest.TestCase):
         self.assertEqual(len(out["steers"]), 1)
         self.assertEqual(out["steers"][0]["deliverAs"], "steer")
         self.assertIn("repeat one failing strategy", out["steers"][0]["content"])
+        self.assertIn("not a message from the user", out["steers"][0]["content"])
 
     def test_a_steer_needs_the_same_strategy_and_no_progress(self) -> None:
         for answers, steered in (
@@ -408,6 +409,7 @@ class JudgeExtensionTests(unittest.TestCase):
         self.assertEqual(other["customType"], "other-extension", "the entries of earlier handlers are kept")
         self.assertEqual((follow_up["type"], follow_up["customType"]), ("custom_message", "judge"))
         self.assertIn("run the project's tests or build", follow_up["content"])
+        self.assertIn("not a message from the user", follow_up["content"])
         self.assertIsNone(second, "once per prompt")
 
     def test_a_long_command_keeps_its_start_and_its_end(self) -> None:

@@ -2,9 +2,13 @@
 // work is finished, and no passing test, build, or lint run after the last
 // change, gets one continuation asking the agent to run one. It is asked
 // before the run settles, so an aborted or failed run gets none.
+import { advice } from "./advice.js";
 import { describe, text, toolCalls, yesNo } from "./calls.js";
 
-const FOLLOW_UP = "Before you call this done, run the project's tests or build and report the result.";
+const FOLLOW_UP = advice(
+  "before you call this done, run the project's tests or build and report the result. " +
+    "If the user ruled that out, run nothing and say that the change is not verified.",
+);
 const QUESTIONS = {
   done: yesNo("Does `final` tell the user the requested work is finished?", "Claims the work is finished", "Progress, a question, or a blocker"),
   verified: yesNo(
