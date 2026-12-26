@@ -3,10 +3,10 @@ description = "Qwen3.8-27B Q4 · 3x80K · MTP vision ~ [31G]"
 weights = "qwen3.8-27b-ud-q4-k-xl"
 
 # Each slot keeps its own KV cache and drafts on its own.
-# With llama.cpp b12826 on an RTX 5090 beside a desktop, 28.9 GiB of the
-# card are in use after an image request, the projector included (29,596
-# MiB at most), and 2.5 GiB are free; three 88K slots left 1,509 MiB,
-# below the 1.5 GiB margin.
+# With llama.cpp b13709 on an RTX 5090 beside a desktop that holds 1.1
+# GiB, 29.3 GiB of the card are in use after an image request, the
+# projector included (30,054 MiB at most), and 2.0 GiB are free. With
+# b12826, three 88K slots left 1,509 MiB, below the 1.5 GiB margin.
 [server]
 # Total context; each slot gets ctx_size / parallel.
 ctx_size = 245760

@@ -1,13 +1,14 @@
 schema = 1
-description = "Qwen3.8-27B Q3 · 1x32K ~ [15G]"
+description = "Qwen3.8-27B Q3 · 1x32K ~ [16G]"
 weights = "qwen3.8-27b-ud-q3-k-xl"
 
 # The smallest 27B profile: UD-Q3_K_XL, 13.1 GB against the 17.7 GB of
-# the default profile's weights. Held 13.5 GiB (the profile table in
-# docs/models.md holds the speed and the requirement). On recorded
-# agent sessions it ranks the same next token first as UD-Q6_K_XL in 96.7
-# percent of positions, UD-Q4_K_XL in 98.4. What that costs on agent work
-# is not measured, so gpt-oss-20b-32k stays the tested 16 GB path.
+# the default profile's weights. Holds 13.4 GiB beside what a desktop
+# takes (the profile table in docs/models.md has the speed and the
+# requirement). On recorded agent sessions it ranks the same next token
+# first as UD-Q6_K_XL in 96.7 percent of positions, UD-Q4_K_XL in 98.4.
+# What that costs on agent work is not measured, so gpt-oss-20b-32k stays
+# the tested 16 GB path.
 [server]
 ctx_size = 32768
 n_predict = 16384
@@ -32,4 +33,4 @@ min_p = 0.0
 presence_penalty = 0.0
 
 [requires]
-vram_gib = 15
+vram_gib = 16

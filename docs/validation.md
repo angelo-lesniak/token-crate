@@ -11,10 +11,10 @@ on the date.
 | --- | --- | --- | --- |
 | [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-12-08 in strict mode | does not apply |
 | [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia` | 2026-12-08 | 2026-12-09, Engine 29.10.0 with Docker Compose 5.8.0 |
-| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-12-09 (driver 620.73.04, Podman 6.2.1): the scripted part with the `qwen3.8-27b-ud-q4-k-xl` weights beside the judge service on `cpu`; 2026-11-29 (Podman 6.1.4): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, and `gpt-oss-20b-mxfp4` weights and the commit check; for every Qwen3.8-27B profile but `qwen3.8-27b-q3-32k`, an image request (refused by `qwen3.8-27b-q4-mtp-3x56k`) and `bench --long` with the GPU memory after each, also beside the judge service for the profiles sized for it, and a prompt that fills the default profile's slot; 2026-11-09 the built-in chat UI and the sessions across `down` and `up` | does not apply | does not apply |
+| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-12-26 (driver 620.73.04, Podman 6.2.1): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, `qwen3.8-27b-ud-q3-k-xl`, and `gpt-oss-20b-mxfp4` weights and the commit check; for every Qwen3.8-27B profile and the gpt-oss profiles for `nvidia`, `bench --long` with the GPU memory after it, and for each one with a projector an image request, which `qwen3.8-27b-q4-mtp-3x56k` refuses; 2026-12-09: the scripted part beside the judge service on `cpu`; 2026-11-29 (Podman 6.1.4): image requests and `bench --long` beside the judge service on `nvidia` for the profiles sized for it, and a prompt that fills the default profile's slot; 2026-11-09 the built-in chat UI and the sessions across `down` and `up` | does not apply | does not apply |
 | [AMD iGPU (Vulkan)](#amd-device-check) | 2026-11-27 on a Radeon 610M (gfx1036): `doctor`, `up`, `smoke`, and `bench --long` for `gpt-oss-20b-igpu-32k`, and the judge service on `amd` beside the Qwen3.8-27B Q4 weights in one 128K slot on `nvidia`; also those on the 610M, with MTP drafts accepted and a correct answer to an image request | does not apply | does not apply |
 | [ROCm: build and start without a device](#amd-device-check) | 2026-11-27, with `doctor` and `up` refusing `LLM_AMD_BACKEND=rocm` on the Radeon 610M | does not apply (no room for the image) | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-09 offline, with `--egress npm --publish 47001` and with `--egress report`, and for `judge` (`kev-4b` on `cpu`) offline and with `--egress npm`; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view` | 2026-12-08 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py`; 2026-11-22 for `coding,guard,judge,roles,todo` | 2026-12-09 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py` |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-26 offline for every feature but `display`, `godot`, and `igpu`, for `judge` with `kev-4b` on `cpu`, and with `--egress npm`; 2026-12-09 with `--egress npm --publish 47001` and with `--egress report`, and for `judge` with `--egress npm`; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view` | 2026-12-08 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py`; 2026-11-22 for `coding,guard,judge,roles,todo` | 2026-12-09 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py` |
 | [Agent home check](#agent-home-check) | 2026-11-23 | 2026-12-08 | 2026-12-09 |
 | [Cross-project containment check](#cross-project-containment-check) | not run | 2026-12-08 | 2026-12-09 |
 | [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-12-08 | 2026-12-09 |
@@ -43,8 +43,7 @@ No run covers:
   session proxy, which treats it as a public host;
 - `glm-5.3-flash-q2-uncensored-64k`, which waits behind the
   [build gate](models.md#build-gate), and on the pinned llama.cpp build
-  `qwen3.8-27b-q3-32k`, `glm-5.3-flash-q2-128k`, and the Flash-Next
-  profiles;
+  `glm-5.3-flash-q2-128k` and the Flash-Next profiles;
 - MTP drafting in the turns after an image turn;
 - a 16 GB card: `gpt-oss-20b-32k` and `qwen3.8-27b-q3-32k` were
   measured on a 32 GB card;
@@ -79,7 +78,7 @@ No run covers:
   model server: that a profile switched away from stays unloaded while
   the collector samples;
 - the metrics collector on `amd`;
-- advice from the judge in a real session;
+- the judge's advice in a session longer than one small edit;
 - the judge service beside a profile that leaves it no room: a request
   for such a profile while the judge runs;
 - answer quality, refusals included: what three bits cost the 27B on

@@ -48,20 +48,20 @@ in that memory: `[29G]` of GPU memory, `[29G+96G]` with system memory.
 
 | Profile | Context | Slots | `[requires]` | Generation, short / long prompt (tokens/s) | Generation in a full slot (tokens/s) | Use it for |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `qwen3.8-27b-q4-mtp-2x128k` (default) | 256K total, 128K per slot | 2 | 31 GiB | ~170 / ~150 | not measured | an agent beside its subagents or another client, such as the built-in chat UI, on one loaded model |
-| `qwen3.8-27b-q4-mtp-256k` | 256K | 1 | 32 GiB | ~170 / ~150 | ~50 | a single agent, for the longest sessions, at the model's trained context |
-| `qwen3.8-27b-q4-mtp-160k` | 160K | 1 | 27 GiB | ~170 / ~150 | ~70 | a single agent beside the judge service on the card |
-| `qwen3.8-27b-q4-mtp-3x80k` | 240K total, 80K per slot | 3 | 31 GiB | ~170 / ~150 | not measured | three clients |
-| `qwen3.8-27b-q4-mtp-4x64k` | 256K total, 64K per slot | 4 | 32 GiB | ~170 / ~150 | not measured | four clients |
-| `qwen3.8-27b-q4-mtp-2x80k` | 160K total, 80K per slot | 2 | 27 GiB | ~170 / ~150 | not measured | two clients beside the judge service on the card |
-| `qwen3.8-27b-q4-mtp-3x56k` | 168K total, 56K per slot | 3 | 27 GiB | ~170 / ~150 | not measured | three clients beside the judge service on the card, without vision |
-| `qwen3.8-27b-q4-mtp-f16kv-160k` | 160K | 1 | 32 GiB | ~170 / ~160 | not measured | an unquantized KV cache, for long documents and tool calls |
+| `qwen3.8-27b-q4-mtp-2x128k` (default) | 256K total, 128K per slot | 2 | 31 GiB | ~180 / ~160 | not measured | an agent beside its subagents or another client, such as the built-in chat UI, on one loaded model |
+| `qwen3.8-27b-q4-mtp-256k` | 256K | 1 | 32 GiB | ~180 / ~160 | ~50 | a single agent, for the longest sessions, at the model's trained context |
+| `qwen3.8-27b-q4-mtp-160k` | 160K | 1 | 27 GiB | ~180 / ~160 | ~70 | a single agent beside the judge service on the card |
+| `qwen3.8-27b-q4-mtp-3x80k` | 240K total, 80K per slot | 3 | 31 GiB | ~180 / ~160 | not measured | three clients |
+| `qwen3.8-27b-q4-mtp-4x64k` | 256K total, 64K per slot | 4 | 32 GiB | ~180 / ~160 | not measured | four clients |
+| `qwen3.8-27b-q4-mtp-2x80k` | 160K total, 80K per slot | 2 | 27 GiB | ~180 / ~160 | not measured | two clients beside the judge service on the card |
+| `qwen3.8-27b-q4-mtp-3x56k` | 168K total, 56K per slot | 3 | 27 GiB | ~180 / ~160 | not measured | three clients beside the judge service on the card, without vision |
+| `qwen3.8-27b-q4-mtp-f16kv-160k` | 160K | 1 | 32 GiB | ~180 / ~160 | not measured | an unquantized KV cache, for long documents and tool calls |
 | `qwen3.8-27b-q6-mtp-96k` | 96K | 1 | 32 GiB | ~120 / ~110 | not measured | the larger Q6 quantization |
-| `qwen3.8-27b-q3-32k` | 32K | 1 | 15 GiB | ~90 / ~90 | ~80 | smaller cards with the 27B; quality on agent work is not measured |
-| `gpt-oss-20b-2x128k` | 256K total, 128K per slot | 2 | 23 GiB | ~360 / ~330 | ~170 | fast chat and a tool-calling fallback |
-| `gpt-oss-20b-32k` | 32K | 1 | 15 GiB | ~360 / ~330 | ~230 | [smaller cards](#write-a-profile-for-another-card) |
+| `qwen3.8-27b-q3-32k` | 32K | 1 | 16 GiB | ~100 / ~100 | ~80 | smaller cards with the 27B; quality on agent work is not measured |
+| `gpt-oss-20b-2x128k` | 256K total, 128K per slot | 2 | 23 GiB | ~380 / ~340 | ~170 | fast chat and a tool-calling fallback |
+| `gpt-oss-20b-32k` | 32K | 1 | 15 GiB | ~370 / ~350 | ~230 | [smaller cards](#write-a-profile-for-another-card) |
 | `gpt-oss-20b-igpu-32k` | 32K | 1 | 15 GiB | ~8 / ~7 | not measured | testing `LLM_DEVICE=amd` on an integrated GPU; chat and `bench`, not agent work |
-| `qwen3.8-27b-q4-uncensored-mtp-160k` | 160K | 1 | 27 GiB | ~150 / ~150 | ~70 | the 160K profile, [uncensored](#uncensored-profiles) |
+| `qwen3.8-27b-q4-uncensored-mtp-160k` | 160K | 1 | 27 GiB | ~150 / ~160 | ~70 | the 160K profile, [uncensored](#uncensored-profiles) |
 | `qwen3.8-27b-q4-uncensored-mtp-256k` | 256K | 1 | 31 GiB | ~150 / ~160 | not measured | a single agent, uncensored |
 | `glm-5.3-flash-q2-128k` | 128K | 1 | 30 GiB and 96 GiB RAM | ~10 / ~20 | ~20 | the [96 GB RAM tier](#the-96-gb-ram-tier) |
 | `glm-5.3-flash-q2-uncensored-64k` | 64K | 1 | 30 GiB and 96 GiB RAM | not measured | not measured | uncensored, no memory margin; waits behind the [build gate](#build-gate) |
@@ -76,7 +76,7 @@ about 6,000 tokens (`bench --long`), and at the end of a full slot.
 
 On the Qwen3.8-27B Q4 profiles, a prompt that shares no beginning with the
 previous request takes about 10 s before the first token at 32K tokens,
-50 s at 100K, and 160 s in a full 256K slot; an agent's next request
+50 s at 110K, and 160 s in a full 256K slot; an agent's next request
 processes only its new part. In a nearly full slot, the Qwen profiles
 found every fact placed in the prompt, GLM missed one of eight, and
 gpt-oss one in five, so prefer the Qwen profiles for work that relies on
@@ -311,8 +311,8 @@ the weights' profiles load ([vision](#vision)).
 
 ## Write a profile for another card
 
-The smallest shipped profiles, `gpt-oss-20b-32k` and
-`qwen3.8-27b-q3-32k` at 15 GiB, are measured on a 32 GB card, not on a
+The smallest shipped profiles, `gpt-oss-20b-32k` at 15 GiB and
+`qwen3.8-27b-q3-32k` at 16 GiB, are measured on a 32 GB card, not on a
 16 GB one ([known gaps](validation.md#known-gaps)). `[requires]
 vram_gib` is what `doctor --profile` compares with the memory of the
 model server's device; nothing else in TokenCrate is tied to a card

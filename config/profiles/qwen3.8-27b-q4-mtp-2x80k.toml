@@ -3,10 +3,11 @@ description = "Qwen3.8-27B Q4 · 2x80K · MTP vision ~ [27G]"
 weights = "qwen3.8-27b-ud-q4-k-xl"
 
 # Each slot keeps its own KV cache and drafts on its own.
-# With llama.cpp b12826 on an RTX 5090 beside a desktop and the judge
-# service, 29.6 GiB of the card are in use after an image request, the
-# projector included (30,349 MiB at most), and 1.7 GiB are free; the judge
-# service holds 4.2 GiB of it, so the profile and the desktop hold 25.5 GiB.
+# With llama.cpp b13709 on an RTX 5090 beside a desktop that holds 1.1
+# GiB, 25.9 GiB of the card are in use after an image request, the
+# projector included (26,532 MiB at most). With b12826, beside the judge
+# service too, 29.6 GiB were in use (30,349 MiB at most), 4.2 GiB of them
+# the judge service's, and 1.7 GiB free.
 [server]
 # Total context; each slot gets ctx_size / parallel.
 ctx_size = 163840
