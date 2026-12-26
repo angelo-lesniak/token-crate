@@ -17,7 +17,7 @@ run
 --sysctl net.ipv4.ip_forward=0
 --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
 --volume crate-ui-x-in:/run/tc/in:ro,z
---mount 'type=bind,source=<ROOT>/services/agents/ui-forward.js,target=/etc/tokencrate/ui-forward.js,readonly'
+--mount 'type=bind,source=<ROOT>/services/agents/http-forward.js,target=/etc/tokencrate/http-forward.js,readonly'
 --env HOME=/tmp
 --label io.tokencrate.session=ui-x
 --label io.tokencrate.wrapper=7:1
@@ -26,4 +26,4 @@ run
 --label io.tokencrate.role=ui-forward
 docker.io/library/node:node-tag@sha256:0000000000000000000000000000000000000000000000000000000000000000
 node
---disable-sigusr1 /etc/tokencrate/ui-forward.js /run/tc/in/8504.sock 8080 4299
+--disable-sigusr1 /etc/tokencrate/http-forward.js /run/tc/in/8504.sock 8080 4299

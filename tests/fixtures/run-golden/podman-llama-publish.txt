@@ -17,11 +17,11 @@ run
 --sysctl net.ipv4.ip_forward=0
 --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
 --volume crate-model:/run/tc/model:ro,z
---mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
+--mount 'type=bind,source=<ROOT>/services/agents/http-forward.js,target=/etc/tokencrate/http-forward.js,readonly'
 --env HOME=/tmp
 --label 'io.tokencrate.config-sha256=<DIGEST>'
 --label io.tokencrate.project=crate
 --label io.tokencrate.role=model-publish
 docker.io/library/node:node-tag@sha256:0000000000000000000000000000000000000000000000000000000000000000
 node
---disable-sigusr1 /etc/tokencrate/shim.js pub:8080=/run/tc/model/llama.sock
+--disable-sigusr1 /etc/tokencrate/http-forward.js /run/tc/model/llama.sock 8080

@@ -481,8 +481,8 @@ class StackTests(unittest.TestCase):
         self.up()
         self.assertEqual(self.started(), ["tokencrate-llama"])
         self.fake.forget_calls()
-        shim = self.scratch.root / "services" / "agents" / "shim.js"
-        shim.write_text(shim.read_text() + "\n")
+        script = self.scratch.root / "services" / "agents" / "http-forward.js"
+        script.write_text(script.read_text() + "\n")
         self.up()
         self.assertEqual(self.started(), ["tokencrate-llama-publish"])
         self.fake.forget_calls()

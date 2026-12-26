@@ -103,8 +103,8 @@ elsewhere:
 - `docs/projects.md`: `work/`, `/project`, the work extension, and
   models per role.
 - `docs/privacy.md`: what a session reaches, the networks, the
-  forwarder, published ports, the session proxy, the metrics directory,
-  the allowlists, and their limits.
+  forwarder, the llama API's port, published ports, the session proxy,
+  the metrics directory, the allowlists, and their limits.
 - `docs/validation.md#status`: the only statement of what is validated;
   a validated claim needs a date there. Findings go to the page that owns
   the fact.
@@ -340,11 +340,20 @@ against its reason.
   remove a volume in use. Reconsider if a host process must connect to a
   socket.
 - **A host port is published by a container that does nothing else.** It
-  holds the model's socket volume, or one session's, read-only, and
-  forwards plain TCP, which carries any protocol at the price of no
-  `Host` check on a session's ports ([Published
+  holds the model's socket volume, or one session's, read-only. A
+  session's ports are plain TCP, which carries any protocol at the price
+  of no `Host` check ([Published
   ports](docs/privacy.md#published-ports)). Reconsider if a published app
   needs a `Host` check.
+- **The model port and a UI's port refuse other sites' pages, by
+  different rules.** llama-server checks no `Host`, so without the check
+  a page that rebinds its name could use the model. The model port
+  passes under any loopback port ([llama
+  API](docs/privacy.md#llama-api)), because an SSH tunnel can end on
+  another one; a UI passes under its own port only
+  ([Forwarder](docs/privacy.md#forwarder)), because the page of another
+  UI must not drive its agent. Reconsider if a client needs another
+  `Host`.
 - **On Docker, publishers and session proxies sit on two bridges of
   their own.** The default bridge lets its containers reach each other;
   these two do not, and the publishers' bridge has no route to the

@@ -23,9 +23,9 @@ while the session runs. It has no network, only its loopback; Unix
 sockets lead from it to the model server, to the judge with the `judge`
 feature, and, when the session asks for a route out, to a proxy of its
 own ([What a session reaches](docs/privacy.md#what-a-session-reaches)).
-A web page in your own browser is untrusted too: the forwarder of a
-browser UI and the stats server check the `Host` header; the llama API
-and published ports do not ([Ports](docs/privacy.md#ports)).
+A web page in your own browser is untrusted too: the ports of the llama
+API, a browser UI, and the stats server check the `Host` header;
+published ports do not ([Ports](docs/privacy.md#ports)).
 
 ### One person uses the computer
 

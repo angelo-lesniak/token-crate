@@ -85,7 +85,7 @@ class ShapeTestCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root)
         shutil.copy(SOURCE_ROOT / ".env.example", self.root)
         self.write("pins.env", PINS)
-        self.write("services/agents/shim.js", "// a shim\n")
+        self.write("services/agents/http-forward.js", "// a forwarder\n")
         self.write("build/models.ini", "[*]\n")
         self.write("config/llama/ui-config.json", "{}\n")
         # An AMD host: one render node, whose group is 989.
@@ -325,7 +325,7 @@ class BoundaryTests(ShapeTestCase):
             listening[role] = socket
         (proxy,) = specs(self.stack["proxy"].command, "out")
         self.assertEqual(reached, {listening["llama"]: 4201, listening["judge"]: 4202, proxy: 3128})
-        self.assertEqual(specs(self.stack["model-publish"].command, "pub"), {listening["llama"]: 8080})
+        self.assertEqual(self.stack["model-publish"].command[3:], (listening["llama"], "8080"))
         published = specs(self.stack["publish"].command, "pub")
         self.assertEqual(served, published | {self.stack["ui-forward"].command[3]: UI.ui.port})
         self.assertEqual(self.stack["publish"].ports, tuple((4300, port) for port in published.values()))
@@ -370,7 +370,7 @@ class ShapeTests(ShapeTestCase):
         for shape, file in (
             (llama, "build/models.ini"),
             (llama, "config/llama/ui-config.json"),
-            (services.model_publisher, "services/agents/shim.js"),
+            (services.model_publisher, "services/agents/http-forward.js"),
         ):
             before = shape(HOSTS[0], self.settings())
             self.assertEqual(before, shape(HOSTS[0], self.settings()))

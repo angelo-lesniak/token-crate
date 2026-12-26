@@ -218,17 +218,18 @@ def judge(host: Host, settings: Settings, device: ModelDevice) -> Container:
 
 
 def model_publisher(host: Host, settings: Settings) -> Container:
-    """The model server's port on the host's loopback. `up` keeps it while
-    nothing changed, hence the label for the script it runs."""
+    """The model server's port on the host's loopback. It refuses what a page
+    of another site sends. `up` keeps it while nothing changed, hence the
+    label for the script it runs."""
     return _publisher(
         settings,
         name=f"{host.project}-llama-publish",
         role="model-publish",
-        script="shim.js",
-        arguments=(f"pub:{SERVICE_PORT}={MODEL_SOCKET}",),
+        script="http-forward.js",
+        arguments=(MODEL_SOCKET, str(SERVICE_PORT)),
         sockets=_sockets("model", model_volume(host)),
         ports=((int(settings.port), SERVICE_PORT),),
-        labels=((CONFIG_LABEL, _digest(settings.root / "services" / "agents" / "shim.js")),),
+        labels=((CONFIG_LABEL, _digest(settings.root / "services" / "agents" / "http-forward.js")),),
         restart=settings.get("RESTART_POLICY"),
     )
 
@@ -277,8 +278,8 @@ def _model_server(
             ("NVIDIA_VISIBLE_DEVICES", "void"),
             # Model files come from the mounted library, never from a URL.
             ("LLAMA_ARG_OFFLINE", "1"),
-            # A page of another site cannot read an answer. The built-in UI
-            # is same-origin and needs no permission.
+            # Same-origin requests only, as the built-in UI's are. The server
+            # does not check Host; the publisher of its port does.
             ("LLAMA_ARG_CORS_ORIGINS", "localhost"),
             ("HOME", "/tmp"),
             ("LLAMA_CACHE", "/tmp/llama-cache"),
@@ -496,13 +497,13 @@ def publisher(host: Host, settings: Settings, session: Session) -> Container:
 
 
 def ui_forwarder(host: Host, settings: Settings, session: Session, host_port: int) -> Container:
-    """A browser UI's port on the host's loopback. Unlike a publisher it
-    reads HTTP, and refuses what another site's page sends."""
+    """A browser UI's port on the host's loopback. It refuses what a page of
+    another site or of another UI sends."""
     return _publisher(
         settings,
         name=f"tokencrate-ui-forward-{session.ui.name}",
         role="ui-forward",
-        script="ui-forward.js",
+        script="http-forward.js",
         arguments=(_published_socket(session.ui.ui.port), str(SERVICE_PORT), str(host_port)),
         sockets=_sockets("in", session_volumes(host, session)["in"]),
         ports=((host_port, SERVICE_PORT),),

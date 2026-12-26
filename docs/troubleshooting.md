@@ -67,13 +67,14 @@ server answers `400 ... exceeds the available context size`. Check
 larger slot, choose a profile whose id ends in a larger context from
 [Included profiles](models.md#included-profiles).
 
-## The browser UI answers `403` with `refused a request for host`
+## A port answers `403` with `TokenCrate: refused`
 
-The forwarder in front of the UI refused the request's `Host`,
-`Origin`, or `Sec-Fetch-Site` header; the response names the address to
-open. Open it directly, not through a page of another site.
-[Forwarder](privacy.md#forwarder) lists the values a reverse proxy must
-pass on.
+The port of a browser UI or of the llama API refused the request's
+`Host`, `Origin`, or `Sec-Fetch-Site` header; the response names the
+header and the address to use. Open that address directly, not through a
+page of another site. [Forwarder](privacy.md#forwarder), for a browser
+UI, and [llama API](privacy.md#llama-api) list the values a reverse
+proxy must pass on.
 
 ## A published port closes the connection without an answer
 

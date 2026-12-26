@@ -86,9 +86,10 @@ Engine before 28 lets machines on the same network segment reach such a
 port, so TokenCrate starts nothing there that publishes one: `up`, `ui`,
 and `--publish` stop with an error, and `doctor` fails. Access from
 another machine needs a reverse proxy with authentication and TLS on
-this host; TokenCrate ships none, and no run covers one. A browser UI's
-forwarder and the stats server check the `Host` header; the [llama
-API](#llama-api) and [published ports](#published-ports) do not.
+this host; TokenCrate ships none, and no run covers one. The ports of
+the [llama API](#llama-api), a [browser UI](#forwarder), and the stats
+server check the `Host` header; [published ports](#published-ports) do
+not.
 
 ### Browser UIs
 
@@ -133,14 +134,30 @@ let an app that matters check `Host` itself.
 
 ### llama API
 
-The llama API on `LLM_PORT` has no `Host` check; its CORS setting
-(`LLAMA_ARG_CORS_ORIGINS=localhost`) governs only the response header,
-not which requests the server accepts. A page of another site that
-rebinds its name to `127.0.0.1` can therefore send requests the server
-acts on and read the answers: a model load (`POST /models/load`), a
-completion, the counters. The slot endpoint, whose JSON can carry an
-in-flight prompt, is off (`no-slots = true` in the rendered `[*]`
-section).
+The llama API on `LLM_PORT` has no password: every process on the host
+can use all of it, a model load (`POST /models/load`) included. Its
+publisher keeps other sites' web pages out, DNS rebinding included. It
+returns `403` with the reason for:
+
+- a `Host` that is not `127.0.0.1`, `localhost`, or `[::1]`, with any
+  port or none;
+- an `Origin` that is not `http://` or `https://` with one of these
+  names, such as the `null` of a sandboxed frame or a local file;
+- without an `Origin`, a `Sec-Fetch-Site` value other than
+  `same-origin`, `same-site`, or `none`;
+- a request target that is not a path.
+
+An SSH tunnel can therefore end on any local port, but a reverse proxy
+must send one of the three names as `Host`. The server itself
+(`LLAMA_ARG_CORS_ORIGINS=localhost`) also refuses an `Origin` that
+differs from the request's `Host`, so the pages of a web app on another
+local port cannot call the API; the app's own server can.
+
+In the built-in chat UI the browser loads images and media only from the
+server itself, as in a [browser UI](#forwarder), so an image URL in an
+answer carries no text of the conversation away. The slot endpoint, whose
+JSON can carry an in-flight prompt, is off (`no-slots = true` in the
+rendered `[*]` section).
 
 ### What a session reaches
 
@@ -174,7 +191,7 @@ Only containers that run no code of a session have a network:
 
 | Container | Does | Mounts the socket of |
 | --- | --- | --- |
-| `<project>-llama-publish` | Publishes the llama API on `LLM_PORT` | The model server |
+| `<project>-llama-publish` | Publishes the [llama API](#llama-api) on `LLM_PORT` | The model server |
 | `tokencrate-ui-forward-<name>` | Publishes a browser UI ([Forwarder](#forwarder)) | That UI |
 | `tokencrate-publish-<session>` | Publishes the ports of `--publish` | That session |
 | `tokencrate-proxy-<session>` | Forwards the requests of a session with a route out ([Session proxy](#session-proxy)) | That session |
