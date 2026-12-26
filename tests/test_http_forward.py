@@ -108,10 +108,15 @@ class SocketServer(http.server.ThreadingHTTPServer):
         self.requests: list[tuple[str, str, http.client.HTTPMessage, bytes]] = []
         self.step = threading.Semaphore(0)
         self.waiting, self.left = threading.Event(), threading.Event()
+        self.ended = threading.Semaphore(0)
 
     def server_bind(self) -> None:
         # HTTPServer's own reads a host and a port from the address.
         socketserver.TCPServer.server_bind(self)
+
+    def shutdown_request(self, request) -> None:
+        super().shutdown_request(request)
+        self.ended.release()
 
     def handle_error(self, *request) -> None:
         # The forwarder drops the connection of a client that left.
@@ -336,8 +341,10 @@ class ModelPortTests(ContentPolicyTests, ForwarderCase):
 
     def test_no_request_hides_in_another(self) -> None:
         hidden = b"GET /hidden HTTP/1.1\r\nHost: evil.example\r\n\r\n"
-        # Each connection to the server carries one request, whatever the client wants.
-        host = f"Host: {self.authority}\r\nConnection: keep-alive"
+        # The body reaches the server as one, whatever the client wants, and
+        # the server leaves the connection open: closing it before the
+        # forwarder's last write would lose the answer.
+        host = f"Host: {self.authority}\r\nConnection: close"
         chunks = b"%x\r\n%s\r\n0\r\n\r\n" % (len(hidden), hidden)
         framings = (
             ((f"Content-Length: {len(hidden)}",), hidden),
@@ -351,7 +358,7 @@ class ModelPortTests(ContentPolicyTests, ForwarderCase):
                     self.assertIn(b" 200 ", self.raw(f"{method} / HTTP/1.1", host, *headers, body=body))
                     ((*_, received, read),) = self.target.requests
                     self.assertEqual(read, hidden)
-                    self.assertEqual(received["Connection"], "close")
+                    self.assertEqual(received["Connection"], "keep-alive")
         self.target.requests.clear()
         for headers in (
             ("Content-Length: 4", "Transfer-Encoding: chunked"),
@@ -386,6 +393,12 @@ class ModelPortTests(ContentPolicyTests, ForwarderCase):
                     self.assertTrue(self.target.waiting.wait(10))
                     self.assertFalse(self.target.left.wait(0.1))
                 self.assertTrue(self.target.left.wait(2), "the server still works on the request")
+
+    def test_an_answered_request_leaves_no_connection_to_the_server(self) -> None:
+        client = self.client()
+        for _ in range(2):
+            self.assertEqual(self.ask(client=client)[0], 200)
+            self.assertTrue(self.target.ended.acquire(timeout=2), "the connection stays open")
 
     def test_a_large_upload_arrives_whole(self) -> None:
         body = bytes(range(256)) * 40_000

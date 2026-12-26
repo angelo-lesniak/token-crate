@@ -112,7 +112,10 @@ function forward(request, response) {
   // Node frames the body anew, but for a GET or DELETE only when told to.
   if (request.headers["transfer-encoding"] !== undefined) headers["transfer-encoding"] = "chunked";
   // One connection per request, closed after it: no bytes of one request
-  // can be read as the start of another.
+  // can be read as the start of another. This side closes it, once it has
+  // the answer: were the server to, Node's last write could fail on the
+  // closed socket, and Node would drop the answer that is already there.
+  headers.connection = "keep-alive";
   const upstream = http.request(
     { method: request.method, path: request.url, headers, createConnection: (_options, done) => dial(done) },
     (reply) => {
@@ -133,6 +136,7 @@ function forward(request, response) {
   // connection's next request.
   response.on("close", () => {
     upstream.destroy();
+    upstream.socket?.destroy();
     request.unpipe(upstream);
     request.resume();
   });
