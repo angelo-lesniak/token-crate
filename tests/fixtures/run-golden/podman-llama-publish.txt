@@ -1,0 +1,27 @@
+run
+--label 'io.tokencrate.spec=<SPEC>'
+--name crate-llama-publish
+--init
+--read-only
+--cap-drop ALL
+--security-opt no-new-privileges
+--user 1001:1002
+--userns keep-id:uid=1001,gid=1002
+--sdnotify ignore
+--http-proxy=false
+--pull missing
+--restart unless-stopped
+--pids-limit 64
+--network pasta
+--publish 127.0.0.1:4207:8080
+--sysctl net.ipv4.ip_forward=0
+--tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
+--volume crate-model:/run/tc/model:ro,z
+--mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
+--env HOME=/tmp
+--label io.tokencrate.config-sha256=fa758cb6dc6dc5379b1917306243b1a1748e55cdcfcc29f9703ad45167cb3db8
+--label io.tokencrate.project=crate
+--label io.tokencrate.role=model-publish
+docker.io/library/node:node-tag@sha256:0000000000000000000000000000000000000000000000000000000000000000
+node
+--disable-sigusr1 /etc/tokencrate/shim.js pub:8080=/run/tc/model/llama.sock

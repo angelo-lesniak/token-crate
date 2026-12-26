@@ -1,0 +1,31 @@
+run
+--label 'io.tokencrate.spec=<SPEC>'
+--name tokencrate-publish-ui-x
+--init
+--read-only
+--cap-drop ALL
+--security-opt no-new-privileges
+--user 1001:1002
+--userns keep-id:uid=1001,gid=1002
+--sdnotify ignore
+--http-proxy=false
+--pull missing
+--restart no
+--pids-limit 64
+--network pasta
+--publish 127.0.0.1:4300:80
+--publish 127.0.0.1:5000:5000
+--sysctl net.ipv4.ip_forward=0
+--sysctl net.ipv4.ip_unprivileged_port_start=0
+--tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
+--volume crate-ui-x-in:/run/tc/in:ro,z
+--mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
+--env HOME=/tmp
+--label io.tokencrate.session=ui-x
+--label io.tokencrate.wrapper=7:1
+--label io.tokencrate.ui=x
+--label io.tokencrate.project=crate
+--label io.tokencrate.role=publish
+docker.io/library/node:node-tag@sha256:0000000000000000000000000000000000000000000000000000000000000000
+node
+--disable-sigusr1 /etc/tokencrate/shim.js pub:80=/run/tc/in/80.sock pub:5000=/run/tc/in/5000.sock

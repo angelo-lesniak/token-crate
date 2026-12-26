@@ -1,0 +1,41 @@
+run
+--label 'io.tokencrate.spec=<SPEC>'
+--name crate-judge
+--init
+--read-only
+--cap-drop ALL
+--security-opt no-new-privileges
+--user 1001:1002
+--pull never
+--restart no
+--pids-limit 1024
+--stop-timeout 60
+--network none
+--device /dev/kfd
+--device /dev/dri/renderD128
+--group-add 989
+--group-add 990
+--tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=2g
+--volume crate-judge:/run/tc/judge:rw,z
+--mount 'type=bind,source=<ROOT>/data/weights,target=/models,readonly'
+--env TOKENCRATE_SOCKET=/run/tc/judge/judge.sock
+--env NVIDIA_VISIBLE_DEVICES=void
+--env LLAMA_ARG_OFFLINE=1
+--env LLAMA_ARG_CORS_ORIGINS=localhost
+--env HOME=/tmp
+--env LLAMA_CACHE=/tmp/llama-cache
+--label io.tokencrate.project=crate
+--label io.tokencrate.role=judge
+--entrypoint /bin/sh
+tokencrate/llama:rocm-b1
+/opt/tokencrate/entrypoint.sh /app/llama-server
+--host 127.0.0.1,/run/tc/judge/judge.sock
+--port 8080
+--model /models/ggml-org/Kev-4B-GGUF/Kev-4B-Q4_K_M.gguf
+--alias kev-4b
+--ctx-size 8192
+--parallel 1
+--gpu-layers all
+--fit off
+--no-webui
+--no-slots
