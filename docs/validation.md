@@ -9,19 +9,20 @@ on the date.
 
 | Procedure | GPU host, rootless Podman | Virtual machine, rootless Podman | Virtual machine, Docker Engine |
 | --- | --- | --- | --- |
-| [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-12-08 in strict mode | does not apply |
-| [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia` | 2026-12-08 | 2026-12-09, Engine 29.10.0 with Docker Compose 5.8.0 |
+| [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-12-26 in strict mode | does not apply |
+| [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia` | 2026-12-26 | 2026-12-26 |
 | [NVIDIA host baseline](#nvidia-host-baseline) | 2026-12-26 (driver 620.73.04, Podman 6.2.1): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, `qwen3.8-27b-ud-q3-k-xl`, and `gpt-oss-20b-mxfp4` weights and the commit check; for every Qwen3.8-27B profile and the gpt-oss profiles for `nvidia`, `bench --long` with the GPU memory after it, and for each one with a projector an image request, which `qwen3.8-27b-q4-mtp-3x56k` refuses; 2026-12-09: the scripted part beside the judge service on `cpu`; 2026-11-29 (Podman 6.1.4): image requests and `bench --long` beside the judge service on `nvidia` for the profiles sized for it, and a prompt that fills the default profile's slot; 2026-11-09 the built-in chat UI and the sessions across `down` and `up` | does not apply | does not apply |
 | [AMD iGPU (Vulkan)](#amd-device-check) | 2026-11-27 on a Radeon 610M (gfx1036): `doctor`, `up`, `smoke`, and `bench --long` for `gpt-oss-20b-igpu-32k`, and the judge service on `amd` beside the Qwen3.8-27B Q4 weights in one 128K slot on `nvidia`; also those on the 610M, with MTP drafts accepted and a correct answer to an image request | does not apply | does not apply |
 | [ROCm: build and start without a device](#amd-device-check) | 2026-11-27, with `doctor` and `up` refusing `LLM_AMD_BACKEND=rocm` on the Radeon 610M | does not apply (no room for the image) | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-26 offline for every feature but `display`, `godot`, and `igpu`, for `judge` with `kev-4b` on `cpu`, and with `--egress npm`; 2026-12-09 with `--egress npm --publish 47001` and with `--egress report`, and for `judge` with `--egress npm`; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view` | 2026-12-08 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py`; 2026-11-22 for `coding,guard,judge,roles,todo` | 2026-12-09 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, for `judge` (a stand-in model) offline and with `--egress npm`, and for each selection of `tests/integration.py` |
-| [Agent home check](#agent-home-check) | 2026-11-23 | 2026-12-08 | 2026-12-09 |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-26 offline for every feature but `display`, `godot`, and `igpu`, for `judge` with `kev-4b` on `cpu`, and with `--egress npm`; 2026-12-09 with `--egress npm --publish 47001` and with `--egress report`, and for `judge` with `--egress npm`; 2026-11-29 for every feature but `igpu`, the `godot-game` stack, the judge service on `cpu` and on `nvidia`, and `guard` with pi-web; in pi sessions, `coding,guard,judge` and orchestrated builds of a Godot game; 2026-11-27 for `igpu`, also on a Radeon 610M, and the `web-game` and `odin-game` stacks, and in pi sessions with the vision projector, `playwright-cli` in the three engines, a passing `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view` | 2026-12-26 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, and for each selection of `tests/integration.py`; 2026-12-08 for `judge` (a stand-in model) offline and with `--egress npm`; 2026-11-22 for `coding,guard,judge,roles,todo` | 2026-12-26 offline (also with `--publish 47001`), with `--egress npm --publish 47001` and with `--egress report`, and for each selection of `tests/integration.py`; 2026-12-09 for `judge` (a stand-in model) offline and with `--egress npm` |
+| [Agent home check](#agent-home-check) | 2026-11-23 | 2026-12-26 | 2026-12-26 |
 | [Cross-project containment check](#cross-project-containment-check) | not run | 2026-12-08 | 2026-12-09 |
-| [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-12-08 | 2026-12-09 |
+| [Independent-client check](#independent-client-check) | 2026-11-23 scripted; 2026-09-20 by hand | 2026-12-26 scripted | 2026-12-26 scripted |
 | [Cloud check](#cloud-check) | not run | 2026-12-25 (Podman 6.2.0), steps 1 to 3 and 5; step 4 not run (no real key) | 2026-12-25, steps 1 to 3 and 5; step 4 not run (no real key) |
 | [Cloud-only check](#cloud-only-check) | not run | 2026-12-08 | 2026-12-09 |
-| [Filtered egress check](#filtered-egress-check) | 2026-12-09, without `--dns-log` and with `--cloud-dummy` | 2026-12-09, without `--dns-log` and without the `CLOUD` check (no keys file) | 2026-12-09, without `--dns-log` and without the `CLOUD` check (no keys file) |
-| [Egress contract check](#egress-contract-check) | not run | 2026-12-25, Podman 6.2.1 in the `quay.io/podman/stable` image of the `integration (podman)` job | 2026-12-25 |
+| [Filtered egress check](#filtered-egress-check) | 2026-12-09, without `--dns-log` and with `--cloud-dummy` | 2026-12-26 with `--dns-log`, without the `CLOUD` check (no keys file) | 2026-12-26 with `--dns-log`, without the `CLOUD` check (no keys file) |
+| [Egress contract check](#egress-contract-check) | not run | 2026-12-26, also in the `quay.io/podman/stable` image of the `integration (podman)` job | 2026-12-26 |
+| [Engine contract check](#engine-contract-check) | not run | 2026-12-26, Podman 6.2.1, with a stand-in for the judge's weights; also in the `quay.io/podman/stable` image of the `integration (podman)` job | 2026-12-26, Engine 29.10.2, with a stand-in for the judge's weights |
 | [Stats check](#stats-check) | 2026-12-09 on `nvidia`: steps 1 and 3 without the `logs` and `400` checks, and step 7; steps 2 and 4 to 6 not run | 2026-12-09 on `cpu` | 2026-12-09 on `cpu` |
 
 Each run used the pins of its date.
@@ -35,7 +36,7 @@ No run covers:
   run had one of `ROCM_GFX_TARGETS`, and on the 610M (gfx1036) a ROCm
   model load exits ([Devices](configuration.md#devices));
 - Docker Engine with a GPU;
-- on Docker Engine: a `--cloud` terminal session and the removal of its
+- on Docker Engine: the removal of a `--cloud` terminal session's
   container on `SIGTERM`, the llama API's CORS setting, and what a
   machine on the LAN reaches of the containers on the two bridge
   [networks](privacy.md#networks);
@@ -324,8 +325,9 @@ npm --publish <port>`, and with `--egress report`), then starts pi-web
 offline and with `--egress npm --publish <port>`. With `--judge` it also
 starts the judge service and a session with the `judge` feature.
 Every container of these starts and of the running stack must have its
-hardening, network, and mounts, and publish its ports on `127.0.0.1`
-alone. The socket volumes must have their options and labels. A link that
+hardening, network, mounts, and namespaces, no device beside the model
+services' GPU, and publish its ports on `127.0.0.1` alone. The model's
+port must refuse another site's requests. The socket volumes must have their options and labels. A link that
 a session plants in place of a published socket must reach nothing, and a
 volume that TokenCrate did not make must be refused. An interrupted
 session must leave nothing behind, and the next start must remove what a

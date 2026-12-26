@@ -79,10 +79,6 @@ def in_agent(held: Held, script: str, *arguments: str) -> str:
     return text
 
 
-def sources(live: Live, container: str) -> list[str]:
-    return [str(mount.get("Source", "")) for mount in (live.inspect(container) or {}).get("Mounts") or []]
-
-
 def with_token(live: Live, verdict: Verdict, tokens: dict[str, str]) -> None:
     held = live.hold("github", "--egress", "github", "--cloud").ready()
     copy = live.settings.build_dir / "sessions" / f"{held.id}.private" / "git-tokens"
@@ -107,8 +103,8 @@ def with_token(live: Live, verdict: Verdict, tokens: dict[str, str]) -> None:
     )
     public = in_agent(held, LS_REMOTE, PUBLIC)
     verdict.expect(public.endswith("status 0"), "git ls-remote of a public repository answers")
-    verdict.expect(str(copy) in sources(live, held.container), "the agent container mounts the copy")
-    proxy = sources(live, held.proxy)
+    verdict.expect(str(copy) in live.sources(held.container), "the agent container mounts the copy")
+    proxy = live.sources(held.proxy)
     verdict.expect(
         bool(proxy) and not any("git-tokens" in source or ".private" in source for source in proxy),
         f"the proxy container mounts neither the copy nor its directory ({len(proxy)} mounts)",

@@ -24,7 +24,6 @@ of the `test_*` discovery of the static gate.
 from __future__ import annotations
 
 import secrets
-import shutil
 import sys
 import tomllib
 from pathlib import Path
@@ -44,7 +43,7 @@ UNASKED = {"example.net": "https://example.net/"}
 def answers(live: Live, egress: str, label: str, probes: dict[str, str]) -> dict[str, str]:
     """What the proxy of a session with this egress answers for each host."""
     held = live.hold(label, "--egress", egress, "--cloud", project="learn").ready()
-    found = {host: held.through_proxy(url) for host, url in probes.items()}
+    found = {host: live.through_proxy(held.container, url) for host, url in probes.items()}
     held.close()
     return found
 
@@ -82,8 +81,6 @@ def main() -> int:
     path = ROOT / "local" / "allowlists" / f"{name}.toml"
     try:
         contract(live, verdict, name, path)
-        if live.logs and path.is_file():
-            shutil.copy2(path, live.logs / path.name)
     finally:
         path.unlink(missing_ok=True)
         live.cleanup()

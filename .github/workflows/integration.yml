@@ -223,7 +223,14 @@ jobs:
         run: python3 tests/egress_filter.py < /dev/null
 
       - name: Run the engine contract check and stop the stack
-        run: python3 tests/engine_contract.py --down < /dev/null
+        run: |
+          # The judge answers no request here: any model file serves.
+          (
+            cd data/weights
+            mkdir -p ggml-org/Kev-4B-GGUF
+            cp unsloth/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q4_K_M.gguf ggml-org/Kev-4B-GGUF/Kev-4B-Q4_K_M.gguf
+          )
+          python3 tests/engine_contract.py --judge --down < /dev/null
 
       - name: Run the learn mode check
         run: python3 tests/egress_learn.py < /dev/null

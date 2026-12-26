@@ -82,14 +82,15 @@ class Live:
     with the projects whose agent homes and proxy logs `cleanup` removes.
     `settings` win over .env for every command of the run."""
 
-    def __init__(self, label: str, features: str | None = None, logs: str = "", **settings: str) -> None:
+    def __init__(self, label: str, features: str | None = None, **settings: str) -> None:
+        # `timeout` and a cancelled job end a check as Ctrl-C does: with its cleanup.
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
         os.environ.pop("HF_TOKEN", None)
         os.environ.update(settings)
         self.settings = env.load(ROOT)
         self.engine = engines.detect(self.settings)
         self.project_name = self.settings.project_name
         self.features = features
-        self.logs = Path(logs) / self.engine.name if logs else None
         self.agents_dir = ROOT / self.settings.agents_dir
         self.scratch = Path(os.path.realpath(tempfile.mkdtemp(prefix=f"tokencrate-{label}-")))
         roots = [entry for entry in self.settings.get("LLM_PROJECT_ROOTS").split(":") if entry]
@@ -138,6 +139,9 @@ class Live:
     def shell(self, container: str, script: str, *arguments: str, timeout: float = 60, sh: str = "bash"):
         return self.engine_run("exec", container, sh, "-c", script, "_", *arguments, timeout=timeout)
 
+    def through_proxy(self, container: str, url: str, *curl: str) -> str:
+        return self.shell(container, PROXY_STATUS, *curl, url).stdout.strip() or "000"
+
     def options(self) -> list[str]:
         return ["--features", self.features] if self.features is not None else []
 
@@ -162,6 +166,10 @@ class Live:
     def inspect(self, name: str, kind: str = "container") -> dict | None:
         return next(iter(self.inspect_all(kind, [name])), None)
 
+    def sources(self, container: str) -> list[str]:
+        """The host paths and volumes a container mounts."""
+        return [str(mount.get("Source", "")) for mount in (self.inspect(container) or {}).get("Mounts") or []]
+
     def containers(self, **labels: str) -> list[dict]:
         return self.inspect_all("container", self.listed("container", **labels))
 
@@ -184,13 +192,17 @@ class Live:
     def hold(self, label: str, *options: str, project: str = "", extra: dict[str, str] | None = None) -> Held:
         return Held(self, label, self.project(project or label), options, extra or {})
 
+    def stop_uis(self, *names: str) -> None:
+        """Stop those that run or whose start was cut off: a volume is the
+        first thing a start makes."""
+        for name in names:
+            if self.listed("volume", ui=name):
+                self.tokencrate("ui", "stop", name)
+
     def cleanup(self) -> None:
         for held in list(self.sessions):
             held.close()
         for project in self.projects:
-            if self.logs:
-                for log in sorted(self.egress_logs(project).glob("*.jsonl")):
-                    shutil.copy2(log, self.logs / log.name)
             for directory in (self.egress_logs(project), *self.agent_homes(project)):
                 shutil.rmtree(directory, ignore_errors=True)
         shutil.rmtree(self.scratch, ignore_errors=True)
@@ -252,9 +264,6 @@ class Held:
         self.container = name_of(found[0])
         return self
 
-    def through_proxy(self, url: str, *curl: str) -> str:
-        return self.live.shell(self.container, PROXY_STATUS, *curl, url).stdout.strip() or "000"
-
     def interrupt(self) -> None:
         """What Ctrl-C sends: SIGINT to the whole process group."""
         os.killpg(self.process.pid, signal.SIGINT)
@@ -281,9 +290,6 @@ class Held:
                 f"$ bash bin/tokencrate {' '.join(self.command)} ({path.suffix[1:]}, status {self.process.returncode})",
                 path.read_text(encoding="utf-8", errors="replace"),
             )
-            if self.live.logs:
-                self.live.logs.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, self.live.logs / path.name)
         return self.process.returncode
 
 
@@ -292,9 +298,8 @@ def without_model(label: str, description: str) -> Live:
     with `--cloud` on a keys file with a dummy key, which nothing sends."""
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--features", default=None, help="the sessions' features (default: LLM_FEATURES)")
-    parser.add_argument("--logs", default="", help="copy the sessions' output and proxy logs here")
     arguments = parser.parse_args()
-    live = Live(label, arguments.features, arguments.logs, LLM_MODEL_SERVER="false")
+    live = Live(label, arguments.features, LLM_MODEL_SERVER="false")
     keys = live.scratch / "keys" / "cloud-keys.env"
     keys.parent.mkdir(mode=0o700)
     keys.touch(mode=0o600)

@@ -16,17 +16,22 @@ and compares what the engine reports and what the kernel shows of each
 container's first process (/proc) with the tables below:
 
 - Hardening: a read-only root, an init process, no effective or bounding
-  capability, no privilege gain, a seccomp profile, the host user, the
-  process limit, and the memory limit of a session.
+  capability, no privilege gain, a seccomp filter, the host user, and the
+  process limit; for a session its memory limit too, and a seccomp profile
+  that refuses it a user namespace, which Podman's own does not.
+- Isolation: no namespace of the host or of another container (Docker has
+  one user namespace for all), and no device or further group except the
+  model services' GPU.
 - Network: none for llama, judge, sessions, and UIs, with no route, the
   shipped hosts file, and an empty resolv.conf; for the others the one
   network of their kind, ip_forward off, and no listener but their own (the
   proxy's on its loopback). Each published port is on 127.0.0.1 alone: the
   host connects to it there and on none of its other addresses. The model's
-  port refuses a Host that does not name this machine.
+  port refuses a Host that does not name this machine, a foreign Origin, and
+  a cross-site request.
 - Mounts: exactly the socket volumes of the container's role, the listener's
-  writable and every other read-only; the host paths it may write; and the
-  session directory for that session's proxy alone.
+  writable and every other read-only; exactly its host paths, each at its
+  target, writable or not; and its tmpfs mounts with their options and size.
 - The volumes are private tmpfs volumes, the names, labels, and owners are
   the declared ones, and nothing else carries the project's label. Docker's
   two bridges join no containers, and the publishers' has no way out.
@@ -73,7 +78,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tests.live import Held, Live, Verdict, finish, name_of, role_of  # noqa: E402
 from tests.support import free_port  # noqa: E402
-from tokencrate import features, session  # noqa: E402
 
 UI = "pi-web"
 # The network of each role; a session and a model service have none.
@@ -86,6 +90,17 @@ DOCKER_BRIDGES = {
     "out": {"com.docker.network.bridge.enable_icc": "false"},
 }
 HOSTS = ["127.0.0.1 localhost llama judge"]
+NAMESPACES = ("cgroup", "ipc", "mnt", "net", "pid", "user", "uts")
+AGENTS = ROOT / "services" / "agents"
+# What /dev holds on both engines without a device passed in.
+DEV = set("core fd full mqueue null ptmx pts random shm stderr stdin stdout tty urandom zero".split())
+# The tmpfs mounts of a session beside its /tmp: target, size, mode, options.
+SESSION_TMPFS = {
+    ("/run/tokencrate", "64m", "1777", "nodev noexec nosuid"),
+    ("/home/agent", "256m", "750", "nodev nosuid"),
+    ("/home/agent/.pi", "256m", "750", "nodev nosuid"),
+    ("/home/agent/.pi/agent", "256m", "750", "nodev nosuid"),
+}
 GREETING = "tokencrate-contract"
 # A server of the project: it greets whoever sends something.
 SERVER = """require("net").createServer((s) => {
@@ -178,21 +193,24 @@ def answer(port: int) -> bytes:
     return received
 
 
-def health(port: int, host: str) -> int:
-    """The status of the model API's health check for a Host header."""
+def health(port: int, header: str, value: str) -> str:
+    """The status of the model API's health check for this header, and whose
+    refusal it is: llama-server refuses another site's Origin itself."""
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     try:
-        connection.request("GET", "/health", headers={"Host": host})
-        return connection.getresponse().status
+        connection.request("GET", "/health", headers={header: value})
+        response = connection.getresponse()
+        ours = response.read().startswith(b"TokenCrate: refused")
+        return f"{response.status}{' by the port' if ours else ''}"
     finally:
         connection.close()
 
 
 def memory_bytes(text: str) -> int:
-    """LLM_AGENT_MEMORY_LIMIT (`8g`, `512m`, a byte count) in bytes."""
+    """A size (`8g`, `512m`, a byte count) in bytes."""
     match = re.fullmatch(r"(\d+)([bkmg]?)", text.strip().lower())
     if not match:
-        raise SystemExit(f"LLM_AGENT_MEMORY_LIMIT={text!r} is no size this check reads")
+        raise SystemExit(f"{text!r} is no size this check reads")
     return int(match[1]) * {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[match[2]]
 
 
@@ -208,6 +226,9 @@ class Kernel:
     def status(self, *keys: str) -> dict[str, str]:
         values = {row[0].rstrip(":"): row[-1] for row in self.rows("status") if row}
         return {key: values.get(key, "") for key in keys}
+
+    def namespaces(self) -> set[str]:
+        return {os.readlink(self.proc / "ns" / kind) for kind in NAMESPACES}
 
     def routed(self) -> set[str]:
         """The devices that have a route, without the loopback's own."""
@@ -241,6 +262,7 @@ class Contract(Live):
         self.user = f"{os.getuid()}:{os.getgid()}"
         self.memory = memory_bytes(self.settings.get("LLM_AGENT_MEMORY_LIMIT"))
         self.sessions_dir = self.settings.build_dir / "sessions"
+        self.pids = 4096 if "browser" in (self.features or self.settings.get("LLM_FEATURES")) else 512
         # By container name; then the names of what this run's starts made,
         # and the volumes' labels.
         self.starts: dict[str, Start] = {}
@@ -266,7 +288,7 @@ class Contract(Live):
         def expect(condition: bool, text: str) -> None:
             self.expect(condition, f"{label}: {role}: {text}")
 
-        in_session = role in ("agent", "ui")
+        in_session, model_service = role in ("agent", "ui"), role in ("llama", "judge")
         # --- Hardening
         expect(host.get("ReadonlyRootfs") is True and "ro" in kernel.mounts()["/"][0], "read-only root")
         expect(host.get("Init") is True, "init process")
@@ -277,17 +299,29 @@ class Contract(Live):
         status = kernel.status(*wanted)
         expect(status == wanted, f"process 1: the user, no capability or privilege gain, a seccomp filter ({status})")
         if in_session:
-            options = [option for option in host.get("SecurityOpt") or [] if option.startswith("seccomp=")]
-            expect(bool(options), "the shipped seccomp profile")
+            refused = self.engine_run("exec", name, "unshare", "-U", "true").stderr.strip()
+            expect("not permitted" in refused, f"the shipped seccomp profile refuses a user namespace ({refused})")
         expect(config.get("User") == self.user, f"user {self.user} ({config.get('User')})")
         memory = self.memory if in_session else 0
         expect(host.get("Memory") == memory, f"memory limit {memory} ({host.get('Memory')})")
         if in_session:
-            selection = "judge" if start.judge else self.features
-            pids = features.pids_limit(session.selected_features(self.settings, selection))
+            pids = 512 if start.judge else self.pids
         else:
-            pids = int(self.settings.get("LLM_PIDS_LIMIT")) if role in ("llama", "judge") else 64
+            pids = int(self.settings.get("LLM_PIDS_LIMIT")) if model_service else 64
         expect(host.get("PidsLimit") == pids, f"pids limit {pids} ({host.get('PidsLimit')})")
+        # --- Isolation
+        shared = kernel.namespaces() & Kernel(os.getpid()).namespaces()
+        kinds = {link.partition(":")[0] for link in shared}
+        expect(kinds == ({"user"} if self.engine.name == "docker" else set()), f"no namespace of the host ({kinds})")
+        modes = {key: host.get(key) or "" for key in ("CgroupnsMode", "IpcMode", "PidMode", "UsernsMode", "UTSMode")}
+        expect(set(modes.values()) <= {"", "private", "shareable"}, f"nor of another container ({modes})")
+        if not model_service:
+            # Rootless Podman names no device in its document.
+            present = set(self.engine_run("exec", name, "ls", "/dev").stdout.split())
+            devices = [*(host.get("Devices") or []), *(host.get("DeviceRequests") or []), *sorted(present ^ DEV)]
+            expect(not devices, f"no device ({devices})")
+            (groups,) = (row[1:] for row in kernel.rows("status") if row[0] == "Groups:")
+            expect(groups == [str(os.getgid())], f"no further group ({groups})")
         self.check_network(expect, role, name, document, kernel, start)
         self.check_mounts(expect, role, name, document, kernel, project)
 
@@ -336,39 +370,90 @@ class Contract(Live):
             for address in self.addresses:
                 expect(not connects(address, port), f"no connection to {address} port {port}")
             if role == "model-publish":
-                for sent, wanted in (("evil.example", 403), ("localhost:1", 200)):
-                    status = health(port, sent)
-                    expect(status == wanted, f"answers {wanted} with Host: {sent} ({status})")
+                for key, value, wanted in (
+                    ("Host", "localhost:1", "200"),
+                    ("Host", "evil.example", "403 by the port"),
+                    ("Origin", "http://evil.example", "403 by the port"),
+                    ("Sec-Fetch-Site", "cross-site", "403 by the port"),
+                ):
+                    status = health(port, key, value)
+                    expect(status == wanted, f"{key}: {value} gets {wanted} ({status})")
 
     def check_mounts(self, expect, role: str, name: str, document: dict, kernel: Kernel, project: Path | None) -> None:
         owner = document["Config"]["Labels"].get("io.tokencrate.session", "")
-        volumes, writable, private = set(), set(), set()
+        mounted = kernel.mounts()
+        volumes, binds = set(), set()
         for mount in document.get("Mounts") or []:
-            options, kind, own = kernel.mounts()[mount["Destination"]]
+            options, kind, own = mounted[mount["Destination"]]
             if ("rw" in options) is not mount["RW"]:
                 expect(False, f"{mount['Destination']} is mounted as the engine reports it ({options})")
             if mount["Type"] == "volume":
                 volumes.add((mount["Destination"], mount["Name"], mount["RW"]))
                 tight = {"nosuid", "nodev", "noexec"} <= options and {"size=1024k", "mode=700"} <= own
                 expect(kind == "tmpfs" and tight, f"{mount['Destination']} is a private tmpfs ({kind}, {sorted(own)})")
-                continue
-            if mount["RW"]:
-                writable.add(mount["Source"])
-            if Path(mount["Source"]).is_relative_to(self.sessions_dir):
-                private.add(mount["Source"])
+            else:
+                binds.add((mount["Destination"], mount["Source"], mount["RW"]))
         wanted = self.sockets(role, owner, self.starts.get(name))
         expect(volumes == wanted, f"mounts the socket volumes of its role alone ({sorted(volumes)})")
+        wanted = {(target, str(source), rw) for target, source, rw in self.host_paths(role, owner, project)}
+        expect(binds == wanted, f"mounts its {len(wanted)} host paths alone ({sorted(binds ^ wanted)})")
+        wanted = {(target, memory_bytes(size), mode, options) for target, size, mode, options in self.tmpfs(role)}
+        found = set()
+        for target in document["HostConfig"].get("Tmpfs") or {}:
+            options, _, own = mounted[target]
+            given = dict(option.partition("=")[::2] for option in own)
+            limits = " ".join(sorted(options & {"nodev", "noexec", "nosuid"}))
+            # The kernel shows no mode for 1777, its default.
+            found.add((target, memory_bytes(given.get("size", "0")), given.get("mode", "1777"), limits))
+        expect(found == wanted, f"its {len(wanted)} tmpfs mounts, options, and sizes ({sorted(found ^ wanted)})")
+
+    def tmpfs(self, role: str) -> set[tuple[str, str, str, str]]:
+        """The tmpfs mounts of a role: target, size, mode, options."""
+        if role in ("agent", "ui"):
+            return {("/tmp", self.settings.get("LLM_AGENT_TMPFS_SIZE"), "1777", "nodev nosuid"), *SESSION_TMPFS}
+        size = self.settings.get("LLM_TMPFS_SIZE") if role in ("llama", "judge") else "16m"
+        return {("/tmp", size, "1777", "nodev noexec nosuid")}
+
+    def host_paths(self, role: str, owner: str, project: Path | None) -> set[tuple[str, Path | None, bool]]:
+        """The host's files and directories in a role: target, source, writable."""
+        etc, build = "/etc/tokencrate", self.settings.build_dir
         home = self.agent_homes(project)[0] if project else Path()
-        paths = {
-            "llama": {self.settings.metrics_dir} if self.settings.dashboard else set(),
-            "proxy": {self.egress_logs(project) / f"{owner}.jsonl"} if project else set(),
-            "agent": {project, home / ".pi/agent/sessions"},
-            "ui": {project, home / ".pi/agent/sessions", home / ".pi-web"},
+        names = {("/etc/hosts", AGENTS / "hosts", False), ("/etc/resolv.conf", AGENTS / "resolv.conf", False)}
+        models = {("/models", self.settings.weights_dir, False), *names}
+        shim = (f"{etc}/shim.js", AGENTS / "shim.js", False)
+        forwarder = {(f"{etc}/http-forward.js", AGENTS / "http-forward.js", False)}
+        agent = {
+            (str(project), project, True),
+            ("/home/agent/.pi/agent/sessions", home / ".pi/agent/sessions", True),
+            (f"{etc}/agent", ROOT / "config/agents/pi", False),
+            (f"{etc}/agent-generated/models.json", build / "agents/pi/models.json", False),
+            ("/opt/tokencrate/skills", self.settings.skills_dir, False),
+            ("/opt/tokencrate/skills-local", self.settings.local_skills_dir, False),
+            shim,
+            *names,
         }
-        allowed = {str(path) for path in paths.get(role, set())}
-        expect(writable == allowed, f"writes {', '.join(sorted(writable)) or 'no host path'}")
-        own_directory = {str(self.sessions_dir / owner)} if role == "proxy" else set()
-        expect(private == own_directory, f"reads {', '.join(sorted(private)) or 'no session directory'}")
+        metrics = {("/var/lib/tokencrate/metrics", self.settings.metrics_dir, True)}
+        return {
+            "llama": {
+                (f"{etc}/models.ini", build / "models.ini", False),
+                (f"{etc}/chat-templates", ROOT / "config/chat-templates", False),
+                (f"{etc}/ui-config.json", ROOT / "config/llama/ui-config.json", False),
+                *models,
+                *(metrics if self.settings.dashboard else ()),
+            },
+            "judge": models,
+            "agent": agent,
+            "ui": {("/home/agent/.pi-web", home / ".pi-web", True), *agent},
+            "proxy": {
+                (f"{etc}/egress", ROOT / "services/egress", False),
+                (f"{etc}/egress-session", self.sessions_dir / owner, False),
+                ("/var/log/tokencrate/egress.jsonl", self.egress_logs(project or Path()) / f"{owner}.jsonl", True),
+                shim,
+            },
+            "publish": {shim},
+            "model-publish": forwarder,
+            "ui-forward": forwarder,
+        }[role]
 
     def sockets(self, role: str, owner: str, start: Start | None) -> set[tuple[str, str, bool]]:
         """The socket volumes of a role: target, name, writable."""
@@ -516,8 +601,6 @@ class Contract(Live):
             "/run/tc/model/llama.sock",
             "/run/tc/proxy/proxy.sock",
             "/proc/1/root/run/tc/model/llama.sock",
-            "/var/run/docker.sock",
-            f"/run/user/{os.getuid()}/podman/podman.sock",
         ):
             script = '[[ -S "$1.own" ]] || mv "$1" "$1.own"; ln -sfn "$2" "$1" && readlink "$1"'
             planted = self.shell(held.container, script, path, target).stdout.strip()
@@ -630,8 +713,7 @@ class Contract(Live):
         self.planted_volume(f"{self.project_name}-ui-{UI}-in", *planted)
 
     def cleanup(self) -> None:
-        if self.inspect(f"tokencrate-ui-{UI}") is not None:
-            self.tokencrate("ui", "stop", UI)
+        self.stop_uis(UI)
         super().cleanup()
 
 

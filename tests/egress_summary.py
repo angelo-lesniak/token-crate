@@ -36,7 +36,7 @@ SUMMARY = "TokenCrate: this session's egress through its proxy, "
 
 def contract(live: Live, verdict: Verdict) -> None:
     held = live.hold("summary", "--egress", "report", "--cloud").ready()
-    codes = {host: held.through_proxy(f"https://{host}/") for host in (REACHED, REFUSED)}
+    codes = {host: live.through_proxy(held.container, f"https://{host}/") for host in (REACHED, REFUSED)}
     status = held.close()
     stdout, stderr = (path.read_text(encoding="utf-8", errors="replace") for path in (held.stdout, held.stderr))
     verdict.expect(status == 0, f"the session exits with pi's status 0 ({status})")

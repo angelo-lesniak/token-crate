@@ -108,7 +108,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tests.live import PROXY_STATUS, Held, Live, Unavailable, Verdict, served  # noqa: E402
+from tests.live import Held, Live, Unavailable, Verdict, served  # noqa: E402
 from tests.support import free_port  # noqa: E402
 from tokencrate import allowlists, egresslog, env, keyfiles  # noqa: E402
 
@@ -256,9 +256,6 @@ class Run(Live):
         self.allowlists.mkdir(parents=True, exist_ok=True)
         self.lists_written[0].write_text(TEST_ALLOWLIST, encoding="utf-8")
 
-    def through_proxy(self, container: str, url: str, *curl: str) -> str:
-        return self.shell(container, PROXY_STATUS, *curl, url).stdout.strip() or "000"
-
     def direct(self, container: str, url: str) -> bool:
         """Whether a request that ignores the proxy settings gets any answer."""
         script = 'curl --noproxy "*" -sS -o /dev/null --max-time 8 "$1"'
@@ -356,8 +353,7 @@ class Run(Live):
         return files, entries, broken
 
     def cleanup(self) -> None:
-        for name in list(self.uis):
-            self.stop_ui(name)
+        self.stop_uis(UI, PEER_UI)
         for path in self.lists_written:
             path.unlink(missing_ok=True)
         shutil.rmtree(self.peer_ui, ignore_errors=True)
@@ -832,6 +828,10 @@ def no_keys(run: Run) -> tuple[str, str]:
     verdict.expect(copy == "ANTHROPIC_API_KEY", f"the session's copy holds ANTHROPIC_API_KEY alone ({copy})")
     verdict.expect(
         environment == "ANTHROPIC_API_KEY", f"the container's processes hold ANTHROPIC_API_KEY alone ({environment})"
+    )
+    session, proxy = (any(".private" in path for path in run.sources(name)) for name in (ui.container, ui.proxy))
+    verdict.expect(
+        session and not proxy, f"the key copy is mounted in the session alone (session {session}, proxy {proxy})"
     )
     curl = ("-H", f"Authorization: Bearer {canary}", "-H", f"x-api-key: {canary}", "-U", f"{canary}:{canary}")
     for url in (f"http://example.com/{canary}?key={canary}", f"http://iana.org/{canary}?key={canary}"):
