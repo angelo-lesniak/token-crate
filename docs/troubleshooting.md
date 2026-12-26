@@ -8,14 +8,6 @@ bash bin/tokencrate doctor
 bash bin/tokencrate logs
 ```
 
-## `doctor` reports the Docker Compose plugin under Podman
-
-Podman prefers the Docker Compose plugin when both are installed. After
-installing podman-compose, select it with
-`PODMAN_COMPOSE_PROVIDER=podman-compose` in your shell profile, or
-`compose_providers` in `containers.conf`, and confirm that
-`podman compose version` reports `podman-compose`.
-
 ## CUDA fails to initialize although `nvidia-smi` works
 
 The log shows `no CUDA-capable device is detected` or a driver version
@@ -34,14 +26,14 @@ The warning is gone and `bash bin/tokencrate logs` names the GPU.
 
 ## `up` fails with `crun: mount_setattr ...: Operation not permitted`
 
-`up` stops with `podman compose up failed (status 125)` after a line
-such as `crun: mount_setattr /usr/bin/nvidia-cuda-mps-control:
-Operation not permitted: OCI permission denied`, and `doctor` fails
-with `Podman 6.2.0 cannot start a rootless container with an NVIDIA CDI
-device`. Podman 6.2.0 applies each CDI mount in a way a rootless
-container may not, so no GPU service starts; the CPU path is not
-affected. Install Podman 6.1 or 6.2.1 with your distribution's package
-manager, then check and start again:
+`up` stops with `podman run failed` and a line such as `crun:
+mount_setattr /usr/bin/nvidia-cuda-mps-control: Operation not permitted:
+OCI permission denied`, and `doctor` fails with `Podman 6.2.0 cannot
+start a rootless container with an NVIDIA CDI device`. Podman 6.2.0
+applies each CDI mount in a way a rootless container may not, so no GPU
+service starts; the CPU path is not affected. Install Podman 6.1 or
+6.2.1 with your distribution's package manager, then check and start
+again:
 
 ```bash
 podman --version
@@ -64,12 +56,7 @@ ls -l /dev/dri/renderD* /dev/kfd
 sudo usermod -aG render "$USER"
 ```
 
-After the new login, `doctor` reports the AMD GPU without a failure. On
-Docker Engine, `up` with ROCm also fails with `open to different groups`
-when the render node and `/dev/kfd` belong to different groups and
-neither is open to everyone, since Docker adds one group to the
-container. Use Vulkan (`LLM_AMD_BACKEND=vulkan`) or rootless Podman,
-which keeps all of your groups.
+After the new login, `doctor` reports the AMD GPU without a failure.
 
 ## The agent starts but every request fails
 
@@ -91,16 +78,22 @@ pass on.
 ## A published port closes the connection without an answer
 
 `curl` reports `Empty reply from server`: no server in the session
-listens on that session port on all interfaces. A server bound to
-`localhost` or `127.0.0.1` is out of the port forwarder's reach: `vite`
-without `--host`, or `dotnet run` with a `launchSettings.json` profile,
-whose `applicationUrl` also overrides `ASPNETCORE_URLS`. Start it on
-`0.0.0.0`, for example `vite --host 0.0.0.0 --port <port>`, `dotnet run
---urls http://0.0.0.0:<port>`, or
-`ASPNETCORE_URLS=http://0.0.0.0:<port> dotnet run --no-launch-profile`,
-then open `http://127.0.0.1:<host port>` again. An Aspire AppHost
-ignores `--urls`; start its dashboard with
-`ASPNETCORE_URLS=http://0.0.0.0:<port> ASPIRE_ALLOW_UNSECURED_TRANSPORT=true dotnet run --no-launch-profile`.
+listens on that session port. Check the port the server prints: `dotnet
+run` with a `launchSettings.json` profile listens on the ports of its
+`applicationUrl`, which also overrides `ASPNETCORE_URLS`. Start the
+server on the published session port, for example `vite --port <port>`
+or `dotnet run --urls http://localhost:<port>`, then open
+`http://127.0.0.1:<host port>` again. An Aspire AppHost ignores
+`--urls`; start its dashboard with
+`ASPNETCORE_URLS=http://localhost:<port>
+ASPIRE_ALLOW_UNSECURED_TRANSPORT=true dotnet run --no-launch-profile`.
+
+## A web app tested in the session believes it is offline
+
+`navigator.onLine` is `false` in the browsers of the `browser` feature,
+because the container has no network interface but the loopback; requests
+to `localhost` still work. In a Playwright test, override the property
+with `page.addInitScript` when the app depends on it.
 
 ## A command in the session fails with a `403` from the proxy
 
@@ -167,23 +160,16 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
   yet. The done check asks when a run ends with a final message, the
   stall check only after repeated failures.
 - `judge: off` with a reason: the judge is not asked again until pi
-  restarts. The reasons are a name that does not resolve (`up` did not
-  run with `LLM_JUDGE_SERVER=true`), a server that does not serve
-  `kev-4b`, and three failed requests in a row (refused, dropped, timed
-  out, or an HTTP error). A check that outlasts the [wait for the
-  judge's device](configuration.md#judge-service) counts as failed; a
-  busy CPU slows a judge on `cpu`. A judge that is
-  restarting fails for a moment; one still loading is asked at the next
-  check. The session proxy of a filtered or `report` terminal session
-  keeps the address of `judge-forward` it got at the session's start,
-  and a recreated forwarder gets a new one: after `up` recreates it,
-  restart such a session to get the judge back.
-  The transcript holds the first failure as a `custom` entry with
-  `"customType":"judge"`, such as `TypeError: EAI_AGAIN`.
-- No status: the feature is not in the session's selection, or a
-  terminal session got no judge address. The wrapper passes the address
-  at the start, and only when `LLM_JUDGE_SERVER` is true and the judge
-  service runs.
+  restarts. The reasons are a server that does not serve `kev-4b`, and
+  three failed requests in a row (refused, dropped, timed out, or an HTTP
+  error). A check that outlasts the [wait for the judge's
+  device](configuration.md#judge-service) counts as failed; a busy CPU
+  slows a judge on `cpu`. A judge that is restarting fails for a moment;
+  one still loading is asked at the next check. The transcript holds the
+  first failure as a `custom` entry with `"customType":"judge"`.
+- No status: the feature is not in the session's selection, or the judge
+  service did not run when the session started. Run `up` with
+  `LLM_JUDGE_SERVER=true`, then start the session again.
 
 ## Ask for help
 

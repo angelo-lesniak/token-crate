@@ -402,7 +402,7 @@ most 41 characters, not starting with `forward-`, and not `list`,
 
 | Key | Meaning |
 | --- | --- |
-| `command` | A program name on the image's `PATH`, installed by a `build` line, that the entrypoint runs instead of `pi`. It must stay in the foreground and listen on the container's `ui`-network address or on all interfaces; the shipped launcher reads that address from `/proc/net/route` and binds it alone |
+| `command` | A program name on the image's `PATH`, installed by a `build` line, that the entrypoint runs instead of `pi`. It must stay in the foreground and listen on the port below, on the loopback or on all interfaces |
 | `port` | The container port it listens on, which the forwarder publishes on a loopback port |
 | `state` | One directory below the agent home, such as `.pi-web`, that holds the UI's own state and persists per project |
 | `path` (optional) | The path of the address `ui` prints, default `/`; `{project}` stands for the URL-encoded project directory |

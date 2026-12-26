@@ -33,18 +33,17 @@ so select a local Docker context or Podman connection first.
 
 | Setting | Takes effect at |
 | --- | --- |
-| `LLM_DEVICE`, `LLM_AMD_BACKEND`, `GPU_DEVICE`, `LLM_TMPFS_SIZE`, `LLM_PIDS_LIMIT`, `RESTART_POLICY` | The next `up`, which recreates the llama container |
+| `LLM_DEVICE`, `LLM_AMD_BACKEND`, `GPU_DEVICE`, `LLM_TMPFS_SIZE`, `LLM_PIDS_LIMIT`, `RESTART_POLICY`, `LLM_DASHBOARD` | The next `up`, which replaces the containers of the model services |
 | `LLM_JUDGE_DEVICE` | The next `up` for the judge service; the next `agent`, `ui`, or `smoke --agent` start for how long the judge feature waits |
 | `LLM_MODEL_SERVER` | The next command ([Without a local model](agents.md#without-a-local-model)); a running llama service keeps running until `down` |
 | `LLM_JUDGE_SERVER` | The next `up`; `up` with the service off leaves a running one in place, and `down` removes it |
-| `LLM_DASHBOARD` | `down`, then `up`, which starts the llama container with or without the [metrics collector](#metrics-collector). With `LLM_MODEL_SERVER=false`, every command that reads `.env` refuses `LLM_DASHBOARD=true` |
-| `COMPOSE_PROJECT_NAME` | The next command, which addresses a new project and leaves the old project's containers running on their ports; run `down` before changing it |
-| `LLM_PORT` | The next `up`, which recreates `llama-forward` and, on Podman, the llama container, which loads the default profile again; `status`, `smoke`, and `bench` use the new value at once, so run `up` first |
+| `COMPOSE_PROJECT_NAME` | The next command, which leaves the containers of the old name running on their ports; run `down` before changing it. Checkouts with one name on one engine replace and remove each other's containers |
+| `LLM_PORT` | The next `up`, which keeps the loaded model; `status`, `smoke`, and `bench` use the new value at once, so run `up` first |
 | `LLM_DEFAULT_PROFILE` | The next `up` for the profile loaded at start; the next command for the commands that use it without `--profile` |
 | `LLM_FEATURES`, `LLM_SKILL_SETS`, `LLM_SKILLS`, `LLM_PROJECT_ROOTS`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `UMASK`, `LLM_AGENT_TMPFS_SIZE`, `LLM_AGENT_MEMORY_LIMIT`, the [agent settings files](agents.md#agent-configuration), and the [allowlists](privacy.md#allowlists) | The next `agent`, `ui`, or `smoke --agent` start; running sessions keep their values |
 | `LLM_CLOUD_KEYS_FILE` and the file's contents | The next `agent --cloud` or `ui --cloud` start |
 | `LLM_GIT_TOKENS_FILE` and the file's contents | The next `agent`, `ui`, or `smoke --agent` start with allowlists |
-| `LLM_WEIGHTS_DIR`, `LLM_AGENTS_DIR`, `LLM_SKILLS_DIR`, `LLM_LOCAL_SKILLS_DIR`, `CONTAINER_ENGINE` | The next command; a running llama container keeps its mounts until `up` recreates it. Between `up` and `down`, a `CONTAINER_ENGINE` other than the one in `build/stack.json` is refused until `down` |
+| `LLM_WEIGHTS_DIR`, `LLM_AGENTS_DIR`, `LLM_SKILLS_DIR`, `LLM_LOCAL_SKILLS_DIR`, `CONTAINER_ENGINE` | The next command; a running llama container keeps its mounts until `up` replaces it. Between `up` and `down`, a `CONTAINER_ENGINE` other than the one in `build/stack.json` is refused until `down` |
 | `HF_TOKEN` | The next `weights fetch`, `weights draft`, or `up --weights` |
 
 ## Devices
@@ -75,9 +74,7 @@ avoids it.
 On `amd`, `up` refuses a host with no AMD render node, or with several.
 For a node that not everyone may open, your user must be in its group
 (usually `render`): rootless Podman keeps your groups in the container,
-and Docker adds the node's group. With ROCm on Docker, `/dev/kfd` must
-belong to the same group as the render node when neither is open to
-everyone.
+and Docker adds the node's group.
 
 ## Ports
 
@@ -89,34 +86,36 @@ does not.
 | --- | --- | --- | --- |
 | API | The model server's API and the built-in chat UI | `LLM_PORT` | `4207` |
 | Browser UI | One UI's forwarder | `--port` of [`ui <name>`](cli.md#ui), else the manifest's `host_port` | `4224` for `pi-web` |
-| Published ports | Ports of one session or browser UI, through its port forwarder | `--publish` of [`agent`](cli.md#agent) and [`ui <name>`](cli.md#ui) | - |
+| Published ports | Ports of one session or browser UI | `--publish` of [`agent`](cli.md#agent) and [`ui <name>`](cli.md#ui) | - |
 | Stats page | `stats --serve`, a host process | `--port` of [`stats`](cli.md#stats) | `4210` |
 | Display viewer | `display view`, a host process | `--port` of [`display view`](cli.md#display) | `4212` |
+
+Inside a session, `llama:4201` is the model server, `judge:4202` the
+judge service, and `127.0.0.1:3128` the session proxy ([What a session
+reaches](privacy.md#what-a-session-reaches)).
 
 ## Built-in chat UI
 
 [`config/llama/ui-config.json`](../config/llama/ui-config.json) sets the
 defaults of the built-in llama chat UI on `LLM_PORT` for a browser's
-first visit; a browser keeps the preferences it saved. llama-server
-reads the file at startup, so after editing it run `down`, then `up`;
-[`down`](cli.md#down) also stops running agent and UI sessions.
+first visit; a browser keeps the preferences it saved. After editing it,
+run `down`, which also ends running sessions, then `up`.
 
 ## Judge service
 
 `LLM_JUDGE_SERVER` ([`.env.example`](../.env.example)) makes
-[`up`](cli.md#up) start the judge service; [Networks](privacy.md#networks)
-says which sessions reach it.
-
-The judge service runs Kev-4B on `LLM_JUDGE_DEVICE` ([Devices](#devices)),
-`cpu` by default, so that the card's memory goes to the model's
-context. An agent run waits for the judge's answer before it ends: the
-answer to whether a run may end takes about 0.3 s on an RTX 5090, 20 s
-on the 16 cores of a Ryzen 9 7950X, and 60 s on a Radeon 610M. The judge feature waits up to 5 s for an answer on
-`nvidia`, 60 s on `cpu`, and 180 s on `amd`, skips a check that takes
-longer, and stops asking the judge after three failed requests in a
-row. The model generates as fast with the judge on either device,
-except during back-to-back judge requests on the card: ~100 instead of
-~160 tokens/s on the Qwen3.8-27B Q4 weights in one 128K slot.
+[`up`](cli.md#up) start the judge service, which the `judge` feature
+asks. It runs Kev-4B on `LLM_JUDGE_DEVICE` ([Devices](#devices)), `cpu`
+by default, so that the card's memory goes to the model's context. An
+agent run waits for the judge's answer before it ends: the answer to
+whether a run may end takes about 0.3 s on an RTX 5090, 20 s on the 16
+cores of a Ryzen 9 7950X, and 60 s on a Radeon 610M. The judge feature
+waits up to 5 s for an answer on `nvidia`, 60 s on `cpu`, and 180 s on
+`amd`, skips a check that takes longer, and stops asking the judge after
+three failed requests in a row. The model generates as fast with the
+judge on either device, except during back-to-back judge requests on the
+card: ~100 instead of ~160 tokens/s on the Qwen3.8-27B Q4 weights in one
+128K slot.
 
 `doctor` counts the judge's memory on its device: 4 GiB of the card on
 `nvidia`, 5 GiB on `amd`, and 6 GiB of system memory on `cpu`
@@ -138,13 +137,14 @@ profile, run `down`, then `up` with `LLM_JUDGE_DEVICE=cpu` or
 
 With `LLM_DASHBOARD=true`, the llama container runs a metrics collector
 beside llama-server, which records the numbers of the Now and History
-bands of [`stats --serve`](cli.md#stats). Every 5 seconds it asks the
-model server which profile is loaded and reads that profile's token
-counters, busy seconds, running and queued requests, and draft counters
-from `/metrics`; it never loads a profile. On `nvidia` it also asks
-`nvidia-smi` in the container for the first GPU's memory in use and
-installed and its power draw. On `amd` and `cpu`, the history holds the
-model server's numbers only.
+bands of [`stats --serve`](cli.md#stats); with `LLM_MODEL_SERVER=false`,
+the setting is refused. Every 5 seconds it asks the model server which
+profile is loaded and reads that profile's token counters, busy seconds,
+running and queued requests, and draft counters from `/metrics`; it
+never loads a profile. On `nvidia` it also asks `nvidia-smi` in the
+container for the first GPU's memory in use and installed and its power
+draw. On `amd` and `cpu`, the history holds the model server's numbers
+only.
 
 Each sample is one line in `data/metrics/<YYYY-MM-DD>.csv` of its UTC
 date; a day with a model loaded on `nvidia` writes about 2 MB. A
@@ -234,10 +234,9 @@ saved sessions, UI state, and memory store permanently.
    need, then delete the storage directories, the cloud keys file and
    the Git tokens file that `.env` names, and the checkout.
 
-The base images `pins.env` pins and the CDI specification
-`/etc/cdi/nvidia.yaml` from [Start here](../README.md#start-here)
-can remain. Other projects can use them, so remove them only when nothing
-else does.
+Other projects can use the base images of `pins.env` and the CDI
+specification `/etc/cdi/nvidia.yaml`; remove them only when nothing else
+does.
 
 ## Pins
 
@@ -252,20 +251,17 @@ llama.cpp server has one image per backend of the [devices](#devices)
 `LLAMA_CPP_CPU_TAG`), and the wrapper refuses tags of different builds;
 `up` builds only the images of the devices in use.
 
-Pins cannot be overridden: the wrapper drops every pin key from the
-shell environment and `.env`, and Compose reads `pins.env` itself,
-refusing to build when a pin is missing. Each base image is pulled by
-tag and digest, and the builds check that llama.cpp and Node report the
-versions their tags name. pi's dependency tree is locked by its
-`npm-shrinkwrap.json`, but images are still not bit-for-bit
-reproducible: distribution packages other than Squid change between
-rebuilds.
+Pins cannot be overridden: a build takes them from `pins.env` alone and
+fails when one is missing. Each base image is pulled by tag and digest,
+and the builds check that llama.cpp and Node report the versions their
+tags name. pi's dependency tree is locked by its `npm-shrinkwrap.json`,
+but images are still not bit-for-bit reproducible: distribution packages
+other than Squid change between rebuilds.
 
 The `tokencrate/*` image tags carry the pins (the session proxy's only
 `NODE_TAG`, because a tag cannot hold the `+` of a Debian version) and,
 for pi, the `<digest>` of the feature selection, which pairs the image with its
-`build/agents/pi/<digest>/` directory. Checkouts on one engine share the
-images of equal pins and selections.
+`build/agents/pi/<digest>/` directory.
 
 ### Upgrade a pin
 
@@ -275,7 +271,7 @@ images of equal pins and selections.
    | --- | --- |
    | `LLAMA_CPP_*_TAG`, `PI_VERSION`, `NODE_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
    | `SQUID_VERSION` | The `squid` version of the Debian release `NODE_TAG` names, from [Debian's package list](https://qa.debian.org/madison.php?package=squid); the session proxy's build fails once Debian's mirrors drop the pinned version |
-   | Every other pin `pins check` prints as `no resolver`, and a new CUDA family | By hand: the image's repository is in its `image:` line in `compose.yaml` or its `FROM` line in the Dockerfile, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
+   | Every other pin `pins check` prints as `no resolver`, and a new CUDA family | By hand: the image's repository is in the `FROM` line of its Dockerfile below `services/`, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
    | The versions a feature or UI pins | Its manifest and lockfile ([Upgrade a feature](features.md#upgrade-a-feature)); `PLAYWRIGHT_VERSION` moves with the `browser` feature's |
 
    Update an image's tag and digest together; changing only the tag leaves
@@ -292,7 +288,7 @@ images of equal pins and selections.
    | --- | --- |
    | Every pin | `bash tests/static.sh` and `python3 tests/integration.py` |
    | `LLAMA_CPP_*_TAG` | The [NVIDIA host baseline](validation.md#nvidia-host-baseline); the [Stats check](validation.md#stats-check); the [router observations](../CONTRIBUTING.md#router-behavior-the-wrapper-relies-on); for weights whose gate the new build opens, their profiles' fallback ladder with `smoke` and `bench`; one chat request on a vision profile with an `image_url` that names an address, which must answer with an error ([What leaves the machine](privacy.md#what-leaves-the-machine)) |
-   | `PI_VERSION`, `NODE_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` with each `--features` selection you use; for `NODE_TAG`, which also runs the UI forwarder and the session proxy, also one `ui pi-web` launch and the [filtered egress check](validation.md#filtered-egress-check) |
+   | `PI_VERSION`, `NODE_TAG` | An agent session with a small task, then `bash bin/tokencrate smoke --agent pi` with each `--features` selection you use; for `NODE_TAG`, which the containers that publish ports and the session proxy use too, also one `ui pi-web` launch and the [filtered egress check](validation.md#filtered-egress-check) |
    | `SQUID_VERSION` | The [filtered egress check](validation.md#filtered-egress-check) |
    | `PLAYWRIGHT_VERSION` | `bash bin/tokencrate smoke --agent pi --features browser` |
 
@@ -310,5 +306,18 @@ images of equal pins and selections.
 3. When a skill pin moved, run `skills fetch` for that source to apply
    the changed pins and remove obsolete skills; until then, a start
    warns about each selected skill that is not at its pin.
-4. Run `down`, then `up` to apply the new configuration; `up` rebuilds
-   the image when its inputs changed.
+4. Run `down`, then `up`, which rebuilds each image whose inputs
+   changed.
+
+### Update from a version that used Compose
+
+End your terminal sessions, then run `down` and `up`. `up` alone also
+replaces the old model services, but refuses while an old session or
+browser UI runs, and until then `agent`, `ui`, and `smoke --agent`
+refuse to start. No data moves, and no Compose tool is needed. What
+changed for your own scripts and settings:
+
+- In a session, the model server is at `http://llama:4201` instead of
+  `http://llama:8080`, and the judge service at `http://judge:4202`.
+- The model services are the containers `<COMPOSE_PROJECT_NAME>-llama`
+  and `<COMPOSE_PROJECT_NAME>-judge`.

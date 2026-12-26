@@ -1,7 +1,7 @@
 # Coding agents and skills
 
-TokenCrate runs coding agents in containers that reach the local model
-without a route to the internet by default. The agent sees exactly one
+TokenCrate runs coding agents in containers without a network, which
+reach the local model through a Unix socket. The agent sees exactly one
 project directory, mounted read-write at its host path, plus a temporary
 home with selected state from `LLM_AGENTS_DIR`. The root filesystem is
 read-only and Linux capabilities are dropped. On both engines the
@@ -53,13 +53,12 @@ with the slot of every loadable profile.
   and in the pi image the tools of the selected
   [features](features.md). It cannot install system packages; a feature
   is how a package gets into the image.
-- It has no route out, resolves no internet names, and reaches no browser
-  UI by default ([Networks](privacy.md#networks) says which containers
-  share a network). Its other host inputs are read-only: agent settings,
-  its model list, and the skills.
-- It can serve the host on the ports `--publish` names
-  ([`agent`](cli.md#agent)); [Published ports](privacy.md#published-ports)
-  says who else reaches them.
+- It has no network. It reaches the model server and, when the session
+  asks for them, the judge service and a session proxy ([What a session
+  reaches](privacy.md#what-a-session-reaches)). Its other host inputs are
+  read-only: agent settings, its model list, and the skills.
+- It can serve the host on the ports `--publish` names ([Published
+  ports](privacy.md#published-ports)).
 - It has no GPU or other hardware device, except with the
   [`igpu`](features.md#igpu) feature: then it can open the AMD GPU's
   render node, so the host kernel's amdgpu driver runs its commands, and
@@ -217,10 +216,8 @@ Use `--cloud` only in a project you trust:
   transcript stays in the project's agent home, which later sessions and
   browser UIs of that project mount.
 - A browser UI started with `--cloud` holds its copy until it stops
-  ([`ui`](cli.md#ui) says what stops it), and whatever reaches its port
-  can use its keys, every local process and every other browser UI
-  included. Run one such UI at a time and stop it when the work is
-  done.
+  ([`ui`](cli.md#ui) says what stops it), and every local process can use
+  its keys through its port. Stop it when the work is done.
 
 ### Without a local model
 
@@ -427,9 +424,10 @@ are not safe. On a profile with one slot, their requests queue.
 The defining files are
 [`config/agents/pi/settings.json`](../config/agents/pi/settings.json),
 [`services/agents/entrypoint.sh`](../services/agents/entrypoint.sh), and
-the agent volumes in `compose.yaml`. Edit them to change the next
-container's defaults; TokenCrate has no separate input for private agent
-settings, themes, or keybindings.
+the agent mounts in
+[`tokencrate/services.py`](../tokencrate/services.py). Edit them to
+change the next container's defaults; TokenCrate has no separate input
+for private agent settings, themes, or keybindings.
 
 The entrypoint writes the agent configuration into the fresh home at
 every start. pi's bash tool reads no shell startup files from the home.

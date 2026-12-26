@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" role="img" aria-label="The coding agent runs in a locked-down container on your Linux host: it mounts one project directory read-write and reaches the local model over an internal network, and nothing leaves for the internet unless you open a route through a proxy for one session with --egress or --cloud; pinned downloads arrive separately through the tokencrate command.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" role="img" aria-label="The coding agent runs in a locked-down container on your Linux host: it mounts one project directory read-write and reaches the local model through a Unix socket, without a network, and nothing leaves for the internet unless you open a route through a proxy for one session with --egress or --cloud; pinned downloads arrive separately through the tokencrate command.">
   <style>
     text  { font: 400 12px 'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; fill: #1a1d21; }
     .mono { font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace; }
@@ -69,7 +69,7 @@
     <path class="gate-head" d="M516 204 l-10 -5 v10 z"/>
     <text class="gate-text mono" x="524" y="208">--cloud</text>
     <text x="486" y="230">a proxied route out</text>
-    <text x="486" y="245">plus your keys file,</text>
+    <text x="486" y="245">plus provider keys,</text>
     <text x="486" y="260">for cloud models</text>
   </g>
 
@@ -84,13 +84,13 @@
     <text class="sub" x="38" y="327">mounted in the container</text>
   </g>
 
-  <!-- Local model: optional, reached over an internal network -->
+  <!-- Local model: optional, reached through a Unix socket -->
   <g id="local-model">
     <path class="line" d="M252 231 V275"/>
     <circle class="head" cx="252" cy="231" r="3.5"/>
     <circle class="head" cx="252" cy="275" r="3.5"/>
-    <text x="264" y="250">internal network,</text>
-    <text x="264" y="265">no route out</text>
+    <text x="264" y="250">Unix socket,</text>
+    <text x="264" y="265">no network</text>
     <rect class="line" x="228" y="276" width="224" height="60" rx="6"/>
     <text class="h" x="240" y="296">Local model</text>
     <text x="240" y="312">llama.cpp on your GPU</text>

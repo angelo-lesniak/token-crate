@@ -34,12 +34,13 @@ No run covers:
 - `amd` on a GPU other than the Radeon 610M, and ROCm with a GPU: no
   run had one of `ROCM_GFX_TARGETS`, and on the 610M (gfx1036) a ROCm
   model load exits ([Devices](configuration.md#devices));
-- Docker Engine with a GPU, or Docker Engine 28, the oldest `doctor`
-  accepts (the runs used 29.7.2 and newer);
-- on Docker Engine: the UI daemon's bind address, a `--cloud` terminal
-  session and the removal of its container on `SIGTERM`, the llama API's
-  CORS setting, and a machine on the LAN reaching a port forwarder's
-  bridge address;
+- Docker Engine with a GPU;
+- on Docker Engine: a `--cloud` terminal session and the removal of its
+  container on `SIGTERM`, the llama API's CORS setting, and what a
+  machine on the LAN reaches of the containers on the two bridge
+  [networks](privacy.md#networks);
+- a host or LAN machine that has a public address, asked for through a
+  session proxy, which treats it as a public host;
 - `glm-5.3-flash-q2-uncensored-64k`, which waits behind the
   [build gate](models.md#build-gate), and on the pinned llama.cpp build
   `qwen3.8-27b-q3-32k`, `glm-5.3-flash-q2-128k`, and the Flash-Next
@@ -47,10 +48,6 @@ No run covers:
 - MTP drafting in the turns after an image turn;
 - a 16 GB card: `gpt-oss-20b-32k` and `qwen3.8-27b-q3-32k` were
   measured on a 32 GB card;
-- an internal bridge that forwards: no recorded start met one, so the
-  refusal of `up`, `agent`, and `ui` is untested, as is whether
-  `llama-forward`, which `up` starts before llama, brings up the default
-  network first on every host;
 - `web_search` through `search-providers`;
 - the effort pi sends on gpt-oss, whose profiles do not declare pi's
   seeded `xhigh`;
@@ -186,48 +183,46 @@ podman stop rocm-cpu
 
 ### Agent home check
 
-Run on both engines after a change to the agent volumes in
-`compose.yaml`, the entrypoint, or a UI launcher:
+Run on both engines after a change to the agent mounts in
+`tokencrate/services.py`, the entrypoint, or a UI launcher:
 
 ```bash
 python3 tests/integration.py -k home_lifecycle
 ```
 
-This runs the pi and pi-web home checks, with the
-integration setup and `down` around them. They verify the home tmpfs
-ownership, that nothing outside the retained directories enters or
-outlives the home, and that a transcript saved in one container reopens
-in a peer and after stop/start and recreation. They run with networking
-disabled and no model, so they do not test the production network,
-forwarder, or model.
+This runs the pi and pi-web home checks, with the integration setup and
+`down` around them. They verify the home tmpfs ownership, that nothing
+outside the retained directories enters or outlives the home, and that a
+transcript saved in one container reopens in a peer and after stop/start
+and recreation. They run without a model, so they do not test the
+sockets, the forwarder, or the model.
 
 ### Cross-project containment check
 
-Run on both engines after a change to the Compose networks, the
-forwarder, or the agent check. Create a scratch project `<project-a>`
-below the home directory; `smoke --agent` uses a scratch project of its
-own as the other project. Copy `tests/fixtures/weights/ci-small.toml`
-into `config/weights/` and `tests/fixtures/profiles/ci-small.toml`
-into `config/profiles/`, and set `LLM_DEFAULT_PROFILE=ci-small` (and
-`LLM_DEVICE=cpu` without a GPU); with shipped weights loaded instead,
-skip these fixture steps and pass `--profile <id>` to every `ui` and
-`smoke --agent` command below.
+Run on both engines after a change to the networks, volumes, or mounts
+in `tokencrate/services.py`, the shim, or the agent check. Create a
+scratch project `<project-a>` below the home directory; `smoke --agent`
+uses a scratch project of its own as the other project. Copy
+`tests/fixtures/weights/ci-small.toml` into `config/weights/` and
+`tests/fixtures/profiles/ci-small.toml` into `config/profiles/`, and set
+`LLM_DEFAULT_PROFILE=ci-small` (and `LLM_DEVICE=cpu` without a GPU);
+with shipped weights loaded instead, skip these fixture steps and pass
+`--profile <id>` to every `ui` and `smoke --agent` command below.
 
 1. `bash bin/tokencrate up --weights ci-small`, then
    `bash bin/tokencrate ui pi-web --publish 47000 --dir <project-a>`.
-2. `bash bin/tokencrate smoke --agent pi --publish 47001`: the UI
-   container and its forwarder unreachable by name and address, the
-   UI's port forwarder unreachable, and port 47001 reached from the
-   host on `127.0.0.1` alone; on Docker, no gateway address on the
-   session network.
+2. `bash bin/tokencrate smoke --agent pi --publish 47001`, with the UI
+   running: no network interface but the loopback, no listener and no
+   socket directory but the session's own, the model's directory
+   read-only, and port 47001 reached from the host on `127.0.0.1` alone.
 3. `bash bin/tokencrate ui stop`, `bash bin/tokencrate down`, and remove
    the fixture copies.
 
 ### Independent-client check
 
-`tests/integration.py` takes over the configured Compose project, so
-inspect existing containers first and run it from an isolated checkout
-with its own Compose project and free host ports, on each engine:
+`tests/integration.py` takes over the containers of the configured
+`COMPOSE_PROJECT_NAME`, so run it from a checkout with a name of its own
+and free host ports, on each engine:
 
 ```bash
 python3 tests/integration.py -k concurrent_clients
@@ -260,12 +255,11 @@ directory and write `local/cloud-keys.env` with one placeholder key
    the file with mode `0644`, and `bash bin/tokencrate agent pi --cloud
    --dir <project-a>`: a one-sentence refusal each, before the
    pre-flight.
-3. `bash bin/tokencrate ui pi-web --cloud anthropic --dir <project-a>`, then
-   inspect the UI container with the engine: the session's copy of the
-   keys file mounted read-only, `TOKENCRATE_CLOUD=1`, addresses on the `ui` network and
-   its session network, and no key value in the document.
-   `bash bin/tokencrate smoke --agent pi` reports every UI address and
-   forwarder as `not reachable`, and 0 failures.
+3. `bash bin/tokencrate ui pi-web --cloud anthropic --dir <project-a>`,
+   then inspect the UI container with the engine: the session's copy of
+   the keys file mounted read-only, `TOKENCRATE_CLOUD=1`, the network
+   mode `none`, and no key value in the document. `bash bin/tokencrate
+   smoke --agent pi` reports 0 failures.
 4. With a real key for a provider that offers a free model, one prompt
    through `bash bin/tokencrate agent pi --cloud report --dir <project-a>`;
    afterwards, search the agent homes under `LLM_AGENTS_DIR` for the key
@@ -284,16 +278,15 @@ after `bash bin/tokencrate down`:
 2. Each command [CLI reference](cli.md) lists as refused, and `agent pi`
    and `ui pi-web` without `--cloud`: a refusal, and no container.
 3. `bash bin/tokencrate ui pi-web --cloud report --dir <project-a>`, then
-   `smoke --agent pi --egress anthropic`: 0 failures and every UI
-   address `not reachable`; `ui stop`.
+   `smoke --agent pi --egress anthropic`: 0 failures; `ui stop`.
 4. `bash bin/tokencrate agent pi --cloud report --dir <project-a> -- --list-models`:
    the keyed provider's models and no `tokencrate` profile.
 
 ### Filtered egress check
 
-Run on each engine after a change to the session proxy or its image,
-the allowlists, the Compose networks, the port forwarder, or the agent
-check, after `up` and with no pi-web UI running; on Docker Engine with
+Run on each engine after a change to the session proxy or its image, the
+allowlists, the networks, the published ports, or the agent check, after
+`up` and with no pi-web UI running; on Docker Engine with
 `CONTAINER_ENGINE=docker`:
 
 ```bash
@@ -302,26 +295,25 @@ bash bin/tokencrate smoke --agent pi --egress report
 python3 tests/egress_filter.py
 ```
 
-Each `smoke --agent` reports 0 failures. `tests/egress_filter.py`
-starts a filtered and a `report` browser UI and a filtered terminal
-session, runs the containment check in every placement of
-[Networks](privacy.md#networks), probes them, and prints `PASS`,
-`FAIL`, `SKIP`, or `MANUAL` per check with a table at the end; it exits
-with status 1 when a check failed, and its docstring lists the checks.
-Its `CLOUD` check sends one real prompt through the provider's
-allowlist when `LLM_CLOUD_KEYS_FILE` exists. `--dns-log` adds the check
-that a denied, an unlisted, and a literal name cause no DNS query, while
-an allowed name that does not exist is looked up and refused with
-`403`, and the check that a listed name whose IPv6 address is a public
-IPv4 address inside `64:ff9b::/96` (as DNS64 answers) is served, and
-one with 10.0.0.1 inside it refused; `--cloud-dummy` runs `CLOUD` with
-an invalid key, expecting the provider's `401`. It removes what it
-started.
+Each `smoke --agent` reports 0 failures. `tests/egress_filter.py` starts
+a filtered and a `report` browser UI and a filtered terminal session,
+runs the agent check offline, filtered, and with `report`, probes them,
+and prints `PASS`, `FAIL`, `SKIP`, or `MANUAL` per check with a table at
+the end; it exits with status 1 when a check failed, and its docstring
+lists the checks. Its `CLOUD` check sends one real prompt through the
+provider's allowlist when `LLM_CLOUD_KEYS_FILE` exists. `--dns-log` adds
+the check that a denied, an unlisted, and a literal name cause no DNS
+query, while an allowed name that does not exist is looked up and
+refused with `403`, and the check that a listed name whose IPv6 address
+is a public IPv4 address inside `64:ff9b::/96` (as DNS64 answers) is
+served, and one with 10.0.0.1 inside it refused; `--cloud-dummy` runs
+`CLOUD` with an invalid key, expecting the provider's `401`. It removes
+what it started.
 
 ### Engine contract check
 
-Run on each engine after a change to the Compose files, a service's
-hardening, or port publishing, after `up`, with no pi-web UI running and
+Run on each engine after a change to `tokencrate/services.py` or
+`tokencrate/containers.py`, after `up`, with no pi-web UI running and
 host ports 47001, 47002, 47010, and 47011 free; on Docker Engine with
 `CONTAINER_ENGINE=docker`:
 
@@ -333,17 +325,17 @@ It runs the agent check offline, with `--egress npm --publish 47001`,
 and with `--egress report`, starts pi-web offline and with `--egress npm
 --publish 47002`, and with `--judge` starts the judge service and runs
 the agent check of the `judge` feature. Every container of these starts
-and of the running stack must have its service's hardening and publish
-its ports on `127.0.0.1` alone; the script's docstring lists the
-expectations. `--judge` needs the judge's weights (`kev-4b-q4-k-m`, or
-a stand-in file at its path). `--down` ends with `down` and expects no
-container or network of the project to be left. `--snapshot` writes
-each start's containers and networks as the engine inspects them,
-normalised so that two runs of one tree on one engine are equal:
-compare a later tree's snapshot with `diff`. It prints `[ok]` or
-`[fail]` per expectation, exits with status 1 when one failed, and
-stops the UIs and removes the scratch projects it started; the judge
-service runs until `down`.
+and of the running stack must have its hardening, networks, and mounts,
+and publish its ports on `127.0.0.1` alone; the script's docstring lists
+the expectations. `--judge` needs the judge's weights (`kev-4b-q4-k-m`,
+or a stand-in file at its path). `--down` ends with `down` and expects
+no container, volume, or network of the project to be left. `--snapshot`
+writes what each start creates as the engine inspects it, normalised so
+that two runs of one tree on one engine are equal: compare a later
+tree's snapshot with `diff`. It prints `[ok]` or `[fail]` per
+expectation, exits with status 1 when one failed, and stops the UIs and
+removes the scratch projects it started; the judge service runs until
+`down`.
 
 ### Egress contract check
 
@@ -420,8 +412,8 @@ log format, with `LLM_DASHBOARD=true`:
    samples; `up` brings the Now band's numbers back. Stop
    `stats --serve` with Ctrl-C: the open page reads **Stats page
    stopped**.
-6. Set `LLM_DASHBOARD=false`, run `down` and `up`, and start
-   `stats --serve` again: the header reads **Metrics collector off**.
+6. Set `LLM_DASHBOARD=false`, run `up`, and start `stats --serve` again:
+   the header reads **Metrics collector off**.
 7. After a session started with `--egress report`, the Usage band's
    Egress table has a row for it with the hosts it reached and its
    bytes sent and received.

@@ -19,11 +19,13 @@ establish a private channel.
 TokenCrate treats the agent as untrusted: the model, the skills, the
 files of the project, and what the session downloads can all steer it.
 The container keeps the agent away from the host and your other files
-while the session runs, and the network defaults keep it offline unless
-the session asks for a route out. A web page in your own browser is
-untrusted too: the forwarder of a browser UI and the stats server check
-the `Host` header; the llama API and published ports do not
-([Ports](docs/privacy.md#ports)).
+while the session runs. It has no network, only its loopback; Unix
+sockets lead from it to the model server, to the judge with the `judge`
+feature, and, when the session asks for a route out, to a proxy of its
+own ([What a session reaches](docs/privacy.md#what-a-session-reaches)).
+A web page in your own browser is untrusted too: the forwarder of a
+browser UI and the stats server check the `Host` header; the llama API
+and published ports do not ([Ports](docs/privacy.md#ports)).
 
 ### One person uses the computer
 
@@ -62,18 +64,13 @@ gives the practice and how to bring the agent's work over.
 
 ### Routes out
 
-- A session started with `--egress` or `--cloud` reaches the outside
-  through a proxy of its own, on ports 443 and 80: the hosts of its
-  allowlists, or with `report` every public host. The proxy decides by
-  host name and port and never decrypts a connection, so it limits where
-  the session connects, not what it sends. No session reaches an SSH Git
-  remote, UDP, the local network, or a service on the host; that work
-  stays on the host. [Egress](docs/privacy.md#egress) gives the limits
-  of each `--egress` and `--cloud` value.
-- Each terminal session runs on a network of its own and reaches no
-  other session. Browser UIs share one network, so while one UI has a
-  route out, every other running UI reaches the outside through it
-  ([Networks](docs/privacy.md#networks)).
+- A session or browser UI started with `--egress` or `--cloud` reaches
+  the outside through a proxy of its own, on ports 443 and 80: the hosts
+  of its allowlists, or with `report` every public host. The proxy
+  decides by host name and port and never decrypts a connection, so it
+  limits where the session connects, not what it sends.
+  [Egress](docs/privacy.md#egress) gives the limits and what no value
+  reaches.
 - Every process in a `--cloud` session can read the cloud keys that the
   session gets, the lines of its allowlists' providers or with `report`
   the whole file, and send them to any host that the session reaches
@@ -90,28 +87,28 @@ gives the practice and how to bring the agent's work over.
 
 ### One model server for all sessions
 
-Every session and browser UI uses the same llama-server. The
-`timings.cache_n` value of a response is the number of prompt tokens
-that the server took from its cache, so a session can test whether a
-guessed text matches a prompt that another session sent, in any project,
-although each session runs on a network of its own. This is an accepted
+No session or browser UI reaches another, but all use the same
+llama-server, its management endpoints included. The `timings.cache_n`
+value of a response is the number of prompt tokens that the server took
+from its cache, so a session can test whether a guessed text matches a
+prompt that another session sent, in any project. This is an accepted
 risk; only a separate model server per project would close it. Sessions
 that run at the same time share the cache; before a session in a project
 you do not trust, run `down` and `up` if earlier sessions sent secrets.
 
-With `LLM_DASHBOARD=true`, the llama container writes one host
-directory, so a session that took over llama-server could write files
-there or fill the disk; [Metrics directory](docs/privacy.md#metrics-directory)
-says how the host reads it.
+A session that took over llama-server could read the requests of every
+session and change the answers. llama-server has no network, and with
+`LLM_DASHBOARD=true` it can write one host directory; [Metrics
+directory](docs/privacy.md#metrics-directory) says how the host reads
+it.
 
 ## Credentials
 
-Keep cloud provider keys in the file
-[Cloud providers](docs/agents.md#cloud-providers) describes, and Git
-tokens in the file [Git over HTTPS](docs/agents.md#git-over-https)
-describes, each a token for one repository. Give both files mode
-`0600`: a start refuses either file while group or others can open it.
-Keep the
-Hugging Face token in `.env`. Never place credentials in profiles,
-weights, skill-source, skill-set, or allowlist manifests, feature or UI
+Keep cloud provider keys in the file [Cloud
+providers](docs/agents.md#cloud-providers) describes, and Git tokens in
+the file [Git over HTTPS](docs/agents.md#git-over-https) describes, each
+a token for one repository. Give both files mode `0600`: a start refuses
+either file while group or others can open it. Keep the Hugging Face
+token in `.env`. Never place credentials in profiles, weights,
+skill-source, skill-set, or allowlist manifests, feature or UI
 directories, image build arguments, logs, or reports.

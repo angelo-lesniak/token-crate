@@ -3,11 +3,9 @@
 Run commands as `bash bin/tokencrate <command> ...`; `bash bin/tokencrate
 help` prints the usage of every command, and `bash bin/tokencrate
 <command> --help` (or `-h`) that of one command and its subcommands.
-The syntax blocks below show every command and flag. Use the wrapper
-rather than direct Compose calls, which skip TokenCrate's checks and
-generated configuration. "The model server" on
-this page is llama-server in router mode, which routes each request to a
-profile by its `model` field.
+The syntax blocks below show every command and flag. "The model server"
+on this page is llama-server in router mode, which routes each request to
+a profile by its `model` field.
 
 General rules:
 
@@ -32,14 +30,12 @@ General rules:
   `--skill-sets`, `--weights`, `--profiles`) is comma-separated and
   parsed like the list settings in [The `.env`
   file](configuration.md#the-env-file).
-- The commands that start or stop containers (`up`, `down`, `ui`, and
-  `smoke --agent`) take one lock per checkout and Compose project,
-  `build/locks/<COMPOSE_PROJECT_NAME>.lock`; a waiting command names the
-  holder. A terminal `agent` session never takes it: its pre-flight
-  checks refuse on their own when the running containers change. Do not
-  delete `build/locks/`: the lock is an `flock` on the open file, so a
-  command that starts after the deletion takes a new lock and starts or
-  stops containers while the holder still does.
+- The commands that start or stop containers take one lock per checkout
+  and `COMPOSE_PROJECT_NAME`, `build/locks/<COMPOSE_PROJECT_NAME>.lock`,
+  while they do so; a waiting command names the holder. A build, the
+  wait for a model, and a running `agent` session do not hold it. Do not
+  delete `build/locks/`: a command that starts after the deletion takes a
+  new lock and starts or stops containers while the holder still does.
 
 ## init
 
@@ -82,20 +78,23 @@ In order:
 
 1. Runs the checks of [`doctor`](#doctor) for `LLM_DEFAULT_PROFILE` and
    stops on a `[fail]` line.
-2. Refuses, before downloading, an existing internal network that
-   breaks the [internal-network rule](privacy.md#internal-networks).
-3. Removes what a killed wrapper left ([`agent`](#agent)).
-4. Downloads and verifies only the weights named with `--weights`.
-   Plain `up` downloads nothing, and the default profile's files must be
+2. Removes what a killed wrapper left ([`agent`](#agent)).
+3. Downloads and verifies only the weights named with `--weights`. Plain
+   `up` downloads nothing, and the default profile's files must be
    present or startup fails.
+4. Refuses while a session of a TokenCrate version that used Compose
+   runs ([Update from that
+   version](configuration.md#update-from-a-version-that-used-compose)).
 5. Renders every profile whose files are present into `build/`: the
    llama.cpp preset file `models.ini` and the agent model lists. A profile
    behind the [build gate](models.md#build-gate) is left out.
 6. Builds the runtime image when it is missing or its inputs changed.
-7. Under the lock, starts the llama container and `llama-forward`, which
-   publishes the llama API ([Networks](privacy.md#networks)), and records
-   the engine in `build/stack.json`. Compose recreates a container only
-   when the rendered `models.ini` or its service configuration changed.
+7. Under the lock, starts the llama container and the container that
+   publishes its port ([Networks](privacy.md#networks)), and records the
+   engine in `build/stack.json`. A running container is kept, and with it
+   the loaded model, unless its image, its settings, or the rendered
+   `models.ini` changed. Running sessions reach a replaced model server
+   without a restart.
 8. Waits for the router to answer and for `LLM_DEFAULT_PROFILE` to be
    ready. On a model server that was already running, if another profile
    occupies the slot, `up` reports it and leaves the default to load on
@@ -110,9 +109,6 @@ In order:
    service](configuration.md#judge-service) and waits until it answers.
    That wait fails if the judge container stops (as when Kev-4B does
    not fit beside the default profile) or the timeout expires.
-10. Names each running session, UI, and session proxy that holds
-    another address for `llama` than `llama-forward`'s
-    ([Networks](privacy.md#networks) says why to restart it).
 
 | Flag | Meaning |
 | --- | --- |
@@ -130,14 +126,12 @@ bash bin/tokencrate up
 bin/tokencrate down
 ```
 
-Stops and removes the model server, terminal-agent containers, all
-browser UIs, the port forwarders, the session proxies, the judge
-service, the Compose networks and session networks, and
-`build/sessions/`, which ends active agent sessions. Images and host data, the proxy logs
-included, are kept. `down` finds its containers and networks by the
-Compose project labels, so it works even when the pins are invalid. A
-network of the project's name made without those labels is left alone,
-and `up` refuses until it is removed by hand.
+Removes every container of this checkout's `COMPOSE_PROJECT_NAME`, its
+socket volumes, and on Docker its networks, which ends the running
+sessions and browser UIs, then `build/sessions/`. The containers and
+networks of a version that used Compose go too. Images and host data,
+the proxy logs included, are kept. `down` finds what it removes by
+label, so it works even when the pins are invalid.
 
 ## status
 
@@ -145,13 +139,12 @@ and `up` refuses until it is removed by hand.
 bin/tokencrate status
 ```
 
-Shows all containers of the selected Compose project, each browser UI
-with its forwarder, address, mounted project, and its access: `cloud`
-for the keys file, and `filtered` (an allowlist) or `report`; each port
-forwarder with its target and ports; and, while the model server runs,
-the state the router reports for each rendered profile. It works
-without valid pins or rendered files and does not wait for a start or
-stop in progress.
+Shows all containers of this `COMPOSE_PROJECT_NAME`; each browser UI with
+its forwarder, address, mounted project, and access: `cloud` for the
+keys file, and `filtered` (an allowlist) or `report`; the published ports
+of each session; and, while the model server runs, the state the router
+reports for each rendered profile. It works without valid pins or
+rendered files and does not wait for a start or stop in progress.
 
 ## logs
 
@@ -180,36 +173,33 @@ that a tiny model can still check the transport and template.
 **Agent checks:** with `--agent`, `smoke` starts the container the way
 [`agent`](#agent) does, against a scratch project and home in a
 temporary directory, and needs what `agent` needs. It checks from inside
-the container that there is no route out, no name resolution, no
-reachable browser UI, port forwarder, or agent or session proxy of
-another session, and on Docker no gateway address, plus the user, home,
-project, skills, and read-only root filesystem
+the container that there is no network interface, no route, no name
+resolution, and no listening port or socket directory but the ones of
+[What a session reaches](privacy.md#what-a-session-reaches), plus the
+user, home, project, skills, and read-only root filesystem
 ([`agent-check.sh`](../services/agents/agent-check.sh) defines the
-checks). With the model server, it also checks that the model answers
-through the session proxy's relay, and that the llama and judge
-containers sit on internal networks alone and resolve no public name
-([What leaves the machine](privacy.md#what-leaves-the-machine)). It
-saves no report, and it proves that the routes are absent, not what the
-reachable model does.
+checks). With the model server, it also checks that the model answers,
+and that the llama and judge containers have no network. It saves no
+report, and it proves that the routes are absent, not what the reachable
+model does.
+
 For pi, `--features` overrides `LLM_FEATURES`, and each selected
 feature's `check` lines ([Write a feature](features.md#write-a-feature))
 add one line per feature. `--ui <name>` builds that
 [UI](features.md#uis) into the checked image too, so its `check` lines
 run; the container is still a terminal agent's. `--skills`,
-`--skill-sets`, and `--stack` select as for [`agent`](#agent). A browser
-UI, a port forwarder, or another session is probed only while it runs;
-with no other session running, the check says so in a warning.
+`--skill-sets`, and `--stack` select as for [`agent`](#agent).
 
-`--egress` and `--publish` place the container as they place an
-[`agent`](#agent) session, and the check never carries a provider key:
+`--egress` and `--publish` do what they do for [`agent`](#agent), and the
+check never carries a provider key:
 
 - An allowlist or `report`: a connection that ignores the [session
   proxy](privacy.md#session-proxy) must fail, the proxy must answer
   `403` for an address, the model by name, port 22, and, with an
   allowlist, an unlisted name. Which listed host answers is not
   probed.
-- `--publish`: the host must reach each port through the session's port
-  forwarder, published on `127.0.0.1` alone.
+- `--publish`: the host must reach each port, published on `127.0.0.1`
+  alone.
 
 ```bash
 bash bin/tokencrate smoke
@@ -369,8 +359,7 @@ another. After symbolic links are resolved, the project directory must:
 - not be, contain, or lie inside the TokenCrate checkout, a storage
   directory, the cloud keys file, or the Git tokens file, because the
   next start trusts what those contain;
-- carry no space, comma, colon, dollar sign, or quote, which a Compose
-  mount cannot express.
+- have a path of printable characters only.
 
 The container sees only the project directory, so Git works there only
 when the repository's `.git` data lies inside it. A start is refused on
@@ -404,25 +393,22 @@ line, checked like the cloud keys file below, and warns that every
 process in the session can read it ([Git over
 HTTPS](agents.md#git-over-https)).
 
-`--cloud` (pi only) also mounts, read-only into this one session, a
-copy of the lines of the cloud keys file that `LLM_CLOUD_KEYS_FILE`
-names whose variables its allowlists name, or every line with `report`.
-Its value takes the form of `--egress`, so `--cloud anthropic` is
-`--cloud --egress anthropic`; with both values the session reaches both
-and gets the key lines of both values' allowlists.
-`--cloud` without a value needs `--egress <value>`. Put the value after
-the agent's name: in `agent --cloud pi` the flag has none. The wrapper
-names the variables the session gets and warns that every process in
-the session can read those keys and that the conversation and file
-contents sent to a cloud model leave this machine. `--cloud` refuses a
-file that is missing, not a regular file, open to group or others
-(`chmod 600` fixes it), carries `:` or `,` in its path, or lies inside
-the project, a storage directory, `config/`, `local/features/`,
-`services/`, or `build/agents/pi/`, which containers mount or image
-builds read, and a line it cannot use, naming it; [Cloud
+`--cloud` (pi only) also mounts, read-only into this one session, a copy
+of the lines of the cloud keys file that `LLM_CLOUD_KEYS_FILE` names
+whose variables its allowlists name, or every line with `report`. Its
+value takes the form of `--egress`, so `--cloud anthropic` is `--cloud
+--egress anthropic`; with both values the session reaches both and gets
+the key lines of both values' allowlists. `--cloud` without a value
+needs `--egress <value>`. Put the value after the agent's name: in
+`agent --cloud pi` the flag has none. The wrapper names the variables
+the session gets and warns that every process in the session can read
+those keys and that the conversation and file contents sent to a cloud
+model leave this machine. `--cloud` refuses a file that is missing, not
+a regular file, open to group or others (`chmod 600` fixes it), or
+inside a directory that containers mount or image builds read, and a
+line it cannot use, naming it; [Cloud
 providers](agents.md#cloud-providers) states the line rule and which
-lines a session gets.
-`--egress` alone hands the container no cloud key.
+lines a session gets. `--egress` alone hands the container no cloud key.
 
 `--memory project|global` needs the `memory` feature ([Memory between
 sessions](agents.md#memory-between-sessions)) and works with any
@@ -434,23 +420,21 @@ machine.
 `--publish <ports>` publishes ports of the session on the host's
 `127.0.0.1` until the session ends. An entry is `<port>`, the same port
 on the host and in the session, or `<host port>:<session port>`; entries
-are comma-separated, and a repeated flag adds its entries. A host port
-below `net.ipv4.ip_unprivileged_port_start` is refused; rootless Podman
-also refuses a session port below `1024`. A server in the session must
-listen on `0.0.0.0`, not on `localhost`; the agent's global context
-says so, and [A published port closes the connection without an
-answer](troubleshooting.md#a-published-port-closes-the-connection-without-an-answer)
-gives the commands. [Published ports](privacy.md#published-ports) says
-who else reaches the ports.
+are comma-separated, and a repeated flag adds its entries. A server in
+the session may listen on `localhost` or on all interfaces, on any port
+but `4201`, `4202`, and `3128`, at which a session finds the model, the
+judge, and its proxy. A host port below
+`net.ipv4.ip_unprivileged_port_start` (normally `1024`) is refused; the
+session port may be lower, as in `8080:80`. [Published
+ports](privacy.md#published-ports) says who else reaches the ports.
 
 The session container is named `tokencrate-agent-<id>`, its session
-proxy `tokencrate-proxy-agent-<id>`, and its port forwarder
-`tokencrate-publish-agent-<id>`. A hang-up, `SIGTERM`, or Ctrl-C to the
-wrapper stops the session and removes the proxy, the forwarder, and the
-session network. A `SIGKILL` leaves the session running with the keys
-it exported until `down` or the agent exits; the next `up` or `agent`,
-`smoke --agent`, or `ui` start after that removes the forwarder, the
-proxy, and the session network the wrapper left.
+proxy `tokencrate-proxy-agent-<id>`, and the container that publishes
+its ports `tokencrate-publish-agent-<id>`. A hang-up, `SIGTERM`, or
+Ctrl-C to the wrapper stops the session and removes all three. A
+`SIGKILL` leaves the session running with the keys it exported until
+`down` or the agent exits; the next `up` or `agent`, `smoke --agent`, or
+`ui` start after that removes what the wrapper left.
 
 The command refuses to start unless:
 
@@ -461,11 +445,11 @@ The command refuses to start unless:
   a failed `up`, fix its error and run `up` again;
 - the skill selection resolves, and every selected skill is fetched or
   its fetch succeeds ([Skills](agents.md#skills) gives the rules);
-- the internal networks satisfy the [internal-network
-  rule](privacy.md#internal-networks).
+- no container of a version that used Compose is left ([Update from that
+  version](configuration.md#update-from-a-version-that-used-compose)).
 
 Arguments after `--` are passed to the agent binary; with pi's `-p`, the
-agent answers one prompt and exits. Compose attaches your terminal only
+agent answers one prompt and exits. The session gets your terminal only
 when both standard streams are a terminal and the wrapper runs in the
 foreground; otherwise (under `timeout`, in a pipeline, from cron) a
 terminal it cannot read from is replaced by `/dev/null`, so a scripted
@@ -553,35 +537,33 @@ server keep running. A terminal session and a UI can use one project
 model](agents.md#use-several-clients-with-one-model)).
 
 `--port` selects a host port for this launch only; without it the
-forwarder publishes the manifest's `host_port` ([Ports](configuration.md#ports)).
-An occupied port is accepted only when the named UI's own forwarder
-holds it. Rootless Podman cannot publish a port below
-`net.ipv4.ip_unprivileged_port_start` (normally `1024`).
+forwarder publishes the manifest's `host_port`
+([Ports](configuration.md#ports)). An occupied port is accepted only
+when the named UI's own forwarder holds it, and a port below
+`net.ipv4.ip_unprivileged_port_start` (normally `1024`) is refused.
 
 The UI container is named `tokencrate-ui-<name>` and its forwarder
-`tokencrate-ui-forward-<name>`, so two Compose projects on one engine
-cannot run the same UI at once; the second launch is refused before
-it changes anything. The command waits up to 90 seconds for the
-forwarder to answer HTTP, which does not prove that the assistant
-answers. A failed build leaves the previous UI intact; a failed start
-leaves the UI in place for `ui logs <name>`, a retry, or `ui stop <name>`.
+`tokencrate-ui-forward-<name>`, so two values of `COMPOSE_PROJECT_NAME`
+on one engine cannot run the same UI at once: the second launch is
+refused. The command waits up to 90 seconds for the forwarder to answer
+HTTP, which does not prove that the assistant answers. A failed build
+leaves the previous UI intact. A UI that starts but does not answer
+stays for `ui logs <name>`, a retry, or `ui stop <name>`.
 
 `--publish <ports>` publishes further ports of the UI container, as for
 [`agent`](#agent).
 
-`ui stop <name>` removes that UI, its forwarders, and its session proxy
-and session network, if any; plain `ui stop` removes every UI. Neither
-removes the model server, the shared networks, the proxy log, or saved
-sessions and UI state. `ui logs <name>` follows the UI daemon
-output; plain `ui logs` selects the only UI present.
+`ui stop <name>` removes that UI with its forwarder, session proxy, and
+published ports; plain `ui stop` removes every UI. Neither removes the
+model server, the proxy log, or saved sessions and UI state. `ui logs
+<name>` follows the UI daemon output; plain `ui logs` selects the only UI
+present.
 
 `--egress` and `--cloud` take the values and grant the UI container the
-access described for [`agent`](#agent); the forwarder receives neither
-internet access nor keys. The UI holds its access until `ui stop
-<name>`, `down`, or a launch of the UI without the flag. [Cloud
+access described for [`agent`](#agent). The UI holds its access until
+`ui stop <name>`, `down`, or a launch of the UI without the flag. [Cloud
 providers](agents.md#cloud-providers) explains who can use the keys
-while the UI runs; [Egress](privacy.md#egress) explains its network
-access.
+while the UI runs.
 
 ```bash
 bash bin/tokencrate ui pi-web --dir ~/src/my-project

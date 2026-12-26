@@ -168,12 +168,11 @@ that carry one. `mmproj` in `[server]` overrides this default:
   weights without a projector.
 
 The agent's model list declares image input only for a profile that
-loads the projector, so pi's `read` tool sends an image file (PNG,
-JPEG, GIF, WebP) to the model; with any other profile, pi leaves the
-image out of the request. A request carries an image inline, as a
-`data:` URL; an `http` or `https` image URL fails, because the model
-server sits on networks with no route out and resolves no public name
-([What leaves the machine](privacy.md#what-leaves-the-machine)).
+loads the projector, so pi's `read` tool sends an image file (PNG, JPEG,
+GIF, WebP) to the model; with any other profile, pi leaves the image out
+of the request. A request carries an image inline, as a `data:` URL; an
+`http` or `https` image URL fails, because the model server has no
+network ([What leaves the machine](privacy.md#what-leaves-the-machine)).
 A profile that loads the projector is skipped until the file is
 downloaded; `weights fetch` downloads it with the model file.
 

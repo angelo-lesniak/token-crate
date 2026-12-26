@@ -50,27 +50,25 @@ and the `roles` feature runs a project larger than one context with
 subagents, each on the model you name ([Long projects](docs/projects.md)).
 
 The agent sees one project directory, its root filesystem is read-only,
-and it has no route to the internet unless the session asks for one with
-`--egress` or `--cloud`, always through a proxy of its own: to the hosts
-of the allowlists it names, or with `report` to every public host,
-logged. On cloud models alone, every session has a route out, at least
-to your provider ([Privacy and containment](docs/privacy.md)). The
-container protects the host while the session runs; what the agent
-leaves in the project, `.git` included, is untrusted code that can run
-on your host later ([Keep the agent in its own
-clone](docs/agents.md#keep-the-agent-in-its-own-clone)).
+and its container has no network: it reaches the local model through a
+Unix socket. With `--egress` or `--cloud`, a proxy of its own also
+connects it to the hosts of the allowlists it names, or with `report` to
+every public host, logged. On cloud models alone, every session has a
+route out, at least to your provider ([Privacy and
+containment](docs/privacy.md)). The container protects the host while
+the session runs; what the agent leaves in the project, `.git` included,
+is untrusted code that can run on your host later ([Keep the agent in
+its own clone](docs/agents.md#keep-the-agent-in-its-own-clone)).
 
 ## Start here
 
 Install these host tools:
 
 - Bash, Git, and Python 3.11 or newer (the standard library is enough);
-- [Docker Engine](https://docs.docker.com/engine/install/) 28 or newer
-  with [Compose v2](https://docs.docker.com/compose/install/), or
-  [rootless Podman](https://github.com/podman-container-tools/podman/blob/main/docs/tutorials/rootless_tutorial.md)
-  6 or newer with `crun` and
-  [podman-compose](https://github.com/containers/podman-compose), which
-  `podman compose` must resolve to.
+- [Docker Engine](https://docs.docker.com/engine/install/) 29 or newer,
+  or [rootless
+  Podman](https://github.com/podman-container-tools/podman/blob/main/docs/tutorials/rootless_tutorial.md)
+  6 or newer with `crun`. No Compose tool is needed.
 
 Clone the repository and create the settings file:
 
@@ -226,8 +224,8 @@ agents and skills](docs/agents.md#what-the-container-can-and-cannot-do)
 states what else the container can reach and which files it writes can
 run on your host later.
 
-`bash bin/tokencrate down` removes the containers and networks and keeps
-models, sessions, and images. If a command fails, start with
+`bash bin/tokencrate down` removes the containers and keeps models,
+sessions, and images. If a command fails, start with
 [Troubleshooting](docs/troubleshooting.md).
 
 ## Choose what to do next
@@ -251,15 +249,14 @@ models, sessions, and images. If a command fails, start with
 
 TokenCrate does not run in native Windows containers or on macOS or
 ARM64. Hosts with SELinux in enforcing mode are not supported yet: the
-container mounts carry no SELinux labels, so `doctor` fails on such a
-host and `up` refuses to start. Instead of the NVIDIA GPU, the model
-services can use an AMD GPU, through Vulkan or ROCm, or the CPU
-([Devices](docs/configuration.md#devices)).
-It uses one inference server, llama.cpp's `llama-server`, and runs
-agents only in containers. If you want a desktop application with a
-model catalogue, or a server for several users, other projects are
-simpler. A computer that several people use is not supported
-([Threat model](SECURITY.md#threat-model)).
+host directories are mounted without SELinux labels, so `doctor` fails
+on such a host and `up` refuses to start. Instead of the NVIDIA GPU, the
+model services can use an AMD GPU, through Vulkan or ROCm, or the CPU
+([Devices](docs/configuration.md#devices)). It uses one inference
+server, llama.cpp's `llama-server`, and runs agents only in containers.
+If you want a desktop application with a model catalogue, or a server
+for several users, other projects are simpler. A computer that several
+people use is not supported ([Threat model](SECURITY.md#threat-model)).
 [Validation](docs/validation.md#status) records the environments and
 devices checked.
 

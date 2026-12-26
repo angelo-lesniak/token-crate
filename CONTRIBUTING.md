@@ -1,8 +1,8 @@
 # Contributing
 
-This page is for developers changing TokenCrate. Preserve the shared
-Compose core for Docker and Podman, host-mounted data, the single pin
-file `pins.env`, and the [privacy defaults](docs/privacy.md).
+This page is for developers changing TokenCrate. Preserve the one
+container description for Docker and Podman, host-mounted data, the single
+pin file `pins.env`, and the [privacy defaults](docs/privacy.md).
 
 ## Tools
 
@@ -21,62 +21,19 @@ pip install -r requirements-dev.txt
 
 Keep behavior in the `tokencrate/` package, which uses only the Python
 standard library and targets Python 3.11 (`ruff.toml`); `bin/tokencrate`
-only launches it. The images' shell, JavaScript, and Python (the
-metrics collector) live under `services/` and `config/features/`. Each
-module's docstring says what it does. `compose.yaml` is the base
-Compose file; `engine.compose` adds the overlays under `compose/` for
-the engine, devices, and agent options.
+only launches it. The images' shell, JavaScript, and Python (the metrics
+collector) live under `services/` and `config/features/`. Each module's
+docstring says what it does. `services.py` holds the shape of every
+container, volume, and network (`engine.DOCKER_BRIDGES`), and
+`containers.run_arguments` alone turns a shape into engine arguments.
 
 `session.plan` prepares every agent container start: terminal sessions,
 browser UIs, and the agent check. Add a new start as a caller of
-`stale.sweep`, then of `plan` and its `Launch.build`, `Launch.session`,
-and `Launch.run`, so it inherits the mounts, egress, session proxy,
-keys-file checks, and cleanup. `Settings.storage` in `env.py` is the
-shared list of host paths; `doctor` and `runtime` iterate it instead of
-naming directories.
-
-## Freeze below the seam
-
-The seam separates what both engines share (the CLI, manifests, image
-builds, the Squid policy, and the allowlist grammar) from the plumbing
-each engine builds below it. Add no container, network, published port,
-kind of mount, or start flag until the Docker socket spike is decided. A
-start flag is a flag of `up`, `agent`, `ui`, or `smoke` that changes what
-is built below the seam, such as `--publish` or `--egress`; a flag that
-changes nothing there is work above the seam. The spike tests whether
-Docker sessions can reach their services through sockets instead of
-networks; it is decided when it passes, or when the Docker backend keeps
-the networks of [Networks](docs/privacy.md#networks). Then this section
-is removed.
-
-The plumbing below the seam is being rewritten: first into a shared core
-and one backend per engine with no behavior change, then the Podman
-backend to `pasta --splice-only`, then the Docker spike. A change below
-the seam meanwhile is built on the old plumbing and again on the new, and
-adds rules while they are being replaced.
-
-Bug and security fixes, pin updates, documentation, and all work above
-the seam stay open: profiles, weights, skills, the stats page, and CLI
-reports.
-
-The baseline is what the tree starts:
-
-- containers: the services of `compose.yaml` and the overlays in
-  `compose/`, which `session.plan` starts for sessions and UIs;
-- networks: [Networks](docs/privacy.md#networks) and the `networks:`
-  block of `compose.yaml`;
-- published ports: [Ports](docs/configuration.md#ports);
-- mounts: the `volumes:` of the Compose files and [Storage
-  layout](docs/configuration.md#storage-layout), including the session's
-  copies of its cloud key lines and its Git token lines, each a
-  read-only single-file mount into its agent or UI container
-  (`keyfiles.mount_arguments`);
-- start flags: the options of [`up`](docs/cli.md#up),
-  [`agent`](docs/cli.md#agent), [`ui`](docs/cli.md#ui), and
-  [`smoke`](docs/cli.md#smoke).
-
-A third key copy, or a credential forwarder that gives a session a
-credential without a copy, waits until the spike is decided.
+`legacy.refuse` and `stale.sweep`, then of `plan` and its
+`Launch.build`, `Launch.helpers`, and `Launch.run`, so it inherits the
+mounts, sockets, egress, keys-file checks, and cleanup.
+`Settings.storage` in `env.py` is the shared list of host paths;
+`doctor` and `runtime` iterate it instead of naming directories.
 
 ## Tests
 
@@ -84,36 +41,41 @@ credential without a copy, waits until the spike is decided.
 bash tests/static.sh
 ```
 
-Run the static gate after every change. It needs no container engine
-and no model, takes about a minute, and
-[`tests/static.sh`](tests/static.sh) lists its checks. A missing optional
-tool prints a `SKIPPED:` line and the gate still passes;
-`TOKENCRATE_STATIC_STRICT=1`, as in CI, makes any skip a failure. CI runs
-the gate on a clean checkout, so a check must not depend on local build
-artifacts. CI also lints the Dockerfiles with hadolint;
-`.github/workflows/static.yml` pins it, ripgrep, and the actions.
+Run the static gate after every change. It needs no container engine and
+no model, takes about a minute, and [`tests/static.sh`](tests/static.sh)
+lists its checks. A missing optional tool prints a `SKIPPED:` line and
+the gate still passes; `TOKENCRATE_STATIC_STRICT=1`, as in CI, makes any
+skip a failure. CI runs the gate on a clean checkout, so a check must
+not depend on local build artifacts. CI also lints the Dockerfiles with
+hadolint; `.github/workflows/static.yml` pins it, ripgrep, and the
+actions.
 
 ```bash
 python3 tests/integration.py
 ```
 
 Run the integration checks after changing the package, images, chat
-template, agents, or Compose files;
-[`tests/integration.py`](tests/integration.py) lists the checks and what
-they need. They take over this checkout's Compose project: `up` replaces
-running containers and cleanup stops them with `down`. CI runs them on
-Docker Engine weekly and for changes to the paths in
-`.github/workflows/integration.yml`. That workflow's `integration
-(podman)` job runs `up` on the CPU fixture, `smoke --agent pi`,
-[`tests/egress_filter.py`](tests/egress_filter.py),
+template, or agents; [`tests/integration.py`](tests/integration.py)
+lists the checks and what they need. They take over the containers of
+this checkout's `COMPOSE_PROJECT_NAME`: `up` replaces running ones and
+cleanup stops them with `down`. CI runs them on Docker Engine weekly and
+for changes to the paths in `.github/workflows/integration.yml`. That
+workflow's `integration (podman)` job runs `up` on the CPU fixture,
+`smoke --agent pi`, [`tests/egress_filter.py`](tests/egress_filter.py),
 [`tests/engine_contract.py`](tests/engine_contract.py),
 [`tests/egress_learn.py`](tests/egress_learn.py),
 [`tests/egress_summary.py`](tests/egress_summary.py), and
 [`tests/egress_git_token.py`](tests/egress_git_token.py) with rootless
-Podman in the `quay.io/podman/stable` image, which the job pins, and the
-podman-compose version of `requirements-dev.txt`.
+Podman in the `quay.io/podman/stable` image, which the job pins.
 
 [Validation](docs/validation.md) holds the host acceptance procedures.
+
+`tests/fixtures/run-golden` holds the engine arguments of every kind of
+container. After an intended change, rewrite them and review the diff:
+
+```bash
+TOKENCRATE_UPDATE_GOLDEN=1 python3 -m unittest tests.test_services
+```
 
 ## Documentation changes
 
@@ -140,9 +102,9 @@ elsewhere:
   the permission model of an agent container, except its network part.
 - `docs/projects.md`: `work/`, `/project`, the work extension, and
   models per role.
-- `docs/privacy.md`: the network layout, the forwarders, published
-  ports, the session proxy, the metrics directory, the allowlists, and
-  their limits.
+- `docs/privacy.md`: what a session reaches, the networks, the
+  forwarder, published ports, the session proxy, the metrics directory,
+  the allowlists, and their limits.
 - `docs/validation.md#status`: the only statement of what is validated;
   a validated claim needs a date there. Findings go to the page that owns
   the fact.
@@ -170,11 +132,10 @@ other key name, and a tag or digest without its partner.
 1. Write it in `pins.env` as a plain value (no quotes, no whitespace);
    [Upgrade a pin](docs/configuration.md#upgrade-a-pin) says where to
    look up a pin without a resolver.
-2. For a pin an image build uses, add it to the service's `args:` block in
-   `compose.yaml`, or in the device overlay that builds with it, without a
-   fallback, and as a Dockerfile `ARG` without a default, so that
-   `pins.env` stays the only place the value lives; a contract test checks
-   this.
+2. For a pin an image build uses, add it to the image's function in
+   `tokencrate/images.py` and as a Dockerfile `ARG` without a default, so
+   that `pins.env` stays the only place the value lives; tests check
+   both.
 3. For a pin `pins check` should resolve, add one `RESOLVERS` entry keyed
    by its component name in `tokencrate/checkpins.py` and a case in
    `tests/test_checkpins.py`.
@@ -272,11 +233,11 @@ against its reason.
   how far a start reaches. Reconsider if pi takes one of these flag
   names.
 - **Features select pi's tools at build time.** The image is the
-  reviewed artifact and the container has no route out, so a new
-  toolchain is a manifest in the existing step vocabulary
-  ([Features](docs/features.md)). Reconsider if pi drops
-  local-directory packages or a feature needs a new kind of step; extend
-  the vocabulary before adding an image stage.
+  reviewed artifact and the container has no network, so a new toolchain
+  is a manifest in the existing step vocabulary
+  ([Features](docs/features.md)). Reconsider if pi drops local-directory
+  packages or a feature needs a new kind of step; extend the vocabulary
+  before adding an image stage.
 - **Shared pi configuration across features.** Features add to `PATH`,
   the tools note, pi-lens's configuration, and the package list; pi
   settings stay the same, so the model sees one tool vocabulary.
@@ -336,9 +297,9 @@ against its reason.
   Reconsider if a non-blocking done check costs less than the wait.
 - **A browser UI is built into the pi image like a feature.** It runs in
   a pi container with the selected features, and a separate forwarder
-  publishes its port because Docker cannot publish a container attached
-  only to internal networks ([Forwarder](docs/privacy.md#forwarder)).
-  Reconsider if Docker publishes ports from internal networks or a UI
+  publishes its port, because a container without a network publishes
+  none, and checks the `Host` and `Origin` of each request
+  ([Forwarder](docs/privacy.md#forwarder)). Reconsider if a UI
   authenticates and checks origins itself.
 - **A UI has its own catalogue.** `config/uis` is apart from
   `config/features` because a UI has its own command, containers, port,
@@ -347,51 +308,65 @@ against its reason.
 - **The browser UI is agegr's pi-web.** It has the largest community of
   the pi UIs; its exact pi pin holds back `PI_VERSION`. Reconsider if
   pi-web lags pi releases by weeks or pi ships its own browser UI.
-- **Every terminal session on a network of its own, beside a session
-  proxy of its own; browser UIs share `ui`.** No terminal session
-  reaches another, so none uses another's listeners or route out, and
-  the proxy relays the model and the judge, so none shares a network
-  with them. The proxy shares its network with its one session and that
-  session's port forwarder, so it needs no token. A session costs one
-  more container, which held about 100 MB of memory in a long session.
-  UIs share `ui` with their forwarders, the model, and the judge, so a
-  UI with a route out gives every other running UI one
-  ([Networks](docs/privacy.md#networks)). Reconsider if a session
-  network fails on either engine, if a proxy per session costs more
-  memory than the sessions run at once can spare, or if UIs must be
-  isolated from each other.
-- **A published port goes through a plain TCP forwarder of its own.**
-  Docker publishes no port of a container that sits only on internal
-  networks, and one forwarder serves both engines. Plain TCP carries any
-  protocol, at the price of no `Host` check ([Published
-  ports](docs/privacy.md#published-ports)). The forwarder joins one
-  network of its target, the session network, or `ui` for an offline
-  browser UI, and routes nothing: that network then holds one more
-  container with a route out. It listens on all its addresses, because
-  rootless Podman 6.2 delivers a published connection to either of them.
-  Reconsider if Docker publishes ports from internal networks, if a
-  published app needs a `Host` check, or if a session must not share its
-  network with a container that has a route out.
-- **The model services sit on internal networks alone, each behind a
-  forwarder.** llama-server downloads an image URL that a chat request
-  names, and no option turns that off, so the containers that receive
-  every conversation get no route out. Docker publishes no port of a
-  container on internal networks alone, so `llama-forward` and
-  `judge-forward` (`compose.yaml`) carry their requests from the default
-  network ([Networks](docs/privacy.md#networks)). Reconsider if
-  llama-server gets an option that turns URL downloads off, or if a
-  forwarder slows or breaks long requests.
-- **Sessions and UIs start with `compose run`, under fixed names.** One
-  Compose core carries the hardening, mounts, keys file, and session
-  overlays for every container. Reconsider if a provider stops honoring
-  `run --name` or `--service-ports`.
+- **Containers start with `<engine> run`, from one description in
+  Python.** `services.py` describes each container once for both engines,
+  and a golden test shows its arguments. A Compose file would add a
+  second tool to install, two implementations that read the same file
+  differently, and an overlay per option. Reconsider if a third engine or
+  an orchestrator must start the containers.
+- **No session, browser UI, or model service has a network.** They meet
+  through Unix sockets in volumes that only the containers of one
+  connection mount, so there is no address to filter, no session reaches
+  another, and a UI with a route out gives none to the others ([What a
+  session reaches](docs/privacy.md#what-a-session-reaches)). llama-server
+  downloads an image URL that a chat request names, and no option turns
+  that off; without a network the download fails. `navigator.onLine` is
+  `false` in a session's browsers, which is accepted. Reconsider if a
+  session needs a protocol the sockets do not carry, such as UDP.
+- **A shim inside the session serves its sockets on the loopback.**
+  `services/agents/shim.js` gives every client an ordinary TCP address;
+  the entrypoint restarts it when it ends. A sidecar that shares the
+  session's network namespace would show the host's `/sys` to the
+  session on rootless Podman. The shim is a Node process per session,
+  about 30 MB of memory while the session is offline (measured on
+  Docker). Reconsider if its memory limits how many sessions run at
+  once.
+- **Session ports 4201, 4202, and 3128 are TokenCrate's.** The model and
+  the judge avoid 8080 and 8081, which a project's own server often uses.
+  Reconsider if a common tool needs one of the three.
+- **Sockets live in tmpfs volumes of the engine, not in host
+  directories.** No host path has to be created, secured, or cleaned, a
+  socket file does not outlive its containers, and the engine refuses to
+  remove a volume in use. Reconsider if a host process must connect to a
+  socket.
+- **A host port is published by a container that does nothing else.** It
+  holds the model's socket volume, or one session's, read-only, and
+  forwards plain TCP, which carries any protocol at the price of no
+  `Host` check on a session's ports ([Published
+  ports](docs/privacy.md#published-ports)). Reconsider if a published app
+  needs a `Host` check.
+- **On Docker, publishers and session proxies sit on two bridges of
+  their own.** The default bridge lets its containers reach each other;
+  these two do not, and the publishers' bridge has no route to the
+  internet ([Networks](docs/privacy.md#networks)). On Podman, `pasta`
+  gives each container a network namespace of its own. Reconsider if a
+  Docker release publishes ports without a bridge.
+- **A Podman session gets no `pasta` network.** `pasta` can forward
+  chosen host ports into a session and nothing else, with less memory
+  than a shim. It would be a second plumbing beside Docker's, needs a
+  newer `passt` than Debian 13 and Ubuntu 24.04 ship, and a host port
+  that another session reuses reaches that session's proxy. Reconsider
+  if Docker gains the same network mode.
+- **SELinux hosts are refused, and only the socket volumes carry a
+  label.** Labelling the project, the weights, and the configuration
+  would rewrite the labels of the user's files. Reconsider for a setting
+  by which the user consents to it, tested on an enforcing host.
 - **One agent, pi.** pi with `coding` and the opt-in `roles`, `guard`,
   and `mcp` features covers the tools expected to pay off on a local
   model, and every further agent needs its own image, pin, model-list
-  dialect, entrypoint branch, Compose service, and validation. pi reads
-  no provider settings from project `.env` files, which `--cloud`
-  relies on.
-  Reconsider if GPU results show another agent doing better than pi
+  dialect, entrypoint branch, mounts, and validation. pi reads no
+  provider settings from project `.env` files, which `--cloud` relies
+  on. Reconsider if GPU results show another agent doing better than pi
   with those features; it must also be lockfile-pinned and read no
   provider settings from the project.
 - **`coding`, `refs`, and `metrics` are the default features.** `coding`
@@ -452,35 +427,26 @@ against its reason.
   project ([Stacks](docs/features.md#stacks)). Reconsider if starts
   often need a stack plus one more feature or skill.
 - **Filtered egress is a Squid forward proxy per session, the session's
-  only route out.** The agent container stays on internal networks, so a
-  client that ignores the proxy settings gets no connection instead of a
-  bypass; the proxy has no denylist mode ([Session
+  only route out.** The agent container has no network, so a client that
+  ignores the proxy settings gets no connection instead of a bypass; the
+  proxy has no denylist mode ([Session
   proxy](docs/privacy.md#session-proxy)). The proxy never terminates
   TLS: interception needs a CA per session that every toolchain in the
   image trusts, and breaks tools that pin certificates, so everything
-  that needs it is a non-goal ([Egress](docs/privacy.md#egress)). The
-  same proxy relays the model and the judge to every terminal session,
-  offline ones included, so none shares a network with them; a
-  session of nearly two hours that reached 144K tokens of context ran
-  through the relay with no request error and no measurable added delay.
-  No value bypasses the proxy: `report` is the widest, and SSH remotes,
+  that needs it is a non-goal ([Egress](docs/privacy.md#egress)). No
+  value bypasses the proxy: `report` is the widest, and SSH remotes,
   other ports, UDP, the LAN, and host services stay on the host. Git
   over HTTPS is a supported session path: a session whose allowlists
   admit a forge host gets a copy of that host's line of the Git tokens
   file, beside the cloud keys file rather than in it, and Git reads it
   through a credential helper, never the environment ([Git over
-  HTTPS](docs/agents.md#git-over-https)). A
-  container with a route of its own would sit on the default network,
-  whose gateway on Docker is the host, would need the model and the
-  judge pinned by address, and on rootless Podman could send UDP into
-  every internal network (netavark 2.1.0 adds no isolation rule for an
-  internal bridge). Squid has the largest community of the forward
-  proxies considered; its image is Debian's package on the agent's base
-  image, because a default rootless Podman cannot pull the prebuilt one.
-  Reconsider when a credential forwarder is needed, when Squid loses a
-  behavior `squid.conf` relies on, when the relay slows or breaks long
-  requests, or when work the host does now (an SSH remote, UDP, the LAN)
-  must run in a session.
+  HTTPS](docs/agents.md#git-over-https)). Squid has the largest
+  community of the forward proxies considered; its image is Debian's
+  package on the agent's base image, because a default rootless Podman
+  cannot pull the prebuilt one. Reconsider when a credential forwarder
+  is needed, when Squid loses a behavior `squid.conf` relies on, or when
+  work the host does now (an SSH remote, UDP, the LAN) must run in a
+  session.
 - **`--cloud` takes an `--egress` value and has no default.** A bare
   `--cloud` is refused: the allowlists decide where the session connects
   and which lines of the keys file it gets ([Cloud
@@ -509,11 +475,9 @@ against its reason.
   provider when its key variable is set; an entry would duplicate the
   bundle and add a base URL to pin. Reconsider if a pi version drops
   its bundled catalogues.
-- **Required Compose settings have no fallback.** Required settings and
-  the derived values use `${VAR:?}` in the Compose files, so an empty
-  value fails the Compose call naming the variable and no second default
-  can disagree with `.env.example`. Reconsider if a setting gains a second reader that
-  can disagree with Compose about its default.
+- **Every setting has one default, in `.env.example`.** The code holds no
+  second one that could disagree, and a key left out of `.env` takes it.
+  Reconsider if a setting needs a default that depends on the host.
 - **The stats history comes from a collector inside the llama
   container.** With `LLM_DASHBOARD`, it reads the router on the
   container's loopback and appends day files that `stats --serve` reads,
