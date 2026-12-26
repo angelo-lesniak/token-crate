@@ -78,7 +78,8 @@ No run covers:
   model server: that a profile switched away from stays unloaded while
   the collector samples;
 - the metrics collector on `amd`;
-- the judge's advice in a session longer than one small edit;
+- the judge's advice on repeated failures, and any of its advice in a
+  session longer than one small edit;
 - the judge service beside a profile that leaves it no room: a request
   for such a profile while the judge runs;
 - answer quality, refusals included: what three bits cost the 27B on

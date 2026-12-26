@@ -5,7 +5,7 @@ weights = "qwen3.8-27b-ud-q6-k-xl"
 # The weights are about 7 GiB larger than Q4's, so the slot is 96K where
 # Q4 fits two 128K ones. With llama.cpp b13709 on an RTX 5090 beside a
 # desktop that holds 1.1 GiB, 29.9 GiB of the card are in use after an
-# image request and a bench, the projector included (30,660 MiB at most),
+# image request and a bench, the projector included (30,698 MiB at most),
 # and 1.4 GiB are free. With b12826, one 104K slot left 1,555 MiB, barely
 # above the 1.5 GiB margin.
 [server]

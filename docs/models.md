@@ -338,8 +338,10 @@ integrated.
    model](#add-a-model), step 3.
 4. Set `vram_gib` to what `nvidia-smi` shows in use on the card after
    `smoke` and, when the profile loads a projector, one chat request with an
-   image, plus 1.5 GiB, rounded up to a whole GiB, as the shipped profiles
-   do, write it in the description, and attach the reports to the change. On
+   image, plus 1.5 GiB, rounded up to a whole GiB, write it in the
+   description, and attach the reports to the change. The shipped
+   profiles count 0.6 GiB for the desktop: subtract what yours holds
+   above that before the start. On
    an AMD GPU, read the bytes in use from `mem_info_vram_used` in
    `/sys/class/drm/renderD<N>/device/`, and on an integrated GPU add
    `mem_info_gtt_used`.
