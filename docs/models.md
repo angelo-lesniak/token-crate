@@ -63,10 +63,10 @@ in that memory: `[29G]` of GPU memory, `[29G+96G]` with system memory.
 | `gpt-oss-20b-igpu-32k` | 32K | 1 | 15 GiB | ~8 / ~7 | not measured | testing `LLM_DEVICE=amd` on an integrated GPU; chat and `bench`, not agent work |
 | `qwen3.8-27b-q4-uncensored-mtp-160k` | 160K | 1 | 27 GiB | ~150 / ~160 | ~70 | the 160K profile, [uncensored](#uncensored-profiles) |
 | `qwen3.8-27b-q4-uncensored-mtp-256k` | 256K | 1 | 31 GiB | ~150 / ~160 | not measured | a single agent, uncensored |
-| `glm-5.3-flash-q2-128k` | 128K | 1 | 30 GiB and 96 GiB RAM | ~10 / ~20 | ~20 | the [96 GB RAM tier](#the-96-gb-ram-tier) |
+| `glm-5.3-flash-q2-128k` | 128K | 1 | 32 GiB and 96 GiB RAM | ~10 / ~20 | ~20 | the [96 GB RAM tier](#the-96-gb-ram-tier) |
 | `glm-5.3-flash-q2-uncensored-64k` | 64K | 1 | 30 GiB and 96 GiB RAM | not measured | not measured | uncensored, no memory margin; waits behind the [build gate](#build-gate) |
-| `qwen3.8-flash-next-q4-128k` | 128K | 1 | 29 GiB and 96 GiB RAM | ~30 / ~30 | ~30 | the 96 GB RAM tier |
-| `qwen3.8-flash-next-q4-uncensored-128k` | 128K | 1 | 29 GiB and 96 GiB RAM | ~30 / ~30 | not measured | the 96 GB RAM tier, uncensored |
+| `qwen3.8-flash-next-q4-128k` | 128K | 1 | 29 GiB and 96 GiB RAM | ~40 / ~40 | ~30 | the 96 GB RAM tier |
+| `qwen3.8-flash-next-q4-uncensored-128k` | 128K | 1 | 29 GiB and 96 GiB RAM | ~40 / ~40 | not measured | the 96 GB RAM tier, uncensored |
 
 The memory and the speeds were measured with CUDA on an RTX 5090, except
 those of `gpt-oss-20b-igpu-32k`, measured through Vulkan on a Radeon 610M.
@@ -185,7 +185,9 @@ descriptions carry the word "uncensored" and the method.
 
 Qwen3.8-Flash-Next and GLM-5.3-Flash keep most of their expert weights
 in system memory (`n_cpu_moe`) and the rest on the card, so their
-profiles need a host with 96 GB of RAM besides a 32 GB card.
+profiles need a host with 96 GB of RAM besides a 32 GB card. GLM needs
+about 80 GiB of it available: with 72 GiB available,
+it answered a 6,000-token prompt at about 5 tokens per second.
 
 The weights in system memory are memory-mapped, so the host counts them
 as page cache, not as used memory. The first Flash-Next request after a
