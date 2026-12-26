@@ -259,4 +259,6 @@ image you have is not rebuilt for them.
    the changed pins and remove obsolete skills; until then, a start
    warns about each selected skill that is not at its pin.
 4. Run `down`, then `up`, which rebuilds each image whose inputs
-   changed.
+   changed. Its warning about a weights file that is not the pinned
+   version says how to update it; the download is as large as the file,
+   and the one you have keeps working until then.

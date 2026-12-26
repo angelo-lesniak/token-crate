@@ -16,6 +16,7 @@ from unittest import mock
 
 from tests.support import shipped
 from tokencrate import PROJECT_ROOT, TokenCrateError, agentmodels, files, models, profiles, services
+from tokencrate.models import library
 
 CONFIG = PROJECT_ROOT / "config"
 GPT_OSS_20B_WEIGHTS = "ggml-org/gpt-oss-20b-GGUF/gpt-oss-20b-MXFP4.gguf"
@@ -125,7 +126,8 @@ class ProfileTests(unittest.TestCase):
         check = overrides.pop("check", False)
         arguments.update(overrides)
         configuration = profiles.load(config_dir, pinned_build)
-        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        # The stand-in files above are outdated by their size.
+        with contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
             if check:
                 rendered = profiles.validate(configuration, default_profile=arguments["default_profile"])
             else:
@@ -309,6 +311,44 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(profiles.rendered_model_ids(output), set(GPT_OSS_PROFILES))
         pi_models = read_json(output / "agents" / "pi" / "models.json")
         self.assertEqual([model["id"] for model in pi_models["providers"]["tokencrate"]["models"]], GPT_OSS_PROFILES)
+
+    def test_a_render_names_each_outdated_file_once_and_reads_no_model_file(self):
+        workdir = self.workdir()
+        weights = self.weights_catalog["gpt-oss-20b-mxfp4"]
+        pinned = weights.main
+        path = workdir / pinned.destination
+        path.parent.mkdir(parents=True)
+
+        def warnings(size: int, sha256: str = "", *, touched: bool = False) -> str:
+            """What a render says about a file of this size, with a stamp of this checksum."""
+            path.unlink(missing_ok=True)
+            library.stamp_path(path).unlink(missing_ok=True)
+            path.touch()
+            os.truncate(path, size)
+            path.chmod(0)  # Opening it fails.
+            if sha256:
+                library.write_stamp(path, sha256)
+            if touched:
+                os.utime(path, (1, 1))
+            configuration = profiles.load(CONFIG, 10920)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                rendered = profiles.render(
+                    configuration, output_dir=workdir / "build", models_root=workdir, default_profile=""
+                )
+            self.assertEqual([item.profile.name for item in rendered if item.loadable], GPT_OSS_PROFILES)
+            return stderr.getvalue()
+
+        outdated = (
+            f"TokenCrate: {path} is not the pinned version, probably an earlier one; it is still served. To update, "
+            "move it aside, run: bash bin/tokencrate weights fetch gpt-oss-20b-mxfp4 "
+            f"({pinned.size / 1e9:.1f} GB), then down and up\n"
+        )
+        self.assertEqual(warnings(pinned.size, "0" * 64), outdated)
+        self.assertEqual(warnings(pinned.size, pinned.sha256), "")
+        self.assertEqual(warnings(pinned.size), "")
+        # A stamp left behind by the file that was here before says nothing.
+        self.assertEqual(warnings(pinned.size, "0" * 64, touched=True), "")
+        self.assertEqual(warnings(pinned.size - 1), outdated)
 
     def test_a_profile_loads_its_weights_projector_unless_it_opts_out(self):
         gpt = PROFILE_HEAD.replace('weights = "qwen3.8-27b-ud-q4-k-xl"', 'weights = "gpt-oss-20b-mxfp4"')

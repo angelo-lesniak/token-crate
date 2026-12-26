@@ -18,7 +18,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import TokenCrateError, models
+from . import TokenCrateError, models, warn
 from .agentmodels import AGENT_THINKING_LEVELS, pi_models_json
 from .files import write_atomic
 from .names import PROFILE_NAME_RE, load_catalog, read_toml
@@ -420,6 +420,20 @@ def missing_files(files, models_root: Path | None) -> list[str]:
     ]
 
 
+def warn_outdated(files, models_root: Path) -> None:
+    """Name each present file of another version than its manifest pins,
+    from pairs of a weights name and a file; the old file is served on."""
+    by_destination = {model_file.destination: (weights, model_file) for weights, model_file in files}
+    for weights, model_file in by_destination.values():
+        path = models_root / model_file.destination
+        if models.is_outdated(path, model_file):
+            warn(
+                f"{path} is not the pinned version, probably an earlier one; it is still served. To update, move it "
+                f"aside, run: bash bin/tokencrate weights fetch {weights} ({model_file.size / 1_000_000_000:.1f} GB), "
+                "then down and up"
+            )
+
+
 def build_config(rendered: list[RenderedProfile], weights_catalog: dict, default_profile: str) -> str:
     """The text of models.ini: the shared [*] section, then one section per
     loadable profile; the default profile loads at start."""
@@ -492,7 +506,8 @@ def render(
     configuration: Configuration, *, output_dir: Path, models_root: Path, default_profile: str
 ) -> list[RenderedProfile]:
     """Write models.ini and pi's model list for every profile whose
-    model files are present below models_root, and name those profiles."""
+    model files are present below models_root, and name those profiles and
+    their outdated files."""
     rendered, config = evaluate(configuration, default_profile, models_root)
     models_list = agent_models(rendered)
     write_atomic(output_dir / CONFIG_FILE_NAME, config)
@@ -504,6 +519,15 @@ def render(
             f"{others} more wait for a download of their weights or a newer llama.cpp build "
             "(bash bin/tokencrate profiles list)."
         )
+    warn_outdated(
+        (
+            (item.profile.weights, model_file)
+            for item in rendered
+            if item.loadable
+            for model_file in profile_files(item.profile, configuration.weights_catalog[item.profile.weights])
+        ),
+        models_root,
+    )
     return rendered
 
 

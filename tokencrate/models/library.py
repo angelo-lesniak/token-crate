@@ -101,6 +101,17 @@ def is_stamped(path: Path, path_stat: os.stat_result, expected: ModelFile) -> bo
     return read_stamp(path) == stamp_of(path_stat, expected.sha256)
 
 
+def is_outdated(path: Path, expected: ModelFile) -> bool:
+    """Whether a present file is visibly not the pinned one: by its size, or
+    by the checksum in its stamp, which counts only while it describes this
+    file. Nothing is hashed, so equal size without a stamp says nothing."""
+    path_stat = path.stat()
+    if path_stat.st_size != expected.size:
+        return True
+    stamp, pinned = read_stamp(path), stamp_of(path_stat, expected.sha256)
+    return isinstance(stamp, dict) and stamp != pinned and stamp | {"sha256": expected.sha256} == pinned
+
+
 def file_state(path: Path, expected: ModelFile, *, verify: bool = False) -> str:
     """Classify the file at a destination.
 

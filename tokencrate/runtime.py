@@ -136,18 +136,15 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         raise TokenCrateError(
             "LLM_JUDGE_SERVER needs LLM_DEFAULT_PROFILE, the profile doctor and up keep room for the judge beside"
         )
-    if settings.judge_server and profiles.missing_files(
-        [
-            model_file
-            for model_file in configuration.weights_catalog[JUDGE_WEIGHTS].files
-            if model_file.role != "mmproj"
-        ],
-        weights_directory(settings),
-    ):
-        raise TokenCrateError(
-            f"LLM_JUDGE_SERVER needs the weights {JUDGE_WEIGHTS} "
-            f"(run: bash bin/tokencrate weights fetch {JUDGE_WEIGHTS}, or set LLM_JUDGE_SERVER=false)"
-        )
+    if settings.judge_server:
+        weights = configuration.weights_catalog[JUDGE_WEIGHTS]
+        files = [model_file for model_file in weights.files if model_file.role != "mmproj"]
+        if profiles.missing_files(files, weights_directory(settings)):
+            raise TokenCrateError(
+                f"LLM_JUDGE_SERVER needs the weights {JUDGE_WEIGHTS} "
+                f"(run: bash bin/tokencrate weights fetch {JUDGE_WEIGHTS}, or set LLM_JUDGE_SERVER=false)"
+            )
+        profiles.warn_outdated([(JUDGE_WEIGHTS, model_file) for model_file in files], weights_directory(settings))
     rendered = render(settings, configuration)
     default_profile = settings.default_profile
     if default_profile and default_profile not in {item.profile.name for item in rendered if item.loadable}:

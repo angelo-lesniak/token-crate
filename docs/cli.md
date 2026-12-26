@@ -587,7 +587,9 @@ one state per file. A file is read in full once, and its checksum match
 is recorded in a `<file>.tokencrate-verified` stamp beside it; later
 runs of `status`, `fetch`, and `up --weights` trust the stamp while
 the file's size and modification time are unchanged. `status --verify`
-re-reads every present file and rewrites the stamps.
+re-reads every present file and rewrites the stamps. `up` reads no model
+file; it warns about one whose size or stamp is not the pinned one, and
+serves it.
 
 `draft` prints a manifest for one Hugging Face GGUF file, pinned to the
 repository's current commit, with `TODO` markers for the fields the Hub

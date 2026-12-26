@@ -12,7 +12,9 @@ model_card = "https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/blob/38bb39
 # is byte for byte the 27B's (9,993 characters, the same digest), so the
 # shipped patched template applies. None of the four files carries an MTP
 # layer (no nextn tensor and no nextn_predict_layers key), so they cannot
-# draft.
+# draft. The repository's newer files of this quantization, "UD 3.1" at commit
+# f5d175de2cf7, hold the same tensors bit for bit and are only split
+# differently, so moving the pin would cost a download and change nothing.
 mtp = false
 chat_template_file = "qwen3.8-27b-agent.jinja"
 

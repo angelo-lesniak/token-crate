@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from .download import fetch, status
 from .drafts import draft
-from .library import model_download_lock
+from .library import is_outdated, model_download_lock
 from .manifest import UNRELEASED_BUILD, License, ModelFile, Weights, catalog, merged_files, read_manifest
 
 __all__ = [
@@ -27,6 +27,7 @@ __all__ = [
     "catalog",
     "draft",
     "fetch",
+    "is_outdated",
     "merged_files",
     "model_download_lock",
     "read_manifest",

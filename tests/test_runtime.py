@@ -651,8 +651,11 @@ class StackTests(unittest.TestCase):
                 self.up(LLM_JUDGE_SERVER="true", weights=weights, **overrides)
         self.assertEqual((self.trace, self.started()), ([], []))
         # On another device than the model's it takes nothing of its memory.
-        self.up(LLM_DEVICE="nvidia", LLM_DEFAULT_PROFILE="", LLM_JUDGE_SERVER="true", LLM_JUDGE_DEVICE="cpu")
+        # The stand-in weights are empty, which is named and starts nonetheless.
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.up(LLM_DEVICE="nvidia", LLM_DEFAULT_PROFILE="", LLM_JUDGE_SERVER="true", LLM_JUDGE_DEVICE="cpu")
         self.assertEqual(self.started()[-1], "tokencrate-judge")
+        self.assertRegex(stderr.getvalue(), r"\.gguf is not the pinned version, .* weights fetch kev-4b-q4-k-m \(")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 schema = 1
 description = "Qwen3.8-27B, Unsloth UD-Q3_K_XL (13.1 GB) with MTP heads: the 27B for a 16 GB card"
 upstream_model = "Qwen/Qwen3.8-27B"
-model_card = "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/blob/4ca720788d1e01f1bff70c033e0d0028fd02e502/README.md"
+model_card = "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/blob/4af51b3542f775b0a8e4b310bfb3f17e01c306c9/README.md"
 # The same file layout as the UD-Q4_K_XL weights at three bits: block 64 carries
 # the nextn (MTP) tensors, and the GGUF declares nextn_predict_layers = 1.
 mtp = true
@@ -16,7 +16,7 @@ url = "https://huggingface.co/Qwen/Qwen3.8-27B/blob/1d4bf0f2ff6012fd82039f2fa527
 [[file]]
 role = "main"
 repository = "unsloth/Qwen3.8-27B-GGUF"
-revision = "4ca720788d1e01f1bff70c033e0d0028fd02e502"
+revision = "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
 source = "Qwen3.8-27B-UD-Q3_K_XL.gguf"
 size = 13146393504
-sha256 = "8c2a45ff85e7674ca185ec8eb6cdeab0e617ed9d8018caed0b64380eb2a67a5e"
+sha256 = "7b20f0679da6f5c6ec7971e241630f44fe1e123e5c99bfea90c433268b355723"

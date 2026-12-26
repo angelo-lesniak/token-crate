@@ -57,7 +57,7 @@ in that memory: `[29G]` of GPU memory, `[29G+96G]` with system memory.
 | `qwen3.8-27b-q4-mtp-3x56k` | 168K total, 56K per slot | 3 | 27 GiB | ~170 / ~150 | not measured | three clients beside the judge service on the card, without vision |
 | `qwen3.8-27b-q4-mtp-f16kv-160k` | 160K | 1 | 32 GiB | ~170 / ~160 | not measured | an unquantized KV cache, for long documents and tool calls |
 | `qwen3.8-27b-q6-mtp-96k` | 96K | 1 | 32 GiB | ~120 / ~110 | not measured | the larger Q6 quantization |
-| `qwen3.8-27b-q3-32k` | 32K | 1 | 15 GiB | ~90 / ~90 | ~80 | smaller cards with the 27B; answer quality is not measured |
+| `qwen3.8-27b-q3-32k` | 32K | 1 | 15 GiB | ~90 / ~90 | ~80 | smaller cards with the 27B; quality on agent work is not measured |
 | `gpt-oss-20b-2x128k` | 256K total, 128K per slot | 2 | 23 GiB | ~360 / ~330 | ~170 | fast chat and a tool-calling fallback |
 | `gpt-oss-20b-32k` | 32K | 1 | 15 GiB | ~360 / ~330 | ~230 | [smaller cards](#write-a-profile-for-another-card) |
 | `gpt-oss-20b-igpu-32k` | 32K | 1 | 15 GiB | ~8 / ~7 | not measured | testing `LLM_DEVICE=amd` on an integrated GPU; chat and `bench`, not agent work |
