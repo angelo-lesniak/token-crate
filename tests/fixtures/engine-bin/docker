@@ -1,50 +1,66 @@
 #!/usr/bin/env python3
-"""Fake container engine for the CLI tests. Answers the probes the wrapper
-makes and records every `compose` invocation on stdout so tests can check the
-routing; no container ever runs. Behaves as `podman` or `docker` from its
-own file name. Controls (environment variables):
-  FAKE_ENGINE_LLAMA_RUNNING=true    `ps` lists one running llama container and its forwarder (10.89.0.3 on the
-                                    default network)
-  FAKE_ENGINE_UI=<name>           `ps` lists that UI's pair (FAKE_ENGINE_UI_PORT its published port)
-  FAKE_ENGINE_CONFIG_SHA256=<digest>  `inspect` reports this config label (default: rendered digest, or empty if absent)
-  FAKE_ENGINE_STATE=<status>        `inspect` reports this .State.Status
-  FAKE_ENGINE_EXEC_STATUS=<n>       `exec` exits with this status after its trace (an `exec` of getent
-                                    answers as a model service on internal networks alone)
-  FAKE_ENGINE_NETWORK=<json>        `network inspect` prints this document (FAKE_ENGINE_NETWORK_<NAME> for one network)
-  FAKE_ENGINE_FORWARDING=<0|1|missing|fail>  what `unshare --rootless-netns cat .../forwarding` reads (default 0)
-  FAKE_ENGINE_PROXY_LOG=<text>      what `logs` of a session proxy prints (default: Squid listening on every relay
-                                    and forward port)
+"""Fake container engine for the tests. It answers the wrapper's probes and
+keeps what `run`, `volume create`, and `network create` made in a file, so
+that a test drives whole commands and then looks at what exists
+(tests/fake_engine.py); no container ever runs. It behaves as `podman` or
+`docker` from its own file name, and refuses what an engine refuses: a name
+that is taken, a volume that is in use, an unknown object. The file and the
+log of its calls are beside the scratch checkout (PYTHONPATH). Controls
+(environment variables):
+  FAKE_ENGINE_LLAMA_RUNNING=true    a llama container and its publisher (LLM_PORT) exist
+  FAKE_ENGINE_CONFIG_SHA256=<digest>  that llama's config label (default: the digest of build/models.ini, or empty)
+  FAKE_ENGINE_UI=<name>             the container of that browser UI exists
+  FAKE_ENGINE_STATE=<status>        the state of these, and of what `run --detach` starts (default: running)
+  FAKE_ENGINE_LOGS=<text>           what `logs` prints (default: the ready lines of the container's command)
+  FAKE_ENGINE_RUN_STATUS=<n>        the status of a container in the foreground
+  FAKE_ENGINE_EXEC_STATUS=<n>       `exec` exits with this status after its trace
+  FAKE_ENGINE_FAIL=<regex>          a call whose arguments match fails with status 125
   FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN=true   `podman compose version` names the Docker plugin
   FAKE_PODMAN_ROOTLESS=false / FAKE_PODMAN_RUNTIME=runc   `podman info --format` values
 """
 
+import csv
+import fcntl
 import hashlib
 import json
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
 
+from tokencrate.containers import Host, volume_options
+
 name = os.path.basename(sys.argv[0])
 arguments = sys.argv[1:]
-if "HF_TOKEN" in os.environ:
-    print("fake engine: Hugging Face token leaked into the engine environment", file=sys.stderr)
-    sys.exit(1)
+project = os.environ.get("COMPOSE_PROJECT_NAME", "tokencrate")
+checkout = Path(os.environ["PYTHONPATH"])
+state_file = checkout.parent / "engine.json"
+# The options of `run` that take no value.
+FLAGS = ("--detach", "--rm", "--tty", "--interactive", "--init", "--read-only", "--http-proxy=false")
+
+
+def fail(message, status=125):
+    print(f"Error: {message}", file=sys.stderr)
+    sys.exit(status)
 
 
 def credentials():
     """Every non-empty credential-shaped variable in the engine environment,
     where none may be, and the variable names and modes (file/directory) of
-    the cloud keys and Git tokens copies a run mounts with `run -v` (read
-    for their names, never a value)."""
+    the cloud keys and Git tokens copies a run mounts (read for their names,
+    never a value)."""
     names = sorted(key for key, value in os.environ.items() if key.endswith(("_API_KEY", "_TOKEN")) and value)
     copies = {"cloud-keys": [], "git-tokens": []}
     for flag, value in zip(arguments, arguments[1:], strict=False):
-        for target, found in copies.items():
-            if flag == "-v" and value.endswith(f":/etc/tokencrate/{target}:ro"):
-                copy = Path(value.split(":", 1)[0])
-                mode = oct(copy.stat().st_mode & 0o777) + "/" + oct(copy.parent.stat().st_mode & 0o777)
-                found[:] = [line.split("=", 1)[0] for line in copy.read_text().splitlines()] + [mode]
+        if flag != "--mount":
+            continue
+        fields = dict(field.partition("=")[::2] for field in next(csv.reader([value])))
+        found = copies.get(fields["target"].removeprefix("/etc/tokencrate/"))
+        if found is not None and "readonly" in fields:
+            copy = Path(fields["source"])
+            mode = oct(copy.stat().st_mode & 0o777) + "/" + oct(copy.parent.stat().st_mode & 0o777)
+            found[:] = [line.split("=", 1)[0] for line in copy.read_text().splitlines()] + [mode]
     cloud, tokens = (",".join(found) for found in copies.values())
     return f"env_keys={','.join(names)} cloud_keys={cloud} git_tokens={tokens}"
 
@@ -61,18 +77,214 @@ def stdin_kind():
 
 
 def trace(kind):
-    print(
-        f"{kind} stdin={stdin_kind()} project={os.environ.get('LLM_AGENT_PROJECT_DIR', 'unset')} "
-        f"home={os.environ.get('TOKENCRATE_AGENT_HOME', 'unset')} "
-        f"profile={os.environ.get('TOKENCRATE_PROFILE', 'unset')} "
-        f"sha={os.environ.get('TOKENCRATE_CONFIG_SHA256', 'unset')} "
-        f"skills={os.environ.get('TOKENCRATE_SKILLS', 'unset')} "
-        f"pids={os.environ.get('TOKENCRATE_AGENT_PIDS_LIMIT', 'unset')} "
-        f"model_list={os.environ.get('TOKENCRATE_PI_MODEL_LIST', 'unset')} "
-        f"{credentials()} args=" + " ".join(shlex.quote(item) for item in arguments)
+    print(f"{kind} stdin={stdin_kind()} {credentials()} args={shlex.join(arguments)}")
+
+
+def container(cid, labels, *, ports=(), env=(), command=(), network="none", mounts=(), args=()):
+    published = {}
+    for binding in ports:
+        address, outside, inside = binding.split(":")
+        published.setdefault(f"{inside}/tcp", []).append({"HostIp": address, "HostPort": outside})
+    return {
+        "Id": f"id-{cid}",
+        "Name": f"/{cid}" if name == "docker" else cid,
+        "Config": {"Labels": labels, "Env": list(env), "Cmd": list(command)},
+        "HostConfig": {"NetworkMode": network},
+        "State": {"Status": os.environ.get("FAKE_ENGINE_STATE", "running")},
+        "NetworkSettings": {"Ports": published},
+        "Volumes": list(mounts),
+        "Arguments": list(args),
+    }
+
+
+def seed(state):
+    """The containers the environment says exist, each once for the same
+    environment: a command that removes one finds it gone."""
+
+    def add(cid, labels, ports=()):
+        found = container(cid, {f"io.tokencrate.{key}": value for key, value in labels.items()}, ports=ports)
+        if state["seeded"].get(cid) != found:
+            state["seeded"][cid] = found
+            if not state["container"].get(cid, {}).get("Arguments"):
+                state["container"][cid] = found
+
+    if os.environ.get("FAKE_ENGINE_LLAMA_RUNNING") == "true":
+        digest = os.environ.get("FAKE_ENGINE_CONFIG_SHA256")
+        config = checkout / "build/models.ini"
+        if digest is None:
+            digest = hashlib.sha256(config.read_bytes()).hexdigest() if config.exists() else ""
+        port = f"127.0.0.1:{os.environ.get('LLM_PORT', '4207')}:8080"
+        add(f"{project}-llama", {"project": project, "role": "llama", "config-sha256": digest})
+        add(f"{project}-llama-publish", {"project": project, "role": "model-publish"}, (port,))
+        volume = f"{project}-model"
+        if volume not in state["seeded"]:
+            state["seeded"][volume] = {}
+            made = volume_options(Host(name, project, os.getuid(), os.getgid()))
+            state["volume"][volume] = {
+                "Name": volume,
+                "Labels": {"io.tokencrate.project": project},
+                "Options": made,
+            }
+    if ui := os.environ.get("FAKE_ENGINE_UI"):
+        add(f"tokencrate-ui-{ui}", {"project": project, "role": "ui", "ui": ui, "session": f"ui-{ui}"})
+
+
+def options(rest):
+    """(flags with their values, the image and what follows it)."""
+    found = {}
+    while rest and rest[0].startswith("--"):
+        flag = rest.pop(0)
+        found.setdefault(flag, []).append("" if flag in FLAGS else rest.pop(0))
+    return found, rest
+
+
+def pairs(values):
+    return dict(value.split("=", 1) for value in values)
+
+
+def lookup(state, kind, wanted):
+    for key, item in state[kind].items():
+        if wanted in (key, item.get("Id")):
+            return key
+    return None
+
+
+def run(state):
+    found, rest = options(arguments[1:])
+    cid = found["--name"][0]
+    if cid in state["container"]:
+        fail(f'the container name "{cid}" is already in use')
+    volumes = [value.split(":")[0] for value in found.get("--volume", [])]
+    for volume in volumes:
+        # Both engines create a missing one: a plain directory, no label.
+        state["volume"].setdefault(volume, {"Name": volume, "Labels": None, "Options": None})
+    started = container(
+        cid,
+        pairs(found.get("--label", [])),
+        ports=found.get("--publish", []),
+        env=found.get("--env", []),
+        command=rest[1:],
+        network=found["--network"][0],
+        mounts=volumes,
+        args=arguments,
     )
+    if "--detach" in found:
+        state["container"][cid] = started
+        print(started["Id"])
+        return 0
+    trace("run")
+    if "--rm" not in found:
+        fail("a container in the foreground stays behind")
+    return int(os.environ.get("FAKE_ENGINE_RUN_STATUS", "0"))
 
 
+def listing(state, kind):
+    found, _ = options([flag for flag in arguments[2:] if flag not in ("--quiet", "--all")])
+    wanted = pairs(value.removeprefix("label=") for value in found.get("--filter", []))
+    for key, item in state[kind].items():
+        labels = (item.get("Config") or item).get("Labels") or {}
+        if not wanted.items() <= labels.items():
+            continue
+        if kind == "container" and "--all" not in arguments and item["State"]["Status"] != "running":
+            continue
+        print(item.get("Id") or key)
+    return 0
+
+
+def inspect(state, kind, form, wanted):
+    status = 0
+    for item in wanted:
+        key = lookup(state, kind, item)
+        if key is None:
+            print(f"Error: no such {kind}: {item}", file=sys.stderr)
+            status = 125 if name == "podman" else 1
+        elif form == "{{.State.Status}}":
+            print(state[kind][key]["State"]["Status"])
+        else:
+            print(json.dumps(state[kind][key]))
+    return status
+
+
+def remove(state, kind, wanted):
+    status = 0
+    for item in wanted:
+        key = lookup(state, kind, item)
+        if key is None:
+            print(f"Error: no such {kind}: {item}", file=sys.stderr)
+        elif kind == "volume" and any(key in used["Volumes"] for used in state["container"].values()):
+            print(f"Error: volume {key} is being used by a container", file=sys.stderr)
+        elif kind == "container" and state[kind][key]["State"]["Status"] == "running":
+            print(f"Error: container {key} is running", file=sys.stderr)
+        else:
+            del state[kind][key]
+            continue
+        status = 1
+    return status
+
+
+def create(state, kind):
+    found, [key] = options(arguments[2:])
+    if key in state[kind]:
+        fail(f"{kind} {key} already exists")
+    labels, chosen = pairs(found.get("--label", [])), pairs(found.get("--opt", []))
+    state[kind][key] = {"Name": key, "Labels": labels, "Options": chosen}
+    print(key)
+    return 0
+
+
+def logs(state):
+    text = os.environ.get("FAKE_ENGINE_LOGS")
+    key = lookup(state, "container", arguments[-1])
+    if text is None and key:
+        command = state["container"][key]["Config"]["Cmd"]
+        proxy = any(word.endswith("/proxy-start.sh") for word in command)
+        lines = ["TokenCrate proxy: ready"] if proxy else [f"TokenCrate shim: {word}" for word in command]
+        text = "\n".join(lines)
+    if text:
+        print(text)
+    return 0
+
+
+def objects(state):
+    """The calls about containers, volumes, and networks."""
+    first, second = arguments[0], arguments[1] if len(arguments) > 1 else ""
+    if first == "run":
+        return run(state)
+    if first == "ps":
+        trace("ps")
+        return 0
+    if first == "logs":
+        return logs(state)
+    if first in ("container", "volume", "network"):
+        if second == "ls":
+            return listing(state, first)
+        if second == "create":
+            return create(state, first)
+        if second == "inspect":
+            return inspect(state, first, arguments[3], arguments[4:])
+        if second == "rm":
+            return remove(state, first, arguments[2:])
+    if arguments[:2] == ["pod", "rm"]:
+        return 0
+    if first == "inspect":
+        return inspect(state, "container", arguments[2], arguments[3:])
+    if first == "stop":
+        key = lookup(state, "container", arguments[-1])
+        if key is None:
+            print(f"Error: no such container: {arguments[-1]}", file=sys.stderr)
+            return 1
+        state["container"][key]["State"]["Status"] = "exited"
+        return 0
+    if first == "rm":
+        return remove(state, "container", arguments[1:])
+    fail(f"unsupported invocation: {shlex.join(arguments)}")
+    return 1
+
+
+if "HF_TOKEN" in os.environ:
+    fail("Hugging Face token leaked into the engine environment", 1)
+if (pattern := os.environ.get("FAKE_ENGINE_FAIL")) and re.search(pattern, shlex.join(arguments)):
+    fail("the test makes this call fail")
 first = arguments[0] if arguments else ""
 if first == "--version":
     print(f"{name} version 6.1.0-fake" if name == "podman" else "Docker version fake")
@@ -83,7 +295,7 @@ elif first == "info":
         print(f"{rootless}/{runtime}")
     else:
         print(f"fake {name} engine")
-elif first == "compose" and arguments[1:2] == ["version"]:
+elif arguments[:2] == ["compose", "version"]:
     if name == "podman":
         print("podman version 6.1.0-fake")
         if os.environ.get("FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN") == "true":
@@ -92,143 +304,30 @@ elif first == "compose" and arguments[1:2] == ["version"]:
             print("podman-compose version 1.6.0-fake")
     else:
         print("Docker Compose version fake")
-elif first == "compose":
-    trace("compose")
-elif first == "ps":
-    service = next(
-        (arg.split("=", 2)[-1] for arg in arguments if arg.startswith("label=com.docker.compose.service=")), ""
-    )
-    if os.environ.get("FAKE_ENGINE_LLAMA_RUNNING") == "true":
-        for role in ("llama", "llama-forward"):
-            if service in ("", role):
-                print(f"fake-{role}-container")
-    ui = os.environ.get("FAKE_ENGINE_UI", "")
-    if ui:
-        # The wrapper's fixed container names for the UI and its forwarder.
-        for role, name in (("agent-ui", f"tokencrate-ui-{ui}"), ("ui-forward", f"tokencrate-ui-forward-{ui}")):
-            if service in ("", role):
-                print(name)
-elif first == "inspect":
-    if arguments[2] == "{{json .}}":
-        cid = arguments[-1]
-        if cid in ("fake-llama-container", "fake-llama-forward-container"):
-            service = cid.removeprefix("fake-").removesuffix("-container")
-        elif cid.startswith("tokencrate-ui-forward-"):
-            service = "ui-forward"
-        else:
-            service = "agent-ui"
-        labels = {
-            "com.docker.compose.project": os.environ.get("COMPOSE_PROJECT_NAME", "tokencrate"),
-            "com.docker.compose.service": service,
-        }
-        if not service.startswith("llama"):
-            labels["io.tokencrate.ui"] = os.environ.get("FAKE_ENGINE_UI", "")
-        port = (
-            os.environ.get("FAKE_ENGINE_LLAMA_PORT", os.environ.get("LLM_PORT", "4207"))
-            if service == "llama-forward"
-            else os.environ.get("FAKE_ENGINE_UI_PORT", "4224")
-        )
-        print(
-            json.dumps(
-                {
-                    "Id": cid,
-                    "Name": f"/{cid}",
-                    "Config": {"Labels": labels, "Env": ["TOKENCRATE_UI_PORT=8504"] if service == "agent-ui" else []},
-                    "NetworkSettings": {
-                        "Ports": {
-                            "8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]
-                            if service in ("llama-forward", "ui-forward")
-                            else []
-                        }
-                    },
-                }
-            )
-        )
-    elif arguments[2] == "{{json .NetworkSettings.Networks}}" and arguments[-1].startswith("tokencrate-proxy-"):
-        # A session proxy, on its session network (`session-<rest>`).
-        project = os.environ.get("COMPOSE_PROJECT_NAME", "tokencrate")
-        session = arguments[-1].removeprefix("tokencrate-proxy-")
-        print(json.dumps({f"{project}_session-{session}": {"IPAddress": "10.90.0.2"}}))
-    elif arguments[2] == "{{json .NetworkSettings.Networks}}" and arguments[-1].startswith("fake-llama"):
-        # llama on the internal networks, its forwarder on the default one.
-        project = os.environ.get("COMPOSE_PROJECT_NAME", "tokencrate")
-        addresses = (
-            {"default": "10.89.0.3", "model": "10.89.4.2"}
-            if arguments[-1] == "fake-llama-forward-container"
-            else {"agents": "10.89.1.3", "model": "10.89.4.3"}
-        )
-        print(json.dumps({f"{project}_{network}": {"IPAddress": ip} for network, ip in addresses.items()}))
-    elif "io.tokencrate.config-sha256" in arguments[2]:
-        # The CLI runs from the scratch checkout; the fixture engine lives
-        # in the source checkout and can also be invoked from a project dir.
-        digest = os.environ.get("FAKE_ENGINE_CONFIG_SHA256")
-        if digest is None:
-            config = Path(os.environ["PYTHONPATH"]) / "build/models.ini"
-            try:
-                digest = hashlib.sha256(config.read_bytes()).hexdigest()
-            except FileNotFoundError:
-                digest = ""
-        print(digest)
-    else:
-        print(os.environ.get("FAKE_ENGINE_STATE", "running"))
 elif arguments == ["version", "--format", "{{.Server.Version}}"]:
     print("29.7.2-fake")
-elif arguments[:2] == ["network", "ls"]:
+elif arguments[:2] == ["image", "inspect"]:
+    # No label: `images.build` builds, and `up` compares an empty image ID.
     pass
-elif arguments[:2] in (["network", "create"], ["network", "rm"]):
-    trace("network")
-elif arguments[:2] == ["network", "inspect"]:
-    # One object per invocation, as `--format '{{json .}}'` prints it: Docker's
-    # shape without a gateway (isolated mode), Podman's with one.
-    # FAKE_ENGINE_NETWORK=missing: the engine does not know the network.
-    network = arguments[-1].rsplit("_", 1)[-1].upper().replace("-", "_")
-    project = os.environ.get("COMPOSE_PROJECT_NAME", "tokencrate")
-    default = (
-        f'{{"subnets": [{{"subnet": "10.89.0.0/24", "gateway": "10.89.0.1"}}], "internal": true, '
-        f'"labels": {{"com.docker.compose.project": "{project}"}}}}'
-        if name == "podman"
-        else f'{{"IPAM": {{"Config": [{{"Subnet": "172.18.0.0/16"}}]}}, "Internal": true, '
-        f'"Labels": {{"com.docker.compose.project": "{project}"}}}}'
-    )
-    if arguments[-1].startswith(f"{project}_session-"):
-        # A session network the wrapper created, with the bridge its proxy made.
-        default = (
-            '{"subnets": [{"subnet": "10.90.0.0/24", "gateway": "10.90.0.1"}], "internal": true, '
-            '"network_interface": "podman9"}'
-            if name == "podman"
-            else '{"IPAM": {"Config": [{"Subnet": "10.90.0.0/24"}]}, "Internal": true}'
-        )
-    document = os.environ.get(f"FAKE_ENGINE_NETWORK_{network}", os.environ.get("FAKE_ENGINE_NETWORK", default))
-    if document == "missing":
-        print("Error: No such network", file=sys.stderr)
-        sys.exit(1)
-    print(document)
-elif arguments[:3] == ["unshare", "--rootless-netns", "cat"]:
-    # The forwarding flag of a bridge in the rootless network namespace;
-    # the bridge does not exist until a container uses the network.
-    flag = os.environ.get("FAKE_ENGINE_FORWARDING", "0")
-    if flag == "missing":
-        print(f"cat: {arguments[3]}: No such file or directory", file=sys.stderr)
-        sys.exit(1)
-    if flag == "fail":
-        print("Error: cannot join the rootless network namespace", file=sys.stderr)
-        sys.exit(125)
-    print(flag)
-elif first == "exec" and arguments[2:4] == ["getent", "hosts"]:
-    # The containment check's look into a model service on internal
-    # networks alone: no name resolves (getent: 2, not found).
-    sys.exit(2)
-elif first in ("image", "build", "run", "exec", "stop", "rm", "logs"):
+elif first in ("build", "pull"):
     trace(first)
-    if first == "exec":
-        sys.exit(int(os.environ.get("FAKE_ENGINE_EXEC_STATUS", "0")))
-    if first == "logs" and arguments[-1].startswith("tokencrate-proxy-"):
-        listening = "".join(
-            f"Accepting {'reverse-proxy ' if port != 3128 else ''}HTTP Socket connections at conn{port} "
-            f"local=[::]:{port} remote=[::] FD 12 flags=9\n"
-            for port in (8080, 8081, 3128)
-        )
-        print(os.environ.get("FAKE_ENGINE_PROXY_LOG", listening), file=sys.stderr)
+elif first == "exec" and arguments[2:4] == ["getent", "hosts"]:
+    # The containment check's look into a model service without a network:
+    # no name resolves (getent: 2, not found).
+    sys.exit(2)
+elif first == "exec":
+    trace(first)
+    sys.exit(int(os.environ.get("FAKE_ENGINE_EXEC_STATUS", "0")))
 else:
-    print(f"fake engine: unsupported invocation: {' '.join(arguments)}", file=sys.stderr)
-    sys.exit(1)
+    with open(state_file.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = {"container": {}, "volume": {}, "network": {}, "calls": [], "seeded": {}}
+        if state_file.exists():
+            state |= json.loads(state_file.read_text())
+        seed(state)
+        state["calls"].append(arguments)
+        try:
+            status = objects(state)
+        finally:
+            state_file.write_text(json.dumps(state))
+    sys.exit(status)

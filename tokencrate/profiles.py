@@ -514,9 +514,8 @@ def render(
 
 def render_without_models(output_dir: Path) -> None:
     """pi's model list with no provider, for LLM_MODEL_SERVER=false: no
-    `tokencrate` entry names http://llama:8080, a name that a session with
-    a route out would look up off the machine. It is a file of its own, so
-    the local list stays what `up` rendered."""
+    `tokencrate` entry offers a model that nothing serves. It is a file of
+    its own, so the local list stays what `up` rendered."""
     write_atomic(output_dir / PI_CLOUD_ONLY_LIST, json.dumps({"providers": {}}) + "\n")
 
 

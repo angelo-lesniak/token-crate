@@ -123,8 +123,7 @@ EGRESS_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 # take them.
 EGRESS_RESERVED = ("all", "report")
 STATE_RE = re.compile(r"^\.?[A-Za-z0-9][A-Za-z0-9._-]*$")
-# The process limit of an agent container (compose.yaml, x-agent-common,
-# whose fallback is the same number); a selected entry's `pids_limit`
+# The process limit of an agent container; a selected entry's `pids_limit`
 # raises it for that start.
 AGENT_PIDS_LIMIT = 512
 MAX_PIDS_LIMIT = 32768

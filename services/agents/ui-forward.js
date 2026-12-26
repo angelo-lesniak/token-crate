@@ -1,15 +1,13 @@
 // Forwards the published loopback port to the UI inside the agent
-// container. It runs in its own container on the UI's internal network and
-// on a publishing network of its own, because Docker never programs a
-// published port for a container that sits only on an internal network. It
-// is HTTP-aware for one reason: the published port must not depend on what
-// the UI behind it checks about where a request comes from, so this
-// forwarder refuses a request whose Host is not the published address, whose
-// Origin names another site, or whose Sec-Fetch-Site says the browser sent
-// it from another origin while no Origin names the UI. Without that, any web
-// page open in the same browser could drive the agent through the loopback
-// port. Clients that are not browsers send neither Origin nor Sec-Fetch-Site
-// and are allowed.
+// container. It runs in a container of its own, because the UI's has no
+// network and so publishes no port. It is HTTP-aware for one reason: the
+// published port must not depend on what the UI behind it checks about
+// where a request comes from, so this forwarder refuses a request whose
+// Host is not the published address, whose Origin names another site, or
+// whose Sec-Fetch-Site says the browser sent it from another origin while
+// no Origin names the UI. Without that, any web page open in the same
+// browser could drive the agent through the loopback port. Clients that are
+// not browsers send neither Origin nor Sec-Fetch-Site and are allowed.
 //
 // Usage: node ui-forward.js <target> <listen port> <published port>
 // <target>: the path of a Unix socket, or a host and a port as two arguments.

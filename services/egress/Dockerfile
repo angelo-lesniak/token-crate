@@ -1,7 +1,7 @@
 ARG NODE_TAG
 ARG NODE_DIGEST
 
-# The session proxy (compose.yaml, session-proxy): Debian's Squid at
+# The session proxy (services.proxy): Debian's Squid at
 # SQUID_VERSION on the base image of the agents, both pinned in pins.env;
 # every proxied start has pulled that base image for its agent already. A
 # prebuilt Squid image carries files owned by IDs outside the subordinate
@@ -29,5 +29,3 @@ RUN apt-get update \
 
 # Squid finds a custom deny_info page in its templates directory.
 COPY services/egress/ERR_TOKENCRATE_DENIED /usr/share/squid/errors/templates/ERR_TOKENCRATE_DENIED
-
-ENTRYPOINT ["/usr/sbin/squid", "-N", "-f", "/etc/tokencrate/egress/squid.conf"]

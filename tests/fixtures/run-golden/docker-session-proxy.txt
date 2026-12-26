@@ -17,6 +17,16 @@ run
 --mount 'type=bind,source=<ROOT>/build/sessions/agent-x,target=/etc/tokencrate/egress-session,readonly'
 --mount type=bind,source=/agents/egress/project-x/agent-x.jsonl,target=/var/log/tokencrate/egress.jsonl
 --mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
+--env http_proxy=
+--env HTTP_PROXY=
+--env https_proxy=
+--env HTTPS_PROXY=
+--env ftp_proxy=
+--env FTP_PROXY=
+--env all_proxy=
+--env ALL_PROXY=
+--env no_proxy=
+--env NO_PROXY=
 --env HOME=/tmp
 --label io.tokencrate.session=agent-x
 --label io.tokencrate.wrapper=7:1

@@ -5,15 +5,13 @@
 // HTTP error skips that check only, so a judge that restarts is asked again
 // once it is back; three such failures with no answer in between count as no
 // judge, so an absent or hung one costs three attempts and not one per check.
-// Before every question, /v1/models must name kev-4b: an address on the
-// default network can pass to another container when the judge's
-// forwarder is recreated, and a server that answers with other models is not the judge
-// and is not asked again; one still loading (503) is asked at the next check.
+// Before every question, /v1/models must name kev-4b: a server that answers
+// with other models is not the judge and is not asked again; one still loading (503) is asked at the next check.
 // The first failure, and giving up after three, are recorded once each as a
 // `judge` entry in the session file, which the model never reads; `onOff`
 // hears why the judge is not asked again. `timeoutMs` bounds each request.
 
-// The judge service's --alias (compose.yaml).
+// The judge service's --alias (tokencrate/services.py).
 const MODEL = "kev-4b";
 // Name lookups that fail: the judge service is off.
 const NO_JUDGE = new Set(["ENOTFOUND", "EAI_AGAIN"]);

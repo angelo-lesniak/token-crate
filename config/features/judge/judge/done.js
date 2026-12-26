@@ -14,7 +14,7 @@ const QUESTIONS = {
   ),
 };
 
-// The judge's context is 8192 tokens (compose.yaml), and dense command
+// The judge's context is 8192 tokens (tokencrate/services.py), and dense command
 // output costs about 1.5 characters a token, so the state the done check
 // sends stays below 9000 characters: the oldest calls go first, and the
 // last one, which settles `verified`, stays.

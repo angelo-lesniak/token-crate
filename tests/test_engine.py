@@ -1,8 +1,8 @@
-"""Engine detection and the Compose invocation, against the fake engine."""
+"""Engine detection, and the containers, volumes, and networks of a project,
+on the fake engine."""
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import os
@@ -10,15 +10,15 @@ import re
 import socket
 import stat
 import subprocess
-import tempfile
 import threading
 import unittest
-from pathlib import Path
 from unittest import mock
 from unittest.mock import patch
 
+from tests.fake_engine import FakeEngine
 from tests.support import Scratch, free_port
 from tokencrate import TokenCrateError, engine, env
+from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL, Container, Volume, volume_options
 
 
 class FailingWrite:
@@ -41,6 +41,7 @@ class EngineTests(unittest.TestCase):
     def setUp(self) -> None:
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
+        self.fake = FakeEngine(self.scratch)
 
     def settings(self, **overrides: str) -> env.Settings:
         return env.load(self.scratch.root, self.scratch.environment(**overrides))
@@ -71,335 +72,6 @@ class EngineTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "drops CDI GPU devices"):
             engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_JUDGE_SERVER="true", **judged))
 
-    def test_compose_file_list_follows_gpu_engine_and_egress(self) -> None:
-        docker = engine.detect(self.settings(CONTAINER_ENGINE="docker"))
-        trace = docker.compose("ps", capture=True).stdout
-        self.assertIn("--file compose.yaml --file compose/docker.yaml --env-file pins.env ps", trace)
-        trace = docker.compose("up", "llama", model_overlays=True, capture=True).stdout
-        self.assertIn(
-            "--file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml --env-file pins.env up",
-            trace,
-        )
-        self.assertNotIn("compose/podman.yaml", trace)
-        podman = engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_DEVICE="cpu"))
-        trace = podman.compose("ps", compose_profiles=("agent-pi",), overlays=("agent-session",), capture=True).stdout
-        self.assertIn(
-            "--file compose.yaml --file compose/podman.yaml --file compose/agent-session.yaml "
-            "--profile agent-pi --env-file pins.env ps",
-            trace,
-        )
-        self.assertNotIn("compose/llama-", trace)
-        self.assertNotIn("compose/docker.yaml", trace)
-        self.assertNotIn("compose/agent-filtered.yaml", trace)
-        # The overlays come in the order the start chose: a later one
-        # replaces or appends to the networks an earlier one set.
-        trace = podman.compose(
-            "ps",
-            compose_profiles=("agent-pi",),
-            overlays=("agent-session", "agent-filtered", "agent-llama"),
-            TOKENCRATE_SESSION_NETWORK="tokencrate_session-agent-x",
-            capture=True,
-        ).stdout
-        self.assertIn(
-            "--file compose/agent-session.yaml --file compose/agent-filtered.yaml "
-            "--file compose/agent-llama.yaml --profile agent-pi",
-            trace,
-        )
-
-    def test_a_session_network_is_created_isolated_and_labelled(self) -> None:
-        for name, options in (
-            ("docker", ["--internal", "--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated"]),
-            ("podman", ["--internal"]),
-        ):
-            with self.subTest(engine=name):
-                selected = engine.Engine(name, self.settings(CONTAINER_ENGINE=name))
-                with mock.patch.object(selected, "command") as command:
-                    selected.create_network("session-agent-x")
-                arguments = list(command.call_args.args)
-                self.assertEqual(arguments[:2], ["network", "create"])
-                self.assertEqual(arguments[-1], "tokencrate_session-agent-x")
-                self.assertIn("com.docker.compose.project=tokencrate", arguments)
-                joined = " ".join(arguments)
-                self.assertIn(" ".join(options), joined)
-                self.assertEqual("gateway_mode" in joined, name == "docker")
-        selected = engine.Engine("podman", self.settings(CONTAINER_ENGINE="podman"))
-        for stderr, refused in (("Error: unable to find network: network not found", False), ("in use", True)):
-            with self.subTest(stderr=stderr), mock.patch.object(selected, "command") as command:
-                command.return_value = mock.Mock(returncode=2, stderr=stderr)
-                if refused:
-                    with self.assertRaisesRegex(
-                        TokenCrateError, "network rm tokencrate_session-agent-x failed: in use"
-                    ):
-                        selected.remove_network("session-agent-x")
-                else:
-                    selected.remove_network("session-agent-x")
-        # By ID, the caller learns whether this call removed the network.
-        for returncode, stderr, removed in (
-            (0, "", True),
-            (2, "Error: unable to find network with name or ID 4f2a: network not found", False),
-            (1, "Error response from daemon: network 4f2a not found", False),
-        ):
-            with self.subTest(stderr=stderr), mock.patch.object(selected, "command") as command:
-                command.return_value = mock.Mock(returncode=returncode, stderr=stderr)
-                self.assertIs(selected.remove_network_id("4f2a"), removed)
-                self.assertEqual(command.call_args.args, ("network", "rm", "4f2a"))
-        with mock.patch.object(selected, "command", return_value=mock.Mock(returncode=2, stderr="in use")):
-            with self.assertRaisesRegex(TokenCrateError, "network rm 4f2a failed: in use"):
-                selected.remove_network_id("4f2a")
-        with mock.patch.object(selected, "network_document", return_value={"subnets": [{"subnet": "10.90.0.0/24"}]}):
-            self.assertEqual(selected.network_subnets("session-agent-x"), ["10.90.0.0/24"])
-
-    def amd_host(self, mode: int = 0o666, kfd: int | None = None, gfx_target_version: int = 100306) -> Path:
-        """A sysfs and /dev tree with one AMD render node (renderD128, 226:128)
-        of `mode`, group 989, and with `kfd` a compute node of that mode,
-        group 990, whose topology names the render node's gfx target."""
-        root = Path(tempfile.mkdtemp(dir=self.scratch.tmp))
-        device = root / "sys/class/drm/renderD128"
-        (device / "device").mkdir(parents=True)
-        (device / "device" / "vendor").write_text("0x1002\n")
-        (device / "dev").write_text("226:128\n")
-        (root / "dev/dri").mkdir(parents=True)
-        (root / "dev/dri/renderD128").touch()
-        (root / "dev/kfd").touch()
-        node = root / "sys/class/kfd/kfd/topology/nodes/1"
-        node.mkdir(parents=True)
-        (node / "properties").write_text(f"gfx_target_version {gfx_target_version}\ndrm_render_minor 128\n")
-        nodes = {
-            str(root / "dev/dri/renderD128"): (mode, 989, os.makedev(226, 128)),
-            str(root / "dev/kfd"): (kfd, 990, os.makedev(235, 0)),
-        }
-        real_stat = os.stat
-
-        def fake_stat(path, *args, **kwargs):
-            if str(path) in nodes:
-                node_mode, gid, rdev = nodes[str(path)]
-                if node_mode is None:
-                    raise FileNotFoundError(path)
-                result = list(real_stat(root))
-                result[stat.ST_MODE], result[stat.ST_GID] = stat.S_IFCHR | node_mode, gid
-                return os.stat_result((*result[:10],), {"st_rdev": rdev})
-            return real_stat(path, *args, **kwargs)
-
-        for target, value in (
-            ("tokencrate.devices.DRM_CLASS", root / "sys/class/drm"),
-            ("tokencrate.devices.DRI_DIRECTORY", root / "dev/dri"),
-            ("tokencrate.devices.KFD", root / "dev/kfd"),
-            ("tokencrate.devices.KFD_TOPOLOGY", root / "sys/class/kfd/kfd/topology/nodes"),
-        ):
-            patcher = patch(target, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        for target in ("tokencrate.devices.os.stat", "tokencrate.engine.os.stat"):
-            patcher = patch(target, side_effect=fake_stat)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        patcher = patch("tokencrate.devices.os.access", return_value=True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        return root
-
-    def model_compose(self, name: str, **overrides: str) -> tuple[list[str], dict[str, str]]:
-        """The model-service overlays and the variables of one Compose call."""
-        selected = engine.detect(self.settings(CONTAINER_ENGINE=name, **overrides))
-        with patch("tokencrate.engine._run") as run:
-            run.return_value.returncode = 0
-            selected.compose("up", model_overlays=True)
-        command, environment = run.call_args.args[:2]
-        files = [value for flag, value in zip(command, command[1:], strict=False) if flag == "--file"]
-        return files, environment
-
-    def test_the_model_overlays_follow_each_services_device(self) -> None:
-        # compose.yaml is the CPU configuration of both services; each
-        # service on a GPU gets its backend's overlay, the judge only when it
-        # runs, before the engine's overlay. The judge runs on the CPU unless
-        # LLM_JUDGE_DEVICE names a GPU.
-        root = self.amd_host()
-        node = str(root / "dev/dri/renderD128")
-        judge_on_amd = {"LLM_AMD_BACKEND": "vulkan", "LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "amd"}
-        for name, overrides, expected in (
-            ("podman", {}, ["compose/llama-cuda.yaml"]),
-            ("docker", {"LLM_JUDGE_SERVER": "true"}, ["compose/llama-cuda.yaml"]),
-            (
-                "podman",
-                {"LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "nvidia"},
-                ["compose/llama-cuda.yaml", "compose/judge-cuda.yaml"],
-            ),
-            ("docker", {"LLM_DEVICE": "cpu"}, []),
-            ("podman", {"LLM_DEVICE": "cpu", "LLM_JUDGE_SERVER": "true"}, []),
-            (
-                "podman",
-                {"LLM_DEVICE": "amd", **judge_on_amd},
-                ["compose/llama-vulkan.yaml", "compose/judge-vulkan.yaml"],
-            ),
-            (
-                "docker",
-                {"LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "amd", "LLM_JUDGE_SERVER": "true"},
-                ["compose/judge-vulkan.yaml"],
-            ),
-        ):
-            with self.subTest(engine=name, **overrides):
-                files, environment = self.model_compose(name, **overrides)
-                engine_overlay = f"compose/{name}.yaml"
-                self.assertEqual(files[: files.index(engine_overlay)], ["compose.yaml", *expected])
-                on_amd = any(file.endswith("vulkan.yaml") for file in expected)
-                self.assertEqual(environment.get("TOKENCRATE_AMD_RENDER_NODE"), node if on_amd else None)
-                self.assertNotIn("TOKENCRATE_AMD_RENDER_GROUP", environment)
-
-    def test_the_metrics_overlay_follows_llm_dashboard_after_the_device_overlays(self) -> None:
-        for name, overrides, expected in (
-            ("podman", {"LLM_DASHBOARD": "true"}, ["compose/llama-cuda.yaml", "compose/llama-metrics.yaml"]),
-            ("docker", {"LLM_DASHBOARD": "on", "LLM_DEVICE": "cpu"}, ["compose/llama-metrics.yaml"]),
-            ("podman", {"LLM_DASHBOARD": "false"}, ["compose/llama-cuda.yaml"]),
-        ):
-            with self.subTest(engine=name, **overrides):
-                files, _ = self.model_compose(name, **overrides)
-                self.assertEqual(files[: files.index(f"compose/{name}.yaml")], ["compose.yaml", *expected])
-        # A call that starts no model service does not name it.
-        selected = engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_DASHBOARD="true"))
-        with patch("tokencrate.engine._run") as run:
-            run.return_value.returncode = 0
-            selected.compose("down")
-        self.assertNotIn("compose/llama-metrics.yaml", run.call_args.args[0])
-
-    def test_the_judge_timeout_follows_the_judges_device(self) -> None:
-        for overrides, timeout in (
-            ({}, "60000"),
-            ({"LLM_JUDGE_DEVICE": "nvidia"}, "5000"),
-            ({"LLM_DEVICE": "cpu"}, "60000"),
-            ({"LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "amd"}, "180000"),
-        ):
-            with self.subTest(**overrides):
-                self.assertEqual(self.model_compose("docker", **overrides)[1]["TOKENCRATE_JUDGE_TIMEOUT_MS"], timeout)
-
-    def test_an_amd_node_not_everyone_may_open_adds_a_group_per_service_on_it(self) -> None:
-        self.amd_host(mode=0o660)
-        amd = {"LLM_DEVICE": "amd", "LLM_AMD_BACKEND": "vulkan", "LLM_JUDGE_SERVER": "true", "LLM_JUDGE_DEVICE": "amd"}
-        for name, group in (("podman", "keep-groups"), ("docker", "989")):
-            with self.subTest(engine=name):
-                files, environment = self.model_compose(name, **amd)
-                self.assertEqual(
-                    files[1:5],
-                    [
-                        "compose/llama-vulkan.yaml",
-                        "compose/judge-vulkan.yaml",
-                        "compose/llama-render-group.yaml",
-                        "compose/judge-render-group.yaml",
-                    ],
-                )
-                self.assertEqual(environment["TOKENCRATE_AMD_RENDER_GROUP"], group)
-        files, _ = self.model_compose("podman", **{**amd, "LLM_JUDGE_DEVICE": "nvidia"})
-        self.assertEqual(
-            files[1:4], ["compose/llama-vulkan.yaml", "compose/judge-cuda.yaml", "compose/llama-render-group.yaml"]
-        )
-
-    def test_auto_chooses_rocm_only_for_a_supported_gpu_with_a_usable_compute_node(self) -> None:
-        amd = {"LLM_DEVICE": "amd"}
-        for kfd, version, backend in (
-            (0o666, 110000, "rocm"),
-            (None, 110000, "vulkan"),
-            (0o666, 100306, "vulkan"),
-        ):
-            with self.subTest(kfd=kfd, gfx_target_version=version):
-                self.amd_host(kfd=kfd, gfx_target_version=version)
-                self.assertEqual(self.model_compose("podman", **amd)[0][1], f"compose/llama-{backend}.yaml")
-        # Set explicitly, ROCm is refused without the compute node, and on
-        # Docker when it and the render node need different groups.
-        self.amd_host(kfd=None)
-        with self.assertRaisesRegex(TokenCrateError, "LLM_DEVICE=amd with the ROCm backend: .*kfd does not exist"):
-            self.model_compose("podman", LLM_AMD_BACKEND="rocm", **amd)
-        self.amd_host(mode=0o660, kfd=0o660)
-        files, environment = self.model_compose("podman", LLM_AMD_BACKEND="rocm", **amd)
-        self.assertEqual(files[1:3], ["compose/llama-rocm.yaml", "compose/llama-render-group.yaml"])
-        self.assertEqual(environment["TOKENCRATE_AMD_RENDER_GROUP"], "keep-groups")
-        with self.assertRaisesRegex(TokenCrateError, r"open to different groups \(989, 990\), and Docker adds one"):
-            self.model_compose("docker", LLM_AMD_BACKEND="rocm", **amd)
-
-    def test_amd_without_an_amd_render_node_is_refused_naming_the_setting(self) -> None:
-        root = self.amd_host()
-        (root / "sys/class/drm/renderD128/device/vendor").write_text("0x10de\n")
-        with self.assertRaisesRegex(TokenCrateError, "^LLM_DEVICE=amd needs the render node of an AMD GPU"):
-            self.model_compose("docker", LLM_DEVICE="amd")
-        # A call that starts no model service looks no device up, so a
-        # session, a status, or `down` works when the GPU is gone.
-        selected = engine.detect(self.settings(CONTAINER_ENGINE="docker", LLM_DEVICE="amd", LLM_JUDGE_SERVER="true"))
-        trace = selected.compose("config", capture=True).stdout
-        self.assertIn("--file compose.yaml --file compose/docker.yaml --env-file pins.env config", trace)
-        result = self.scratch.run("down", LLM_DEVICE="amd", LLM_JUDGE_SERVER="true")
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_a_render_node_adds_its_overlay_and_a_group_only_when_not_everyone_may_open_it(self) -> None:
-        # Docker gets the node's own group id, rootless Podman the caller's
-        # groups (keep-groups); a node open to everyone gets no group.
-        def node(mode: int) -> os.stat_result:
-            return os.stat_result((stat.S_IFCHR | mode, 0, 0, 1, 0, 987, 0, 0, 0, 0))
-
-        for name, mode, group in (
-            ("docker", 0o660, "987"),
-            ("podman", 0o660, "keep-groups"),
-            ("docker", 0o666, ""),
-            ("podman", 0o666, ""),
-        ):
-            with self.subTest(engine=name, mode=oct(mode)):
-                selected = engine.detect(self.settings(CONTAINER_ENGINE=name))
-                with (
-                    patch("tokencrate.engine._run") as run,
-                    patch("tokencrate.engine.os.stat", return_value=node(mode)),
-                ):
-                    run.return_value.returncode = 0
-                    selected.compose(
-                        "run", "agent-pi", compose_profiles=("agent-pi",), render_node="/dev/dri/renderD128"
-                    )
-                command, environment = run.call_args.args[:2]
-                files = " ".join(command)
-                self.assertIn("--file compose/agent-render-node.yaml", files)
-                self.assertEqual(environment["TOKENCRATE_RENDER_NODE"], "/dev/dri/renderD128")
-                self.assertEqual("--file compose/agent-render-group.yaml" in files, bool(group))
-                self.assertEqual(environment.get("TOKENCRATE_RENDER_GROUP", ""), group)
-        with patch("tokencrate.engine._run") as run:
-            run.return_value.returncode = 0
-            selected.compose("run", "agent-pi", compose_profiles=("agent-pi",))
-        command, environment = run.call_args.args[:2]
-        self.assertFalse(any("render" in item for item in command))
-        self.assertNotIn("TOKENCRATE_RENDER_NODE", environment)
-
-    def test_home_tmpfs_owner_uses_the_engine_and_actual_host_identity(self) -> None:
-        for name, owner in (("docker", "uid=1234,gid=2345"), ("podman", "U")):
-            selected = engine.detect(self.settings(CONTAINER_ENGINE=name))
-            with patch("os.getuid", return_value=1234), patch("os.getgid", return_value=2345):
-                with patch("tokencrate.engine._run") as run:
-                    run.return_value.returncode = 0
-                    selected.compose("config", TOKENCRATE_HOME_OWNER="unsafe")
-                self.assertEqual(run.call_args.args[1]["TOKENCRATE_HOME_OWNER"], owner)
-
-    def test_network_gateway_reads_either_engine_and_is_empty_without_one(self) -> None:
-        docker = engine.detect(self.settings(CONTAINER_ENGINE="docker"))
-        # The fake answers with Docker's shape and no gateway (isolated mode).
-        self.assertEqual(docker.network_gateway("agents"), "")
-        plain = '{"IPAM": {"Config": [{"Subnet": "172.19.0.0/16", "Gateway": "172.19.0.1"}]}}'
-        self.assertEqual(
-            engine.detect(self.settings(CONTAINER_ENGINE="docker", FAKE_ENGINE_NETWORK=plain)).network_gateway(
-                "agents"
-            ),
-            "172.19.0.1",
-        )
-        podman = '{"subnets": [{"subnet": "10.89.0.0/24", "gateway": "10.89.0.1"}]}'
-        self.assertEqual(
-            engine.detect(self.settings(CONTAINER_ENGINE="podman", FAKE_ENGINE_NETWORK=podman)).network_gateway(
-                "agents"
-            ),
-            "10.89.0.1",
-        )
-        with self.assertRaisesRegex(TokenCrateError, "invalid JSON"):
-            engine.detect(self.settings(CONTAINER_ENGINE="docker", FAKE_ENGINE_NETWORK="nope")).network_gateway(
-                "agents"
-            )
-        # The fake answers Podman's shape for the podman name without a setting.
-        self.assertEqual(engine.detect(self.settings(CONTAINER_ENGINE="podman")).network_gateway("ui"), "10.89.0.1")
-        missing = engine.detect(self.settings(CONTAINER_ENGINE="docker", FAKE_ENGINE_NETWORK="missing"))
-        with self.assertRaisesRegex(TokenCrateError, "docker network failed"):
-            missing.network_gateway("agents")
-        self.assertEqual(missing.network_gateway("agents", missing_ok=True), "")
-
     def test_the_stack_record_decides_the_engine_and_refuses_a_disagreeing_setting(self) -> None:
         # Podman is usable, so detection would pick it; a stack recorded on
         # Docker keeps `down` and `status` on Docker until it is forgotten.
@@ -419,11 +91,11 @@ class EngineTests(unittest.TestCase):
         # `up` passes what doctor gathered; a selection that disagrees with
         # the record is refused the same way, and a consistent one is used
         # without another probe.
-        probed = engine.select(self.settings(CONTAINER_ENGINE="docker").subprocess_env(), "docker")
+        probed = engine.select(self.settings(CONTAINER_ENGINE="docker").environ, "docker")
         with patch.object(engine, "select") as select:
             self.assertEqual(engine.detect(self.settings(), selection=probed).name, "docker")
         select.assert_not_called()
-        other = engine.select(self.settings().subprocess_env(), "podman")
+        other = engine.select(self.settings().environ, "podman")
         with self.assertRaisesRegex(TokenCrateError, "the containers run on docker, not podman"):
             engine.detect(self.settings(), selection=other)
         # Another project's record, and no record, leave detection alone.
@@ -488,80 +160,119 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(engine.loopback_bind_error(port), "")
         docker.require_port("llama", port)
 
-    def test_bridge_forwarding_reads_the_flag_in_the_rootless_namespace(self) -> None:
-        for flag, expected in (("0", ("0", "")), ("1", ("1", ""))):
-            podman = engine.detect(self.settings(CONTAINER_ENGINE="podman", FAKE_ENGINE_FORWARDING=flag))
-            self.assertEqual(podman.bridge_forwarding("podman1"), expected)
-        podman = engine.detect(self.settings(CONTAINER_ENGINE="podman", FAKE_ENGINE_FORWARDING="missing"))
-        self.assertEqual(
-            podman.bridge_forwarding("podman1"),
-            ("", "cat: /proc/sys/net/ipv4/conf/podman1/forwarding: No such file or directory"),
-        )
-        podman = engine.detect(self.settings(CONTAINER_ENGINE="podman", FAKE_ENGINE_FORWARDING="fail"))
-        self.assertEqual(podman.bridge_forwarding("podman1"), ("", "Error: cannot join the rootless network namespace"))
-
-    def test_network_address_reads_the_projects_network_and_is_empty_otherwise(self) -> None:
-        docker = engine.detect(self.settings(CONTAINER_ENGINE="docker"))
-        networks = {"tokencrate_agents": {"IPAddress": "10.89.1.3"}, "tokencrate_default": {"IPAddress": "10.89.0.4"}}
-        cases = (
-            (subprocess.CompletedProcess([], 0, json.dumps(networks), ""), "10.89.0.4"),
-            # Another project's default network is not this one's.
-            (subprocess.CompletedProcess([], 0, json.dumps({"other_default": {"IPAddress": "10.1.0.2"}}), ""), ""),
-            (subprocess.CompletedProcess([], 0, "null", ""), ""),
-            (subprocess.CompletedProcess([], 0, "not json", ""), ""),
-            (subprocess.CompletedProcess([], 1, "", "Error: no such container"), ""),
-        )
-        for result, expected in cases:
-            with self.subTest(result=result), patch.object(docker, "command", return_value=result) as command:
-                self.assertEqual(docker.network_address("judge-id", "default"), expected)
-                command.assert_called_once_with(
-                    "inspect", "--format", "{{json .NetworkSettings.Networks}}", "judge-id", capture=True, check=False
-                )
-
     def test_inspect_engine_reads_the_docker_server_version(self) -> None:
         settings = self.settings(CONTAINER_ENGINE="docker")
-        facts = engine.inspect_engine("docker", settings.subprocess_env())
+        facts = engine.inspect_engine("docker", settings.environ)
         self.assertEqual((facts.usable, facts.server_version), (True, "29.7.2-fake"))
-        self.assertEqual(engine.inspect_engine("podman", settings.subprocess_env()).server_version, "")
+        self.assertEqual(engine.inspect_engine("podman", settings.environ).server_version, "")
 
-    def test_token_and_pins_never_reach_the_engine_environment(self) -> None:
-        settings = self.settings(CONTAINER_ENGINE="docker", HF_TOKEN="secret-fixture", PI_VERSION="from-shell")
-        self.assertEqual(settings.hf_token, "secret-fixture")
+    def test_the_token_never_reaches_the_engine(self) -> None:
+        docker = self.fake.engine(HF_TOKEN="secret-fixture")
+        self.assertEqual(docker.settings.hf_token, "secret-fixture")
         # The fake engine exits 1 when HF_TOKEN is in its environment.
-        docker = engine.detect(settings)
-        self.assertEqual(docker.compose("ps", capture=True).returncode, 0)
+        self.assertEqual(docker.containers(), [])
 
-    def test_container_lookup_and_state(self) -> None:
-        idle = engine.detect(self.settings(CONTAINER_ENGINE="docker"))
-        self.assertEqual(idle.llama_container_ids(), [])
-        with self.assertRaisesRegex(TokenCrateError, "is not running"):
-            idle.running_llama_id()
-        running = engine.detect(self.settings(CONTAINER_ENGINE="docker", FAKE_ENGINE_LLAMA_RUNNING="true"))
-        self.assertEqual(running.running_llama_id(), "fake-llama-container")
-        self.assertEqual(running.container_state("fake-llama-container"), "running")
-        exited = engine.detect(self.settings(CONTAINER_ENGINE="docker", FAKE_ENGINE_STATE="exited"))
-        self.assertEqual(exited.container_state("x"), "exited")
+    def test_a_device_node_gets_a_group_only_when_not_everyone_may_open_it(self) -> None:
+        # Docker gets the node's own group id, rootless Podman the caller's
+        # groups.
+        for name, mode, group in (
+            ("docker", 0o660, "987"),
+            ("podman", 0o660, "keep-groups"),
+            ("docker", 0o666, ""),
+            ("podman", 0o666, ""),
+        ):
+            node = os.stat_result((stat.S_IFCHR | mode, 0, 0, 1, 0, 987, 0, 0, 0, 0))
+            with self.subTest(engine=name, mode=oct(mode)), patch.object(engine.os, "stat", return_value=node):
+                self.assertEqual(engine.render_group(name, "/dev/dri/renderD128"), group)
+
+    def test_containers_are_found_by_their_labels_alone(self) -> None:
+        docker = self.fake.engine()
+        with self.assertRaisesRegex(TokenCrateError, "the llama container is not running"):
+            docker.running_llama_id()
+        self.fake.add_container("tokencrate-llama", {})
+        self.assertEqual((docker.containers(), docker.container("llama")), ([], None))
+        self.assertTrue(docker.foreign_container("tokencrate-llama"))
+        self.assertFalse(docker.foreign_container("nothing"))
+        self.fake.add_role("judge", state="exited")
+        self.assertEqual(engine.name_of(docker.container("judge")), "tokencrate-judge")
+        self.assertEqual(docker.containers(all_states=False), [])
+        self.assertEqual(docker.container_state("tokencrate-judge"), "exited")
+        self.assertEqual(docker.container_state("nothing"), "removed")
+        self.fake.add_container("mine", {PROJECT_LABEL: "tokencrate", ROLE_LABEL: "llama"})
+        self.assertEqual(docker.running_llama_id(), "id-mine")
+
+    def test_a_container_that_ends_between_a_listing_and_its_inspection_is_left_out(self) -> None:
+        docker = self.fake.engine()
+        self.fake.add_role("llama")
+        with patch.object(engine.Engine, "_listed", return_value=["id-gone", "id-tokencrate-llama"]):
+            self.assertEqual([engine.name_of(item) for item in docker.containers()], ["tokencrate-llama"])
+        docker.env["FAKE_ENGINE_FAIL"] = "container inspect"
+        with self.assertRaisesRegex(TokenCrateError, "docker container inspect failed: .*makes this call fail"):
+            docker.containers()
+
+    def test_a_port_belongs_to_the_container_that_may_have_it(self) -> None:
+        docker = self.fake.engine()
+        self.fake.add_ui("pi-web", "4224")
+        docker.require_port("tokencrate-ui-forward-pi-web", "4224")
+        with self.assertRaisesRegex(TokenCrateError, "port 4224 belongs to the container tokencrate-ui-forward-pi-web"):
+            docker.require_port("", "4224")
+
+    def test_a_volume_is_kept_replaced_when_its_options_differ_and_refused_when_foreign(self) -> None:
+        for name in engine.ENGINES:
+            volume = Volume(f"{name}-x", (("a", "b"),))
+            tested = self.fake.engine(name)
+            with self.subTest(engine=name):
+                tested.ensure_volume(volume)
+                made = self.fake.volumes()[volume.name]
+                self.assertEqual(made["Options"], volume_options(tested.host))
+                self.assertEqual(made["Labels"], {"a": "b", PROJECT_LABEL: "tokencrate"})
+                self.fake.forget_calls()
+                tested.ensure_volume(volume)
+                self.assertEqual(self.fake.calls("volume", "create"), [])
+                self.fake.add_volume(volume.name, {PROJECT_LABEL: "tokencrate"})
+                tested.ensure_volume(volume)
+                self.assertEqual(self.fake.volumes()[volume.name], made)
+                self.fake.add_volume(volume.name)
+                with self.assertRaisesRegex(TokenCrateError, f"remove it \\({name} volume rm {name}-x\\) or set"):
+                    tested.ensure_volume(volume)
+                self.assertEqual(self.fake.volumes()[volume.name]["Options"], None)
+
+    def test_a_volume_in_use_with_other_options_is_named_with_the_way_out(self) -> None:
+        docker = self.fake.engine()
+        self.fake.add_volume("x", {PROJECT_LABEL: "tokencrate"})
+        self.fake.add_container("user", {}, Volumes=["x"])
+        with self.assertRaisesRegex(TokenCrateError, "volume x has other options .*being used.*; run: .* down$"):
+            docker.ensure_volume(Volume("x"))
+
+    def test_docker_gets_a_bridge_for_each_kind_of_network_and_podman_none(self) -> None:
+        for name in engine.ENGINES:
+            tested = self.fake.engine(name)
+            for network in ("none", *engine.DOCKER_BRIDGES):
+                tested.start(Container(name=f"{name}-{network}", image="x", role="proxy", network=network))
+        isolated = {"com.docker.network.bridge.enable_icc": "false"}
+        self.assertEqual(
+            {name: network["Options"] for name, network in self.fake.networks().items()},
+            {
+                "tokencrate_pub": {**isolated, "com.docker.network.bridge.enable_ip_masquerade": "false"},
+                "tokencrate_out": isolated,
+            },
+        )
+        for network in self.fake.networks().values():
+            self.assertEqual(network["Labels"], {PROJECT_LABEL: "tokencrate"})
 
     def test_a_failing_engine_command_becomes_a_user_facing_error(self) -> None:
         docker = engine.detect(self.settings(CONTAINER_ENGINE="docker"))
-        # The fake engine exits 1 for an invocation the wrapper never makes.
+        # The fake engine fails for an invocation the wrapper never makes.
         with self.assertRaisesRegex(TokenCrateError, "docker bogus failed"):
             docker.command("bogus", capture=True)
-        self.assertEqual(docker.command("bogus", capture=True, check=False).returncode, 1)
-
-    def test_captured_compose_failures_keep_the_diagnostic(self) -> None:
-        docker = engine.Engine("docker", self.settings())
-        failure = subprocess.CompletedProcess([], 1, "", "invalid integer in services.llama.pids_limit")
-        with patch.object(engine, "_run", return_value=failure):
-            with self.assertRaisesRegex(TokenCrateError, "invalid integer in services.llama.pids_limit"):
-                docker.compose("config", capture=True)
+        self.assertEqual(docker.command("bogus", capture=True, check=False).returncode, 125)
 
     def test_removal_tolerates_auto_removed_clients_but_reports_engine_errors(self) -> None:
         docker = engine.Engine("docker", self.settings())
         success = subprocess.CompletedProcess([], 0, "", "")
         missing = subprocess.CompletedProcess([], 1, "", "No such container: terminal")
         with patch.object(engine, "_run", side_effect=[success, missing]):
-            docker.remove_containers([{"Id": "terminal"}])
+            docker.remove_containers(["terminal"])
         removing = subprocess.CompletedProcess(
             [], 1, "", "Error response from daemon: removal of container terminal is already in progress"
         )
@@ -569,7 +280,7 @@ class EngineTests(unittest.TestCase):
             patch.object(engine, "_run", side_effect=[success, removing, missing]) as run,
             patch.object(engine.time, "sleep") as sleep,
         ):
-            docker.remove_containers([{"Id": "terminal"}])
+            docker.remove_containers(["terminal"])
         self.assertEqual([call.args[0][1] for call in run.call_args_list], ["stop", "rm", "rm"])
         sleep.assert_called_once_with(0.1)
         with (
@@ -577,34 +288,24 @@ class EngineTests(unittest.TestCase):
             patch.object(engine.time, "monotonic", side_effect=[0, 0, 31]),
             self.assertRaisesRegex(TokenCrateError, "rm failed: .*removal .* is already in progress"),
         ):
-            docker.remove_containers([{"Id": "terminal"}])
+            docker.remove_containers(["terminal"])
         denied = subprocess.CompletedProcess([], 1, "", "permission denied")
         with patch.object(engine, "_run", return_value=denied):
             with self.assertRaisesRegex(TokenCrateError, "stop failed: permission denied"):
-                docker.remove_containers([{"Id": "terminal"}])
+                docker.remove_containers(["terminal"])
 
-    def test_fake_config_label_handles_missing_render_and_explicit_overrides(self) -> None:
-        for rendered in (False, True):
-            if rendered:
-                self.scratch.render_fixture("fixture")
-            config = self.scratch.root / "build/models.ini"
-            expected = hashlib.sha256(config.read_bytes()).hexdigest() if rendered else ""
-            for overrides, digest in (
-                ({}, expected),
-                ({"FAKE_ENGINE_CONFIG_SHA256": "explicit-digest"}, "explicit-digest"),
-                ({"FAKE_ENGINE_CONFIG_SHA256": ""}, ""),
-            ):
-                with self.subTest(rendered=rendered, overrides=overrides):
-                    selected = engine.detect(self.settings(FAKE_ENGINE_LLAMA_RUNNING="true", **overrides))
-                    result = selected.command(
-                        "inspect",
-                        "--format",
-                        '{{index .Config.Labels "io.tokencrate.config-sha256"}}',
-                        selected.running_llama_id(),
-                        capture=True,
-                    )
-                    self.assertEqual(result.stdout, digest + "\n")
-                    self.assertEqual(result.stderr, "")
+    def test_an_interrupted_start_stops_the_container_its_client_still_creates(self) -> None:
+        docker = self.fake.engine()
+        client = mock.Mock()
+        client.wait.side_effect = [KeyboardInterrupt, subprocess.TimeoutExpired("run", 0.5), 0, 0]
+        client.poll.side_effect = [None, None, 137]
+        with (
+            patch.object(engine.subprocess, "Popen", return_value=client),
+            patch.object(engine.Engine, "command") as command,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            docker.attach(Container(name="terminal", image="x", role="agent"))
+        self.assertEqual([call.args for call in command.call_args_list], [("stop", "-t", "5", "terminal")] * 2)
 
 
 if __name__ == "__main__":

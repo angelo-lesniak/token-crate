@@ -263,25 +263,12 @@ class AllowlistTests(unittest.TestCase):
         # ACL, so every shape a start renders must define what the rules use.
         static = [line.split() for line in (SOURCE_ROOT / SQUID_CONF).read_text().splitlines()]
         static = [words for words in static if words and not words[0].startswith("#")]
-        relays = [
-            allowlists.Relay("llama", 8080, "10.89.0.3", 8080),
-            allowlists.Relay("judge", 8081, "10.89.0.4", 8080),
-        ]
-        offline = [
-            allowlists.Relay("llama", 8080, "llama", 8080),
-            allowlists.Relay("judge", 8081, "judge", 8080),
-        ]
         filtered = allowlists.Policy("filtered", (allowlists.Grant("pypi", "downloads", ("pypi.org", "*.example")),))
-        shapes = {
-            "filtered": (filtered, relays),
-            "report": (allowlists.Policy("report"), []),
-            "relay alone": (None, relays[:1]),
-            "offline relay": (None, offline),
-        }
-        for shape, (policy, served) in shapes.items():
-            with self.subTest(shape=shape):
-                rendered = allowlists.session_conf(policy, ["10.90.0.0/24", "fd00::/64"], served)
-                words = static + [line.split() for line in rendered.splitlines() if not line.startswith("#")]
+        report = allowlists.Policy("report")
+        rendered = {policy.mode: allowlists.session_conf(policy) for policy in (filtered, report)}
+        for mode, conf in rendered.items():
+            with self.subTest(mode=mode):
+                words = static + [line.split() for line in conf.splitlines() if not line.startswith("#")]
                 defined = SQUID_BUILTIN_ACLS | {line[1] for line in words if line[0] == "acl"}
                 used = {
                     name.lstrip("!")
@@ -290,35 +277,33 @@ class AllowlistTests(unittest.TestCase):
                     for name in line[ACL_ARGUMENTS[line[0]] :]
                 }
                 self.assertLessEqual(used, defined, f"undefined: {used - defined}")
-        rendered = {shape: allowlists.session_conf(policy, [], served) for shape, (policy, served) in shapes.items()}
         self.assertIn("acl allowed dstdomain -n pypi.org .example\n", rendered["filtered"])
         self.assertIn("acl allowed dstdom_regex -n .\n", rendered["report"])
-        self.assertIn(
-            "cache_peer llama parent 8080 0 no-query no-digest originserver name=llama\n", rendered["offline relay"]
+        # Only this container's own loopback, where the shim offers the port.
+        self.assertEqual(
+            [line[1] for line in static if line[0] == "http_port"], [f"127.0.0.1:{allowlists.FORWARD_PORT}"]
         )
-        for shape in ("relay alone", "offline relay"):
-            # compose/session-proxy.yaml binds /dev/null as its log.
-            self.assertIn("access_log none\n", rendered[shape])
-            self.assertNotIn("http_port 3128", rendered[shape])
-        # The order: the client rule first, the manager refused before a
-        # relay port is allowed, and no name rule after the one rule that
-        # resolves a name (to_private), so a refused name is never looked up.
-        access = [line[1:] for line in static if line[0] == "http_access"]
-
-        def lines(*acls: str, action: str = "deny") -> list[int]:
-            return [index for index, line in enumerate(access) if line[0] == action and set(acls) & set(line[1:])]
-
-        self.assertEqual(access[0], ["deny", "!clients", "all"])
-        self.assertLess(max(lines("manager")), min(lines("relay_port", action="allow")))
-        self.assertLess(max(lines("literal_ip", "denied", "!allowed", "allowed")), min(lines("to_private")))
-        # A name whose lookup failed matches no `dst` rule: right after
-        # to_private, a name that did not resolve is refused, before the
-        # final allow.
-        self.assertEqual(lines("!resolved"), [max(lines("to_private")) + 1])
-        self.assertEqual(access[-1], ["allow", "all"])
-        self.assertEqual(access[-2], ["deny", "!resolved", "all"])
-        # Squid answers with the page of the last ACL on the denying line.
-        self.assertTrue(all(line[-1] == "all" for line in access if line[0] == "deny"))
+        # The whole policy. The client rule is first. No name or port rule
+        # comes after to_private, the first rule that resolves a name, so a
+        # refused name is never looked up. A name whose lookup failed matches
+        # no `dst` rule, so !resolved follows it. Squid answers with the page
+        # of the last ACL on the denying line, so each ends with `all`.
+        self.assertEqual(
+            [" ".join(line[1:]) for line in static if line[0] == "http_access"],
+            [
+                "deny !localhost all",
+                "deny manager all",
+                "deny literal_ip all",
+                "deny denied all",
+                "deny !allowed all",
+                "deny CONNECT !tls_port !plain_port all",
+                "deny !CONNECT !plain_scheme all",
+                "deny !CONNECT !plain_port all",
+                "deny to_private all",
+                "deny !resolved all",
+                "allow all",
+            ],
+        )
         self.assertEqual(
             [line for line in static if line[0] == "deny_info"], [["deny_info", "403:ERR_TOKENCRATE_DENIED", "all"]]
         )
@@ -353,7 +338,7 @@ class AllowlistTests(unittest.TestCase):
                 allowlists.Grant("named hosts", "", ("api.example.com",)),
             ),
         )
-        lines, warnings = allowlists.start_lines(policy, log, "other UIs share the ui network")
+        lines, warnings = allowlists.start_lines(policy, log)
         self.assertEqual(
             lines,
             [
@@ -363,7 +348,6 @@ class AllowlistTests(unittest.TestCase):
                 "  github: github.com - equivalent to full egress",
                 "  named hosts: api.example.com - unclassified (treat as equivalent to full egress)",
                 "  denied: gist.github.com",
-                "  peers: other UIs share the ui network",
             ],
         )
         # Named hosts say what they are on their own line; a list of class
@@ -386,10 +370,6 @@ class AllowlistTests(unittest.TestCase):
                 f"and the proxy logs each request's host to {log}."
             ],
         )
-        # Report mode has no allowlist block: the peers go into its warning.
-        lines, warnings = allowlists.start_lines(allowlists.Policy("report"), log, "others share it")
-        self.assertEqual(lines, [])
-        self.assertTrue(warnings[0].endswith(f"logs each request's host to {log}; others share it."))
 
 
 def log_line(host: str, status: str = "200", result: str = "TCP_TUNNEL", at: str = "1796766298.465", **more) -> str:

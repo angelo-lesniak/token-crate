@@ -33,6 +33,7 @@ from . import (
     egresslog,
     env,
     features,
+    legacy,
     models,
     probe,
     profiles,
@@ -426,17 +427,11 @@ def cmd_up(context: Context, options: Options, _names: list[str]) -> None:
         loaded.require(settings.default_profile)
     runtime.prepare_host_directories(settings)
     engine = engines.detect(settings, selection=facts.selection)
-    # A Docker network that keeps a gateway address must refuse before a
-    # download.
-    runtime.require_isolated_networks(engine)
-    # The services `up` recreates must not take a dead session's address
-    # under its port forwarder, and no session proxy with a route out
-    # outlives its session.
+    # No proxy with a route out outlives its session.
     stale.sweep(engine)
     if weights_catalog:
         run_weights(settings, "fetch", weights_catalog)
     runtime.start_stack(settings, engine, loaded, int(options.get("--timeout", 600)))
-    runtime.warn_about_stale_relays(engine)
 
 
 def cmd_down(context: Context, _options: Options, _names: list[str]) -> None:
@@ -445,6 +440,8 @@ def cmd_down(context: Context, _options: Options, _names: list[str]) -> None:
 
 def cmd_status(context: Context, _options: Options, _names: list[str]) -> None:
     engine = engines.detect(context.settings, launching=False)
+    if old := legacy.problem(engine):
+        warn(old)
     runtime.print_containers(context.settings, engine)
     uis.print_status(engine)
     publish.print_status(engine)
@@ -454,10 +451,10 @@ def cmd_status(context: Context, _options: Options, _names: list[str]) -> None:
 def cmd_logs(context: Context, _options: Options, _names: list[str]) -> int:
     require_model_server(context.settings, "logs", "browser UIs have ui logs")
     engine = engines.detect(context.settings, launching=False)
-    ids = engine.container_ids("llama", all_states=True)
-    if len(ids) != 1:
-        raise TokenCrateError("logs needs exactly one llama container in this Compose project")
-    return engine.command("logs", "--follow", ids[0], check=False).returncode
+    llama = engine.container("llama")
+    if llama is None:
+        raise TokenCrateError("there is no llama container (run: bash bin/tokencrate up)")
+    return engine.command("logs", "--follow", llama["Id"], check=False).returncode
 
 
 def cmd_smoke(context: Context, options: Options, _names: list[str]) -> int:
@@ -466,16 +463,12 @@ def cmd_smoke(context: Context, options: Options, _names: list[str]) -> int:
 
 def cmd_agent_check(context: Context, options: Options, _names: list[str]) -> int:
     ports = publish.parse(options.get("--publish", []))
-    agent = options["--agent"]
     options = apply_stack(context, options)
-    engine = engines.detect(context.settings)
     return agents.agent_check(
         context.settings,
-        engine,
+        engines.detect(context.settings),
         context.configuration,
-        agent,
         options.get("--profile", ""),
-        ui_targets=uis.peer_targets(engine),
         feature_names=options.get("--features"),
         egress=options.get("--egress", ""),
         skill_request=skill_request(options),
@@ -762,7 +755,7 @@ COMMANDS = (
     Command(
         "down",
         "",
-        "Stop and remove the model, terminal agents, browser UIs, and Compose networks.",
+        "Stop and remove the model, terminal agents, browser UIs, and their volumes and networks.",
         {},
         cmd_down,
     ),
@@ -1003,13 +996,13 @@ def dispatch(argv: list[str]) -> int:
 
 def install_signal_handlers() -> None:
     """A hang-up or termination ends the wrapper the way an exception does,
-    so its `with` and `try` blocks unwind: the Compose client is killed,
-    and `agent` stops the session container it started (which the client
-    alone would leave running). A disposition of SIG_IGN, which `nohup`
+    so its `with` and `try` blocks unwind, and `agent` stops the session
+    container it started (which the engine's client alone would leave
+    running). A disposition of SIG_IGN, which `nohup`
     and `setsid` leave behind, is respected: a backgrounded `up` or
     `weights fetch` keeps running. The first signal ignores both from then
-    on, so a second hang-up cannot cut the unwind short and leave a session
-    proxy and its network behind."""
+    on, so a second hang-up cannot cut the unwind short and leave a session's
+    proxy behind."""
 
     def raise_exit(signum: int, _frame: object) -> None:
         for each in (signal.SIGHUP, signal.SIGTERM):

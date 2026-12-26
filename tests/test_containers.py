@@ -7,6 +7,7 @@ import unittest
 from dataclasses import fields, replace
 
 from tokencrate.containers import (
+    PROXY_VARIABLES,
     Container,
     Host,
     Mount,
@@ -52,8 +53,8 @@ FULL = Container(
 )
 
 
-def full_arguments(host: Host, identity: list[str], network: str, owner: str) -> list[str]:
-    """FULL's whole argument list, given the three parts the engines spell apart."""
+def full_arguments(host: Host, identity: list[str], network: str, owner: str, unset: tuple[str, ...]) -> list[str]:
+    """FULL's whole argument list, given the four parts the engines spell apart."""
     return [
         *("run", "--detach", "--rm", "--tty", "--interactive"),
         *("--label", f"io.tokencrate.spec={spec_digest(host, FULL, 'sha256:1')}"),
@@ -71,6 +72,7 @@ def full_arguments(host: Host, identity: list[str], network: str, owner: str) ->
         *("--mount", "type=bind,source=/src/a.js,target=/etc/a.js,readonly"),
         *("--mount", 'type=bind,"source=/src/a, b:c",target=/project'),
         *("--volume", "crate-x-in:/run/tc/in:ro,z", "--volume", "crate-x-proxy:/run/tc/proxy:rw,z"),
+        *(argument for name in unset for argument in ("--env", f"{name}=")),
         *("--env", "HOME=/tmp", "--env", "EMPTY="),
         *("--label", "io.tokencrate.session=x"),
         *("--label", "io.tokencrate.project=crate", "--label", "io.tokencrate.role=publish"),
@@ -98,11 +100,12 @@ class RunArgumentsTests(unittest.TestCase):
                 ["--userns", "keep-id:uid=1001,gid=1002", "--sdnotify", "ignore", "--http-proxy=false"],
                 "pasta",
                 "U",
+                (),
             ),
         )
         self.assertEqual(
             run_arguments(DOCKER, FULL, "sha256:1", **started),
-            full_arguments(DOCKER, [], "crate_pub", "uid=1001,gid=1002"),
+            full_arguments(DOCKER, [], "crate_pub", "uid=1001,gid=1002", PROXY_VARIABLES),
         )
 
     def test_no_field_removes_the_hardening(self) -> None:
@@ -119,6 +122,13 @@ class RunArgumentsTests(unittest.TestCase):
                     self.assertEqual(len(values(arguments, "--pids-limit")), 1)
                     for option in values(arguments, "--security-opt"):
                         self.assertTrue(option == "no-new-privileges" or option.startswith("seccomp=/"), option)
+
+    def test_docker_adds_no_proxy_of_the_users(self) -> None:
+        # A value the container sets itself stays, once.
+        proxied = replace(MINIMAL, environment=(("HTTPS_PROXY", "http://127.0.0.1:3128"),))
+        found = values(run_arguments(DOCKER, proxied, ""), "--env")
+        self.assertEqual(len(found), 10)
+        self.assertEqual([value for value in found if not value.endswith("=")], ["HTTPS_PROXY=http://127.0.0.1:3128"])
 
     def test_a_built_image_is_never_pulled(self) -> None:
         for host in (PODMAN, DOCKER):

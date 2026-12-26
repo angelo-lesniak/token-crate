@@ -1,4 +1,5 @@
-"""The container engine: detection, Compose invocation, container lookup.
+"""The container engine: detection, and the containers, volumes, and
+networks of this project on it.
 
 Podman is selected before Docker; `CONTAINER_ENGINE` fixes the choice. Podman
 must be rootless and run crun (the keep-id mapping relies on it), and its
@@ -13,23 +14,46 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
+import sys
 import time
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import TokenCrateError, devices, warn
+from . import TokenCrateError, warn
+from .containers import (
+    PROJECT_LABEL,
+    ROLE_LABEL,
+    SPEC_LABEL,
+    Container,
+    Host,
+    Volume,
+    network_name,
+    run_arguments,
+    spec_digest,
+    volume_arguments,
+    volume_options,
+)
 from .env import Settings
 from .files import write_atomic
 
 ENGINES = ("podman", "docker")
-# Both Docker Compose and podman-compose apply these labels.
-PROJECT_LABEL = "com.docker.compose.project"
-SERVICE_LABEL = "com.docker.compose.service"
-# On a session network (`Engine.create_network`): the wrapper process that
-# created it (`process_mark`), so `stale.sweep` leaves its start alone.
+# On everything a session starts: the wrapper process that started it
+# (`process_mark`), so `stale.sweep` leaves a start that still runs alone.
 WRAPPER_LABEL = "io.tokencrate.wrapper"
+# Docker's bridges, by `Container.network`. No container reaches another on
+# its bridge; a publisher's packets keep their private source address, so
+# none of them finds a way back from outside the host.
+DOCKER_BRIDGES = {
+    "publish": {
+        "com.docker.network.bridge.enable_icc": "false",
+        "com.docker.network.bridge.enable_ip_masquerade": "false",
+    },
+    "out": {"com.docker.network.bridge.enable_icc": "false"},
+}
 
 
 def process_mark(pid: int) -> str:
@@ -58,12 +82,36 @@ def publishes(container: dict, port: str) -> bool:
     )
 
 
-def addresses(container: dict) -> dict[str, str]:
-    """A listed container's (`Engine.containers`) IPv4 address on each
-    network it is attached to, by the network's engine name; one container
-    by ID on one network is `Engine.network_address`."""
-    networks = (container.get("NetworkSettings") or {}).get("Networks") or {}
-    return {network: str(value["IPAddress"]) for network, value in networks.items() if (value or {}).get("IPAddress")}
+def label(document: dict, name: str) -> str:
+    """A label of a container or volume as `inspect` reports it."""
+    return ((document.get("Config") or document).get("Labels") or {}).get(name, "")
+
+
+def name_of(container: dict) -> str:
+    return str(container.get("Name") or "").lstrip("/")
+
+
+def state_of(container: dict) -> str:
+    return str((container.get("State") or {}).get("Status") or "unknown")
+
+
+def missing_only(errors: str | None) -> bool:
+    """Whether every line of a failed command on several containers,
+    volumes, or networks says that one of them does not exist."""
+    lines = [line.lower() for line in (errors or "").splitlines() if line.strip()]
+    gone = ("no such ", "no container with", "not found")
+    return bool(lines) and all(any(text in line for text in gone) for line in lines)
+
+
+@contextlib.contextmanager
+def uninterrupted() -> Iterator[None]:
+    """Ctrl-C is ignored, by the engine commands of the block too, so that
+    a second one cannot cut a removal short."""
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
 def _run(command: list[str], env: dict[str, str], **kwargs) -> subprocess.CompletedProcess:
@@ -139,7 +187,7 @@ class EngineFacts:
     # The first line of what the engine said when it was not reachable.
     error: str = ""
     provider: str = ""
-    # Docker: the daemon's version, which is what the network options need.
+    # Docker: the daemon's version; `docker --version` is the client's.
     server_version: str = ""
     rootless: str = ""
     runtime: str = ""
@@ -187,70 +235,8 @@ def render_group(engine: str, node: str) -> str:
     return "keep-groups" if engine == "podman" else str(info.st_gid)
 
 
-# The backend overlay of each device (compose/<service>-<backend>.yaml);
-# `amd` takes LLM_AMD_BACKEND as devices.amd_backend resolves it, and a
-# model service on `cpu` is compose.yaml itself.
+# The llama.cpp backend of each device; `amd` has two (devices.amd_backend).
 DEVICE_BACKENDS = {"nvidia": "cuda", "cpu": "cpu"}
-# The metrics collector's switch and directory for the llama service
-# (LLM_DASHBOARD=true).
-METRICS_OVERLAY = "compose/llama-metrics.yaml"
-
-
-def model_files(engine: str, settings: Settings, model_overlays: bool) -> tuple[list[str], dict[str, str]]:
-    """The Compose files of the model services after compose.yaml, which is
-    their CPU configuration, and the variables they and the agent services
-    read. With `model_overlays`: the backend overlay of each service on a
-    GPU (the judge's only with LLM_JUDGE_SERVER on), then a render-group
-    overlay for each service on `amd` whose node not everyone may open,
-    then the metrics collector's with LLM_DASHBOARD on.
-    The AMD node is the one render node of PCI vendor AMD
-    (`devices.vendor_render_node`, which refuses a host with none or
-    several); ROCm adds the compute node, whose group must be the render
-    node's on Docker, which adds one group by number. Without
-    `model_overlays` no device is looked up, so a call that starts no
-    model service works when a device is gone."""
-    variables = {"TOKENCRATE_JUDGE_TIMEOUT_MS": str(devices.JUDGE_TIMEOUT_MS[settings.judge_device])}
-    if not model_overlays:
-        return [], variables
-    services = {"llama": (settings.device, "LLM_DEVICE")}
-    if settings.judge_server:
-        services["judge"] = (settings.judge_device, "LLM_JUDGE_DEVICE")
-    backends = dict(DEVICE_BACKENDS)
-    group = ""
-    on_amd = [key for device, key in services.values() if device == "amd"]
-    if on_amd:
-        who = " and ".join(f"{key}=amd" for key in on_amd)
-        node = devices.vendor_render_node("amd", who, devices.DRM_CLASS, devices.DRI_DIRECTORY)
-        backends["amd"], _ = devices.amd_backend(
-            settings.amd_backend, node, devices.KFD, devices.KFD_TOPOLOGY, devices.DRM_CLASS
-        )
-        nodes = [node]
-        if backends["amd"] == "rocm":
-            if problem := devices.kfd_problem(devices.KFD):
-                raise TokenCrateError(f"{who} with the ROCm backend: {problem}; set LLM_AMD_BACKEND=vulkan")
-            nodes.append(str(devices.KFD))
-        groups = {render_group(engine, path) for path in nodes} - {""}
-        if len(groups) > 1:
-            raise TokenCrateError(
-                f"{who} with the ROCm backend: {' and '.join(nodes)} open to different groups "
-                f"({', '.join(sorted(groups))}), and Docker adds one; set LLM_AMD_BACKEND=vulkan"
-            )
-        group = groups.pop() if groups else ""
-        variables["TOKENCRATE_AMD_RENDER_NODE"] = node
-        if group:
-            variables["TOKENCRATE_AMD_RENDER_GROUP"] = group
-    files = []
-    for service, (device, _key) in services.items():
-        backend = backends[device]
-        if backend != "cpu":
-            files.append(f"compose/{service}-{backend}.yaml")
-    if group:
-        files += [
-            f"compose/{service}-render-group.yaml" for service, (device, _) in services.items() if device == "amd"
-        ]
-    if settings.dashboard:
-        files.append(METRICS_OVERLAY)
-    return files, variables
 
 
 @dataclass
@@ -260,7 +246,11 @@ class Engine:
 
     @property
     def env(self) -> dict[str, str]:
-        return self.settings.subprocess_env()
+        return self.settings.environ
+
+    @property
+    def host(self) -> Host:
+        return Host(self.name, self.settings.project_name, os.getuid(), os.getgid())
 
     def command(self, *args: str, capture: bool = False, check: bool = True) -> subprocess.CompletedProcess:
         """Run an engine command (`podman ...` or `docker ...`)."""
@@ -275,78 +265,6 @@ class Engine:
             _refuse_on_failure(result, capture, f"{self.name} {args[0]} failed")
         return result
 
-    def compose(
-        self,
-        *args: str,
-        compose_profiles: tuple[str, ...] = (),
-        overlays: tuple[str, ...] = (),
-        render_node: str = "",
-        model_overlays: bool = False,
-        capture: bool = False,
-        check: bool = True,
-        stdin: int | None = None,
-        **extra: str,
-    ) -> subprocess.CompletedProcess:
-        """Run `engine compose` with the wrapper's file list, from the
-        repository root: compose.yaml, with `model_overlays` (the starts of
-        `up`) the model services' device overlays (`model_files`), the engine's
-        overlay, and `overlays`, the agent and session-proxy overlays of a
-        start by name (compose/<name>.yaml), in the order the start chose
-        (`session.Launch`). `stdin` is passed to the subprocess
-        (`subprocess.DEVNULL` keeps a terminal the wrapper may not read from
-        away from the container). `render_node` is the GPU render node an agent
-        container gets (`session.render_node`), with the group that opens it
-        (`render_group`)."""
-        device_files, variables = model_files(self.name, self.settings, model_overlays)
-        files = ["--file", "compose.yaml"]
-        for overlay in device_files:
-            files += ["--file", overlay]
-        if self.name == "podman":
-            files += ["--file", "compose/podman.yaml"]
-        elif self.name == "docker":
-            files += ["--file", "compose/docker.yaml"]
-        for overlay in overlays:
-            files += ["--file", f"compose/{overlay}.yaml"]
-        group = render_group(self.name, render_node) if render_node else ""
-        if render_node:
-            files += ["--file", "compose/agent-render-node.yaml"]
-        if group:
-            files += ["--file", "compose/agent-render-group.yaml"]
-        for profile in compose_profiles:
-            files += ["--profile", profile]
-        env = self.settings.subprocess_env(**extra)
-        env.update(variables)
-        # A user's Compose environment must not turn a targeted start into
-        # removal of a sibling UI or a terminal `run` container.
-        env["COMPOSE_REMOVE_ORPHANS"] = "false"
-        # Podman rejects tmpfs uid=/gid=; U assigns the configured container
-        # user. Docker accepts uid=/gid= and does not understand U.
-        env["TOKENCRATE_HOME_OWNER"] = "U" if self.name == "podman" else f"uid={env['HOST_UID']},gid={env['HOST_GID']}"
-        if render_node:
-            env["TOKENCRATE_RENDER_NODE"] = render_node
-        if group:
-            env["TOKENCRATE_RENDER_GROUP"] = group
-        if self.name == "podman":
-            # Podman's OCI output cannot retain Dockerfile SHELL metadata; keep
-            # the Bash/pipefail build semantics for every Podman-backed provider.
-            env["BUILDAH_FORMAT"] = "docker"
-        result = _run(
-            [self.name, "compose", *files, "--env-file", "pins.env", *args],
-            env,
-            cwd=self.settings.root,
-            stdin=stdin,
-            stdout=subprocess.PIPE if capture else None,
-            stderr=subprocess.PIPE if capture else None,
-            text=True,
-        )
-        if check:
-            _refuse_on_failure(
-                result,
-                capture,
-                f"{self.name} compose {args[0] if args else ''} failed (status {result.returncode})",
-            )
-        return result
-
     @property
     def lock_file(self) -> Path:
         # One lock per project, whichever engine runs its stack (the stack
@@ -356,11 +274,10 @@ class Engine:
 
     @contextlib.contextmanager
     def lock(self, command: str = ""):
-        """Serialize the steps that change this checkout's stack: the Compose
-        `up`, `run`, and removal calls. An image build, a readiness wait,
-        and the pre-flight of an agent start run without it: the build is
-        content-addressed, the wait polls, and every pre-flight check
-        refuses on its own when the stack moves. The holder writes its PID
+        """Serialize the steps that change this checkout's stack: creating
+        its containers, volumes, and networks, and removing what another
+        command may be creating. A build, a wait, a session in the
+        foreground, and its own end run without it. The holder writes its PID
         and `command` into the lock file, so a second command can say whom
         it waits for before it blocks."""
         self.lock_file.parent.mkdir(parents=True, exist_ok=True)
@@ -392,42 +309,137 @@ class Engine:
     def forget_stack(self) -> None:
         self.stack_record.unlink(missing_ok=True)
 
-    def containers(self, *, all_states: bool = True) -> list[dict]:
-        result = self.command(
-            "ps",
-            *(["--all"] if all_states else []),
-            "--quiet",
-            "--filter",
-            f"label={PROJECT_LABEL}={self.settings.project_name}",
-            capture=True,
-        )
-        found = []
-        for cid in result.stdout.split():
-            inspected = self.command("inspect", "--format", "{{json .}}", cid, capture=True, check=False)
-            if inspected.returncode:
-                # A terminal run --rm may disappear between ps and inspect.
-                if self.container_missing(inspected.stderr):
-                    continue
-                raise TokenCrateError(f"could not inspect container {cid}: {(inspected.stderr or '').strip()}")
-            found.append(json.loads(inspected.stdout))
-        return found
+    # --- Containers --------------------------------------------------------
 
-    @staticmethod
-    def container_missing(message: str | None) -> bool:
-        return any(
-            text in (message or "").lower() for text in ("no such container", "no such object", "no container with")
-        )
+    def _listed(self, kind: str, *flags: str, only: str, owner: str) -> list[str]:
+        filters = [f"{owner or PROJECT_LABEL}={self.settings.project_name}", *([only] if only else [])]
+        wanted = [argument for value in filters for argument in ("--filter", f"label={value}")]
+        return self.command(kind, "ls", *flags, "--quiet", *wanted, capture=True).stdout.split()
 
-    def remove_containers(self, owned: list[dict]) -> None:
-        for item in owned:
+    def _inspect(self, kind: str, names: list[str]) -> list[dict]:
+        """The documents of those that still exist: a session's may go
+        between a listing and this call."""
+        if not names:
+            return []
+        result = self.command(kind, "inspect", "--format", "{{json .}}", *names, capture=True, check=False)
+        if result.returncode and not missing_only(result.stderr):
+            raise TokenCrateError(f"{self.name} {kind} inspect failed: {(result.stderr or '').strip()}")
+        return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+
+    def containers(self, *, all_states: bool = True, only: str = "", owner: str = "") -> list[dict]:
+        """This project's containers as `inspect` reports them; with `only`
+        (`<label>=<value>`) those that carry that label too. `owner` is the
+        label that names the project, PROJECT_LABEL unless given."""
+        flags = ("--all",) if all_states else ()
+        return self._inspect("container", self._listed("container", *flags, only=only, owner=owner))
+
+    def container(self, role: str) -> dict | None:
+        """The one container of a model service or its publisher, in any state."""
+        return next(iter(self.containers(only=f"{ROLE_LABEL}={role}")), None)
+
+    def running_llama_id(self) -> str:
+        found = self.container("llama")
+        if found is None or state_of(found) != "running":
+            raise TokenCrateError("the llama container is not running (run: bash bin/tokencrate up)")
+        return str(found["Id"])
+
+    def container_state(self, container_id: str) -> str:
+        """`.State.Status` of a container, by id or name (running, exited,
+        ...), or `removed` when the engine no longer knows the container."""
+        result = self.command("inspect", "--format", "{{.State.Status}}", container_id, capture=True, check=False)
+        return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "removed"
+
+    def foreign_container(self, name: str) -> bool:
+        """Whether a container of this name exists that belongs to no
+        project of this name (by its label); false for a name the engine
+        does not know."""
+        found = self._inspect("container", [name])
+        return bool(found) and not self._owns(found[0])
+
+    def require_port(self, name: str, port: str) -> None:
+        """Accept an occupied port only when the named container publishes
+        it; an empty name accepts none."""
+        for item in self.containers(all_states=False):
+            if publishes(item, port):
+                if name and name_of(item) == name:
+                    return
+                raise TokenCrateError(f"host port {port} belongs to the container {name_of(item)}; choose another port")
+        if cause := loopback_bind_error(port):
+            advice = "choose a higher one" if cause.endswith(UNPRIVILEGED_HINT) else "choose another port"
+            raise TokenCrateError(f"cannot use host port {port}: {cause}; {advice}")
+
+    def pull(self, image: str) -> None:
+        """Fetch a pinned upstream image unless the engine has it. A start
+        would do so too, but silently and under the stack lock."""
+        if self.command("image", "inspect", image, capture=True, check=False).returncode:
+            self.command("pull", image)
+
+    def start(self, container: Container, image_id: str = "") -> None:
+        """Run the container in the background, on Docker with its bridge.
+        The caller holds the stack lock."""
+        self._require_volumes(container)
+        if self.name == "docker" and container.network != "none":
+            self._ensure_bridge(container.network)
+        self.command(*run_arguments(self.host, container, image_id, detach=True), capture=True)
+
+    def ensure(self, container: Container) -> None:
+        """Keep the container when it runs from these arguments and the
+        image that now has its name; start it anew otherwise. An upstream
+        image is named by its digest, and may not be pulled yet."""
+        image_id = ""
+        if container.built:
+            inspected = self.command("image", "inspect", "--format", "{{.Id}}", container.image, capture=True)
+            image_id = inspected.stdout.strip()
+        digest = spec_digest(self.host, container, image_id)
+        found = self.containers(only=f"{ROLE_LABEL}={container.role}")
+        if any(state_of(item) == "running" and label(item, SPEC_LABEL) == digest for item in found):
+            return
+        self.remove_containers(item["Id"] for item in found)
+        self.start(container, image_id)
+
+    def attach(self, container: Container, *, tty: bool = False) -> int:
+        """Run the container in the foreground, removed when it ends, and
+        return its status. It gets a terminal only with `tty`; a terminal
+        on stdin that is not the caller's to give (a job under `timeout`, a
+        background job) is replaced by /dev/null, because the engine would
+        read it and stop the job with SIGTTIN. A pipe on stdin reaches the
+        container. When this process is interrupted, the container is
+        stopped before the exception goes on."""
+        self._require_volumes(container)
+        arguments = run_arguments(self.host, container, "", remove=True, tty=tty, stdin=True)
+        stdin = subprocess.DEVNULL if not tty and sys.stdin.isatty() else None
+        client = subprocess.Popen([self.name, *arguments], env=self.env, stdin=stdin)
+        try:
+            return client.wait()
+        except BaseException:
+            with uninterrupted():
+                self._stop_client(client, container.name)
+            raise
+
+    def _stop_client(self, client: subprocess.Popen, name: str) -> None:
+        """Stop the container a `run` client waits for. The client may still
+        be creating it, so the stop is tried until the client is gone."""
+        deadline = time.monotonic() + 15
+        while client.poll() is None and time.monotonic() < deadline:
+            self.command("stop", "-t", "5", name, capture=True, check=False)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                client.wait(timeout=0.5)
+        client.kill()
+        client.wait()
+
+    def remove_containers(self, names: Iterable[str]) -> None:
+        """Stop and remove containers by ID or name, in order. A process
+        gets its stop signal, so that a proxy still logs the tunnels it
+        closes."""
+        for name in names:
             for action in ("stop", "rm"):
                 deadline = time.monotonic() + 30
                 while True:
-                    result = self.command(action, item["Id"], capture=True, check=False)
+                    result = self.command(action, name, capture=True, check=False)
                     # Stopping a run --rm container also removes it. Docker
                     # may still be removing it when stop returns, so the
                     # `rm` is retried until that removal is done.
-                    if not result.returncode or self.container_missing(result.stderr):
+                    if not result.returncode or missing_only(result.stderr):
                         break
                     detail = (result.stderr or "").strip()
                     removing = "removal of container " in detail and "is already in progress" in detail
@@ -435,176 +447,71 @@ class Engine:
                         raise TokenCrateError(f"{self.name} {action} failed: {detail}")
                     time.sleep(0.1)
 
-    def require_port(self, name: str, port: str) -> None:
-        """Accept an occupied port only when the named service or container
-        publishes it (llama-forward is one service; a UI forwarder is one container
-        of the shared `ui-forward` service); an empty name accepts none."""
-        for item in self.containers(all_states=False):
-            if publishes(item, port):
-                holder = (item.get("Name") or "").lstrip("/")
-                if name and name in (item["Config"]["Labels"].get(SERVICE_LABEL), holder):
-                    return
-                raise TokenCrateError(f"host port {port} belongs to the container {holder}; choose another port")
-        if cause := loopback_bind_error(port):
-            advice = "choose a higher one" if cause.endswith(UNPRIVILEGED_HINT) else "choose another port"
-            raise TokenCrateError(f"cannot use host port {port}: {cause}; {advice}")
+    # --- Volumes and networks ----------------------------------------------
 
-    def container_ids(self, service: str, *, all_states: bool = False) -> list[str]:
-        """The running container(s) of one service of this Compose project
-        (every state with all_states), asked from the engine directly
-        through the standard Compose labels."""
-        result = self.command(
-            "ps",
-            *(["--all"] if all_states else []),
-            "--quiet",
-            "--filter",
-            f"label={PROJECT_LABEL}={self.settings.project_name}",
-            "--filter",
-            f"label={SERVICE_LABEL}={service}",
-            capture=True,
+    def volumes(self) -> list[dict]:
+        """This project's volumes as `inspect` reports them."""
+        return self._inspect("volume", self._listed("volume", only="", owner=""))
+
+    def remove_all(self, kind: str, *, only: str = "", owner: str = "") -> None:
+        """Remove this project's volumes or networks, chosen as `containers`
+        chooses. The engine refuses one that a container uses."""
+        names = self._listed(kind, only=only, owner=owner)
+        if names:
+            result = self.command(kind, "rm", *names, capture=True, check=False)
+            if result.returncode and not missing_only(result.stderr):
+                raise TokenCrateError(f"{self.name} {kind} rm failed: {(result.stderr or '').strip()}")
+
+    def _require_volumes(self, container: Container) -> None:
+        """A `run` creates a missing volume as a plain directory on disk,
+        where no server listens; a `down` in another terminal may just have
+        removed the model's."""
+        names = {mount.source for mount in container.mounts if mount.volume}
+        ours = {item["Name"] for item in self._inspect("volume", sorted(names)) if self._owns(item)}
+        if missing := sorted(names - ours):
+            raise TokenCrateError(f"the volume {missing[0]} is gone; run: bash bin/tokencrate up")
+
+    def _owns(self, document: dict) -> bool:
+        return label(document, PROJECT_LABEL) == self.settings.project_name
+
+    def ensure_volume(self, volume: Volume) -> None:
+        self._ensure(
+            "volume",
+            volume.name,
+            volume_options(self.host),
+            dict(volume.labels),
+            volume_arguments(self.host, volume),
         )
-        return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
-    def llama_container_ids(self) -> list[str]:
-        return self.container_ids("llama")
+    def _ensure_bridge(self, network: str) -> None:
+        name, options = network_name(self.host, network), DOCKER_BRIDGES[network]
+        arguments = [argument for key, value in options.items() for argument in ("--opt", f"{key}={value}")]
+        project = f"{PROJECT_LABEL}={self.settings.project_name}"
+        self._ensure("network", name, options, {}, ["network", "create", "--label", project, *arguments, name])
 
-    def running_llama_id(self) -> str:
-        ids = self.llama_container_ids()
-        if not ids:
-            raise TokenCrateError("the llama container is not running (run: bash bin/tokencrate up)")
-        if len(ids) > 1:
-            raise TokenCrateError("multiple running llama containers were found for this Compose project")
-        return ids[0]
-
-    def network_document(self, network: str, *, missing_ok: bool = False) -> dict | None:
-        """`network inspect` of one Compose network of this project, as the
-        engine reports it; with missing_ok, None for a network the engine
-        does not know."""
-        name = f"{self.settings.project_name}_{network}"
-        result = self.command("network", "inspect", "--format", "{{json .}}", name, capture=True, check=not missing_ok)
-        if result.returncode != 0:
-            return None
-        try:
-            return json.loads(result.stdout)
-        except json.JSONDecodeError as error:
-            raise TokenCrateError(f"{self.name} network inspect {name} returned invalid JSON") from error
-
-    def network_gateway(self, network: str, *, missing_ok: bool = False) -> str:
-        """The gateway address of one Compose network of this project
-        (Docker: `IPAM.Config[].Gateway`; Podman: `subnets[].gateway`), or
-        an empty string when the network has none, which is what Docker's
-        isolated gateway mode leaves, or (with missing_ok) does not exist."""
-        document = self.network_document(network, missing_ok=missing_ok) or {}
-        subnets = (document.get("IPAM") or {}).get("Config") or document.get("subnets") or []
-        for subnet in subnets:
-            gateway = subnet.get("Gateway") or subnet.get("gateway") if isinstance(subnet, dict) else None
-            if gateway:
-                return str(gateway)
-        return ""
-
-    def container_networks(self, container_id: str) -> dict:
-        """A container's networks by full name (`NetworkSettings.Networks`
-        on both engines), empty when the engine no longer knows it."""
-        result = self.command(
-            "inspect", "--format", "{{json .NetworkSettings.Networks}}", container_id, capture=True, check=False
-        )
-        try:
-            return (json.loads(result.stdout or "null") or {}) if result.returncode == 0 else {}
-        except json.JSONDecodeError:
-            return {}
-
-    def network_address(self, container_id: str, network: str) -> str:
-        """The IPv4 address of a container on one Compose network of this
-        project (`<project>_<network>`), or an empty string when it is not
-        attached there or the engine no longer knows it."""
-        networks = self.container_networks(container_id)
-        return str((networks.get(f"{self.settings.project_name}_{network}") or {}).get("IPAddress") or "")
-
-    def network_subnets(self, network: str) -> list[str]:
-        """The subnets of one Compose network of this project, as the
-        engine reports them (Docker: `IPAM.Config[].Subnet`; Podman:
-        `subnets[].subnet`)."""
-        document = self.network_document(network) or {}
-        subnets = (document.get("IPAM") or {}).get("Config") or document.get("subnets") or []
-        return [str(item.get("Subnet") or item.get("subnet")) for item in subnets if isinstance(item, dict)]
-
-    def create_network(self, network: str) -> None:
-        """An internal network of this project that no Compose file
-        creates, isolated as compose/docker.yaml isolates Compose's: the
-        project label lets `down` remove it with the others, and the
-        wrapper label (this process) keeps `stale.sweep` away from it
-        while the start that created it runs."""
-        options = [
-            "--label",
-            f"{PROJECT_LABEL}={self.settings.project_name}",
-            "--label",
-            f"{WRAPPER_LABEL}={process_mark(os.getpid())}",
-            "--internal",
-        ]
-        if self.name == "docker":
-            options += [
-                "--opt",
-                "com.docker.network.bridge.gateway_mode_ipv4=isolated",
-                "--opt",
-                "com.docker.network.bridge.gateway_mode_ipv6=isolated",
-            ]
-        self.command("network", "create", *options, f"{self.settings.project_name}_{network}", capture=True)
-
-    def remove_network(self, network: str) -> None:
-        """Remove one network of this project; one the engine does not know
-        is gone already."""
-        name = f"{self.settings.project_name}_{network}"
-        result = self.command("network", "rm", name, capture=True, check=False)
-        detail = (result.stderr or "").strip()
-        if result.returncode and not any(text in detail.lower() for text in ("no such network", "not found")):
-            raise TokenCrateError(f"{self.name} network rm {name} failed: {detail or result.returncode}")
-
-    def remove_network_id(self, network_id: str) -> bool:
-        """Remove the network with this ID (`network rm` takes an ID on both
-        engines), and say whether this call removed it: False when the
-        engine no longer knows it, as after a start removed it and created
-        another under the same name."""
-        result = self.command("network", "rm", network_id, capture=True, check=False)
-        detail = (result.stderr or "").strip()
-        if not result.returncode:
-            return True
-        if any(text in detail.lower() for text in ("no such network", "not found")):
-            return False
-        raise TokenCrateError(f"{self.name} network rm {network_id} failed: {detail or result.returncode}")
-
-    def bridge_forwarding(self, interface: str) -> tuple[str, str]:
-        """(flag, cause): the IPv4 `forwarding` flag ("0" or "1") of a bridge
-        in rootless Podman's network namespace, where the engine keeps its
-        bridges, and an empty cause; or an empty flag and the first line of
-        what went wrong, which is `No such file or directory` while no
-        container uses the network and the bridge does not exist yet."""
-        result = self.command(
-            "unshare",
-            "--rootless-netns",
-            "cat",
-            f"/proc/sys/net/ipv4/conf/{interface}/forwarding",
-            capture=True,
-            check=False,
-        )
-        if result.returncode == 0:
-            return result.stdout.strip(), ""
-        return "", (result.stderr or "").strip().partition("\n")[0] or f"exit status {result.returncode}"
-
-    def foreign_container(self, name: str) -> bool:
-        """Whether a container of this name exists that this Compose project
-        did not create (by its project label); false for a name the engine
-        does not know."""
-        result = self.command("inspect", "--format", "{{json .}}", name, capture=True, check=False)
-        if result.returncode != 0:
-            return False
-        labels = (json.loads(result.stdout).get("Config") or {}).get("Labels") or {}
-        return labels.get(PROJECT_LABEL) != self.settings.project_name
-
-    def container_state(self, container_id: str) -> str:
-        """`.State.Status` of a container, by id or name (running, exited,
-        ...), or `removed` when the engine no longer knows the container."""
-        result = self.command("inspect", "--format", "{{.State.Status}}", container_id, capture=True, check=False)
-        return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "removed"
+    def _ensure(self, kind: str, name: str, options: dict[str, str], labels: dict[str, str], create: list[str]) -> None:
+        """Create a volume or network unless it exists as declared. An
+        engine keeps an existing one with the options it has, and `run`
+        creates a missing volume as a plain directory on disk, so one with
+        other options is replaced. One without this project's label may
+        hold a user's data and is refused."""
+        found = self._inspect(kind, [name])
+        if found:
+            if not self._owns(found[0]):
+                raise TokenCrateError(
+                    f"the {kind} {name} was not made by TokenCrate; "
+                    f"remove it ({self.name} {kind} rm {name}) or set another COMPOSE_PROJECT_NAME"
+                )
+            present = found[0].get("Options") or {}
+            if options.items() <= present.items() and labels.items() <= (found[0].get("Labels") or {}).items():
+                return
+            result = self.command(kind, "rm", name, capture=True, check=False)
+            if result.returncode:
+                raise TokenCrateError(
+                    f"the {kind} {name} has other options than this start needs, and could not be replaced: "
+                    f"{(result.stderr or '').strip()}; run: bash bin/tokencrate down"
+                )
+        self.command(*create, capture=True)
 
 
 # A refused bind keeps its cause: a security module can refuse one too.
@@ -719,7 +626,7 @@ def detect(settings: Settings, *, launching: bool = True, selection: Selection |
     CONTAINER_ENGINE is unset and refuses a setting that disagrees."""
     recorded = recorded_engine(settings)
     if selection is None:
-        selection = select(settings.subprocess_env(), requested_engine(settings))
+        selection = select(settings.environ, requested_engine(settings))
     if selection.unsupported:
         raise TokenCrateError(unsupported_engine(selection.unsupported))
     facts = selection.chosen

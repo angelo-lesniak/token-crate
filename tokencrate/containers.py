@@ -95,6 +95,15 @@ class Volume:
     labels: tuple[tuple[str, str], ...] = ()
 
 
+# Docker's client gives a container the proxies of ~/.docker/config.json,
+# with their passwords, unless it sets the variable itself, if only to nothing.
+PROXY_VARIABLES = tuple(
+    spelling
+    for name in ("http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy")
+    for spelling in (name, name.upper())
+)
+
+
 def network_name(host: Host, network: str) -> str:
     """The engine's name for a `Container.network`. pasta gives each Podman
     container a network stack of its own; Docker needs a bridge for each kind."""
@@ -164,7 +173,10 @@ def _description(host: Host, container: Container) -> list[str]:
         arguments += _tmpfs(host, tmpfs)
     for mount in container.mounts:
         arguments += _mount(mount)
-    arguments += _pairs("--env", [f"{name}={value}" for name, value in container.environment])
+    environment = dict(container.environment)
+    if host.engine == "docker":
+        environment = dict.fromkeys(PROXY_VARIABLES, "") | environment
+    arguments += _pairs("--env", [f"{name}={value}" for name, value in environment.items()])
     arguments += _labels((*container.labels, (PROJECT_LABEL, host.project), (ROLE_LABEL, container.role)))
     if container.workdir:
         arguments += ["--workdir", container.workdir]

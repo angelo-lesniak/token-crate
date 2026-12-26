@@ -23,40 +23,6 @@ readonly LIVE_STATE="$HOME/.pi/agent/$STATE_NAME"
 readonly RETAINED_STATE="$HOME/.pi-web/$STATE_NAME"
 readonly SAVE_INTERVAL=5
 
-# The address the server listens on: the container's address on the UI
-# network, where the forwarder reaches it by name. A filtered or report UI
-# has a second interface, on its session network, the one that holds its
-# session proxy's address (TOKENCRATE_SESSION_PROXY); a server on every
-# interface would answer there too, past the forwarder's Host check. The
-# image has no `ip`, so node reads the interfaces.
-ui_address() {
-  node -e '
-    const proxy = process.env.TOKENCRATE_SESSION_PROXY || "";
-    const number = (address) => address.split(".").reduce((value, part) => value * 256 + Number(part), 0);
-    const holds = ({ cidr }) => {
-      const [base, bits] = cidr.split("/");
-      const size = 2 ** (32 - Number(bits));
-      return proxy !== "" && Math.floor(number(base) / size) === Math.floor(number(proxy) / size);
-    };
-    const interfaces = Object.entries(require("os").networkInterfaces())
-      .map(([name, entries]) => [name, entries.filter((entry) => entry.family === "IPv4" && !entry.internal)])
-      .filter(([, entries]) => entries.length > 0);
-    // No network at all (network_mode none): loopback is the only place
-    // to listen. One interface: the UI network. More: the UI network is
-    // the one without the session proxy.
-    const candidates = interfaces.length <= 1 ? interfaces : interfaces.filter(([, entries]) => !entries.some(holds));
-    const addresses = candidates.flatMap(([, entries]) => entries.map((entry) => entry.address));
-    if (interfaces.length === 0) {
-      console.log("127.0.0.1");
-    } else if (addresses.length === 1) {
-      console.log(addresses[0]);
-    } else {
-      console.error("TokenCrate UI: expected one interface without the session proxy, found " + addresses.length);
-      process.exit(1);
-    }
-  '
-}
-
 # A regular file or nothing: the retained directory is the host's.
 regular_or_absent() {
   if [[ -L "$1" || ( -e "$1" && ! -f "$1" ) ]]; then
@@ -110,8 +76,9 @@ regular_or_absent "$RETAINED_STATE.tmp"
 rm -f "$RETAINED_STATE.tmp"
 [[ ! -f "$RETAINED_STATE" ]] || cp "$RETAINED_STATE" "$LIVE_STATE"
 
-address=$(ui_address)
-pi-web --hostname "$address" --port "$PORT" --no-open &
+# On loopback, where the forwarder finds it through the session's shim and
+# checks where a request comes from.
+pi-web --hostname 127.0.0.1 --port "$PORT" --no-open &
 server=$!
 ( while sleep "$SAVE_INTERVAL"; do save_state; done ) &
 saver=$!
@@ -121,6 +88,6 @@ trap 'kill "$saver" 2>/dev/null || true; kill "$server" 2>/dev/null || true; wai
 # Bash runs no EXIT trap for an untrapped fatal signal, so a container stop
 # would leave the server to the engine's kill.
 trap 'exit 143' TERM INT
-echo "TokenCrate UI: pi-web listens on $address:$PORT inside the container"
+echo "TokenCrate UI: pi-web listens on 127.0.0.1:$PORT inside the container"
 # The first process to exit ends the session; the trap stops the other.
 wait -n "$server" "$saver"

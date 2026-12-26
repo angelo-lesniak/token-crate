@@ -37,11 +37,8 @@ class PinsTests(unittest.TestCase):
 
     def test_the_shipped_file_follows_the_naming_convention(self) -> None:
         values = env.load_pins(PROJECT_ROOT / "pins.env")
-        # The module-level key lists are the shipped file's, in file order.
-        self.assertEqual(tuple(values), env.PIN_KEYS)
-        self.assertEqual(env.DIGEST_KEYS, tuple(key for key in values if key.endswith("_DIGEST")))
         for key in env.LLAMA_TAG_KEYS.values():
-            self.assertIn(key.removesuffix("_TAG") + "_DIGEST", env.DIGEST_KEYS)
+            self.assertIn(key.removesuffix("_TAG") + "_DIGEST", values)
             self.assertRegex(values[key], r"^server-([a-z0-9]+-)?b\d+$")
 
     def test_a_new_pin_needs_no_code_when_it_follows_the_convention(self) -> None:
@@ -106,17 +103,6 @@ class PinsTests(unittest.TestCase):
         self.write()
         self.path.write_text(self.path.read_text().replace("PI_VERSION=", "export PI_VERSION=", 1))
         with self.assertRaisesRegex(TokenCrateError, r"pins\.env:11: expected KEY=VALUE"):
-            env.load_pins(self.path)
-
-    def test_the_key_scan_refuses_nothing_so_recovery_commands_run(self) -> None:
-        # `subprocess_env` removes these keys whatever else the file holds;
-        # a broken pins.env is reported by the launch commands, not at import.
-        self.assertEqual(
-            env.pin_keys(self.write())[:3], ("LLAMA_CPP_CUDA_TAG", "LLAMA_CPP_CUDA_DIGEST", "LLAMA_CPP_VULKAN_TAG")
-        )
-        self.path.write_text('invalid pin edit\nNODE_TAG="quoted"\n')
-        self.assertEqual(env.pin_keys(self.path), ("NODE_TAG",))
-        with self.assertRaisesRegex(TokenCrateError, "expected KEY=VALUE"):
             env.load_pins(self.path)
 
 

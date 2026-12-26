@@ -3,14 +3,12 @@
 // module (done.js, stall.js, and on-task.js), and report.js shows the user
 // what the judge did.
 //
-// TOKENCRATE_JUDGE_URL is http://judge:8080 in an offline session and a
-// browser UI, the session proxy's judge relay (an IPv4 address) in a
-// session on its own network, and empty without the service; the extension
-// registers nothing when it is empty or names any host other than `judge`
-// or an IPv4 address, so a session never asks a name its resolver could
-// send off the machine. TOKENCRATE_JUDGE_TIMEOUT_MS, how long one answer
-// may take on the judge's device, is set for every session as well; the
-// extension registers nothing without a positive number of milliseconds.
+// TOKENCRATE_JUDGE_URL is http://judge:4202, a loopback port of the
+// session, and empty without the service; the extension registers nothing
+// when it is empty or names any host other than `judge` or 127.0.0.1.
+// TOKENCRATE_JUDGE_TIMEOUT_MS, how long one answer may take on the judge's
+// device, is set for every session as well; the extension registers
+// nothing without a positive number of milliseconds.
 import { Judge } from "./client.js";
 import { DoneCheck } from "./done.js";
 import { OnTaskCheck } from "./on-task.js";
@@ -23,8 +21,7 @@ const TIMEOUT_MS = Number(process.env.TOKENCRATE_JUDGE_TIMEOUT_MS ?? "");
 function judgeOrigin(base) {
   try {
     const url = new URL(base);
-    const ipv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(url.hostname);
-    return url.protocol === "http:" && (url.hostname === "judge" || ipv4) ? url.origin : "";
+    return url.protocol === "http:" && ["judge", "127.0.0.1"].includes(url.hostname) ? url.origin : "";
   } catch {
     return "";
   }

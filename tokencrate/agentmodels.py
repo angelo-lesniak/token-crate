@@ -8,8 +8,9 @@ pi's file, so a change to pi's dialect stays here.
 
 from __future__ import annotations
 
-# The router as the agent containers reach it, on the internal network.
-LLAMA_URL_FOR_AGENTS = "http://llama:8080"
+# The router as an agent container reaches it: services.MODEL_PORT of its own
+# loopback, which its hosts file calls `llama`.
+LLAMA_URL_FOR_AGENTS = "http://llama:4201"
 # The thinking levels pi knows, in order; profiles declare their efforts
 # with these names so pi can map levels onto them, and
 # profiles.py validates a profile's declared efforts against them.

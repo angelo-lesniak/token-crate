@@ -1,4 +1,4 @@
-"""Settings: precedence, storage paths, the token, and the subprocess environment."""
+"""Settings: precedence, storage paths, and the token."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from pathlib import Path
 
 from tests.support import SOURCE_ROOT
 from tokencrate import TokenCrateError, env, features, skills
-from tokencrate.env import PIN_KEYS
 
 
 class SettingsTests(unittest.TestCase):
@@ -41,7 +40,10 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.get("LLM_SKILL_SETS"), "core")
         self.assertEqual(settings.get("CONTAINER_ENGINE"), "")
         self.assertEqual((settings.device, settings.judge_device, settings.amd_backend), ("nvidia", "cpu", "auto"))
-        self.assertNotIn("HF_TOKEN", settings.defaults)
+        self.assertNotIn("HF_TOKEN", settings.values)
+        # An empty value is a choice, not an omission.
+        self.write_env("LLM_SKILL_SETS=\n")
+        self.assertEqual(env.load(self.tmp, {}).get("LLM_SKILL_SETS"), "")
         (self.tmp / ".env.example").unlink()
         with self.assertRaisesRegex(TokenCrateError, "no settings reference"):
             env.load(self.tmp, {})
@@ -55,28 +57,6 @@ class SettingsTests(unittest.TestCase):
         for entry in features.select(SOURCE_ROOT, settings.get("LLM_FEATURES")):
             self.assertEqual(entry.directory.parent, SOURCE_ROOT / "config" / "features", entry.source)
 
-    def test_every_wrapper_default_reaches_subprocesses_with_its_effective_value(self) -> None:
-        # An omitted line means the same to the wrapper and to Compose: the
-        # effective value is exported, so no Compose fallback applies (otherwise
-        # an omitted LLM_SKILL_SETS would make the pre-flight resolve the default
-        # set while Compose saw another value).
-        self.write_env("LLM_PORT=4210\n")
-        subprocess_env = env.load(self.tmp, {}).subprocess_env()
-        self.assertEqual(subprocess_env["LLM_SKILL_SETS"], "core")
-        self.assertEqual(subprocess_env["LLM_PORT"], "4210")
-        for key, default in env.parse_env_file(SOURCE_ROOT / ".env.example").items():
-            if key not in env.PATH_KEYS and key != "LLM_PORT":
-                self.assertEqual(subprocess_env[key], default, key)
-        self.write_env("LLM_SKILL_SETS=\n")
-        self.assertEqual(env.load(self.tmp, {}).subprocess_env()["LLM_SKILL_SETS"], "")
-
-    def test_container_identity_is_the_calling_user_and_never_a_setting(self) -> None:
-        self.write_env("HOST_UID=1\nHOST_GID=1\n")
-        with contextlib.redirect_stderr(io.StringIO()):
-            subprocess_env = env.load(self.tmp, {"HOST_UID": "2"}).subprocess_env()
-        self.assertEqual(subprocess_env["HOST_UID"], str(os.getuid()))
-        self.assertEqual(subprocess_env["HOST_GID"], str(os.getgid()))
-
     def test_relative_storage_paths_are_anchored_to_the_repository_root(self) -> None:
         self.write_env("LLM_WEIGHTS_DIR=./data/weights\nLLM_AGENTS_DIR=data/agents\nLLM_SKILLS_DIR=/abs/skills\n")
         settings = env.load(self.tmp, {})
@@ -84,11 +64,9 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(settings.agents_dir, self.tmp / "data" / "agents")
         self.assertEqual(settings.skills_dir, Path("/abs/skills"))
         self.assertEqual(settings.local_skills_dir, self.tmp / "local" / "skills")
-        self.assertEqual(settings.subprocess_env()["LLM_WEIGHTS_DIR"], str(self.tmp / "data" / "weights"))
 
-    def test_the_token_is_captured_and_never_reaches_a_subprocess_environment(self) -> None:
-        # Read from the file or the shell into `hf_token`, and out of
-        # everything exported; the shell wins, and an empty shell value
+    def test_the_token_is_captured_and_leaves_the_environment(self) -> None:
+        # Read from the file or the shell into `hf_token` alone; the shell wins, and an empty shell value
         # means "no token".
         self.write_env("HF_TOKEN=file-token\n")
         from_file = env.load(self.tmp, {})
@@ -96,18 +74,18 @@ class SettingsTests(unittest.TestCase):
         from_shell = env.load(self.tmp, {"HF_TOKEN": "shell-token"})
         self.assertEqual(from_shell.hf_token, "shell-token")
         for settings in (from_file, from_shell):
-            for view in (settings.subprocess_env(), settings.values, settings.environ, settings.file_values):
+            for view in (settings.values, settings.environ):
                 self.assertNotIn("HF_TOKEN", view)
         self.assertIsNone(env.load(self.tmp, {"HF_TOKEN": ""}).hf_token)
 
     def test_provider_keys_are_not_settings(self) -> None:
-        # A key left in .env is an unknown key: reported, ignored, and not
-        # exported. The keys file is a path setting like the storage ones.
+        # A key left in .env is an unknown key: reported and ignored.
+        # The keys file is a path setting like the storage ones.
         self.write_env("ANTHROPIC_API_KEY=sk-ant\nLLM_CLOUD_KEYS_FILE=keys.env\n")
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
             settings = env.load(self.tmp, {})
         self.assertIn("ignored: ANTHROPIC_API_KEY", stderr.getvalue())
-        self.assertNotIn("ANTHROPIC_API_KEY", settings.subprocess_env())
+        self.assertNotIn("ANTHROPIC_API_KEY", settings.values)
         self.assertEqual(settings.cloud_keys_file, self.tmp / "keys.env")
         self.write_env("")
         self.assertEqual(env.load(self.tmp, {}).cloud_keys_file, self.tmp / "local" / "cloud-keys.env")
@@ -123,9 +101,7 @@ class SettingsTests(unittest.TestCase):
         (self.tmp / ".env").write_bytes(b"\xef\xbb\xbfLLM_PORT=4212\n")
         self.assertEqual(env.load(self.tmp, {}).port, "4212")
 
-    def test_the_project_name_is_what_compose_keeps_of_it(self) -> None:
-        # podman-compose drops every other character silently, which would
-        # name another project's containers and networks.
+    def test_the_project_name_is_one_an_engine_takes_in_a_name(self) -> None:
         for name in ("Token.Crate", "-x", "a b", ""):
             with self.subTest(name=name):
                 if name:
@@ -167,14 +143,6 @@ class SettingsTests(unittest.TestCase):
         real.mkdir()
         os.symlink(real, self.tmp / "linked-agents")
         self.assertEqual(env.load(self.tmp, {"LLM_AGENTS_DIR": str(self.tmp / "linked-agents")}).agents_dir, real)
-
-    def test_pins_cannot_be_overridden_from_the_shell_or_env_file(self) -> None:
-        self.write_env("PI_VERSION=from-file\n")
-        with contextlib.redirect_stderr(io.StringIO()):
-            settings = env.load(self.tmp, {"LLAMA_CPP_CPU_TAG": "from-shell"})
-        subprocess_env = settings.subprocess_env()
-        for key in PIN_KEYS:
-            self.assertNotIn(key, subprocess_env)
 
     def test_the_pinned_llama_build_is_the_one_tag_suffix_of_every_backend(self) -> None:
         tags = {
@@ -235,14 +203,11 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, message):
             env.load(self.tmp, {})
 
-    def test_env_file_values_reach_subprocesses_and_quotes_are_stripped(self) -> None:
+    def test_the_quotes_of_an_env_file_value_are_stripped(self) -> None:
         self.write_env("GIT_AUTHOR_NAME=\"Ada Lovelace\"\nexport LLM_TMPFS_SIZE='3g'\n# comment\n\n")
-        settings = env.load(self.tmp, {"PATH": "/opt/tool/bin"})
-        subprocess_env = settings.subprocess_env(EXTRA="1")
-        self.assertEqual(subprocess_env["GIT_AUTHOR_NAME"], "Ada Lovelace")
-        self.assertEqual(subprocess_env["LLM_TMPFS_SIZE"], "3g")
-        self.assertEqual(subprocess_env["PATH"], "/opt/tool/bin")
-        self.assertEqual(subprocess_env["EXTRA"], "1")
+        settings = env.load(self.tmp, {})
+        self.assertEqual(settings.get("GIT_AUTHOR_NAME"), "Ada Lovelace")
+        self.assertEqual(settings.get("LLM_TMPFS_SIZE"), "3g")
 
     def test_malformed_env_line_is_reported_with_its_number(self) -> None:
         self.write_env("LLM_PORT=1\nnot a setting\n")
@@ -366,7 +331,7 @@ class SettingsTests(unittest.TestCase):
             with self.assertRaisesRegex(TokenCrateError, "used literally"):
                 env.load(self.tmp, {})
         self.write_env('GIT_AUTHOR_NAME="Ada # Lovelace"\n')
-        self.assertEqual(env.load(self.tmp, {}).subprocess_env()["GIT_AUTHOR_NAME"], "Ada # Lovelace")
+        self.assertEqual(env.load(self.tmp, {}).get("GIT_AUTHOR_NAME"), "Ada # Lovelace")
 
     def test_env_keys_missing_from_the_example_file_are_reported(self) -> None:
         # A key that nothing reads would otherwise be silent; a commented-out
@@ -382,7 +347,7 @@ class SettingsTests(unittest.TestCase):
             "TokenCrate: .env: keys not listed in .env.example are ignored: "
             "LLM_ALLOW_REMOTE, LLM_BIND_ADDRESS, LLM_MEMORY_SERVER\n",
         )
-        self.assertNotIn("LLM_MEMORY_SERVER", settings.subprocess_env())
+        self.assertNotIn("LLM_MEMORY_SERVER", settings.values)
 
 
 if __name__ == "__main__":

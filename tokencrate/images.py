@@ -96,6 +96,12 @@ def session_proxy(settings: Settings) -> Image:
     return Image(f"tokencrate/session-proxy:node{dict(pins)['NODE_TAG']}", "services/egress/Dockerfile", pins)
 
 
+def node(settings: Settings) -> str:
+    """The upstream Node image, which the publishers run their scripts on."""
+    pins = dict(_pinned(settings, "NODE_TAG", "NODE_DIGEST"))
+    return f"docker.io/library/node:{pins['NODE_TAG']}@sha256:{pins['NODE_DIGEST']}"
+
+
 def copied(dockerfile: str) -> list[str]:
     """The sources of every COPY and ADD that reads the build context, in
     order. A glob, a variable, a URL, a heredoc, and the JSON form are

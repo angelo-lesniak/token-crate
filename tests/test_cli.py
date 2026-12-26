@@ -15,6 +15,7 @@ import unittest
 import urllib.parse
 from pathlib import Path
 
+from tests.fake_engine import FakeEngine, binds, environment, values
 from tests.support import SOURCE_ROOT, Scratch, free_port, shipped
 from tokencrate import TokenCrateError, agenthome, cli, env, profiles
 
@@ -28,6 +29,31 @@ class CliTests(unittest.TestCase):
     def setUp(self) -> None:
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
+        self.fake = FakeEngine(self.scratch)
+
+    def proxies(self) -> list[str]:
+        """The names of the session proxies the test's commands started."""
+        names = [name for call in self.fake.calls("run", "--detach") for name in values(call, "--name")]
+        return [name for name in names if name.startswith("tokencrate-proxy-")]
+
+    def mounts_keys(self, role: str) -> bool:
+        return "/etc/tokencrate/cloud-keys" in binds(self.fake.role(role)["Arguments"])
+
+    def skills(self) -> str:
+        return environment(self.terminal_run())["TOKENCRATE_SKILLS"]
+
+    def assert_model_list(self, profile: str, name: str) -> dict[str, str]:
+        """The last session's profile and model list, and its environment."""
+        started = self.terminal_run()
+        source, writable = binds(started)["/etc/tokencrate/agent-generated/models.json"]
+        self.assertEqual((Path(source).name, writable), (name, False))
+        variables = environment(started)
+        self.assertEqual(variables["TOKENCRATE_PROFILE"], profile)
+        return variables
+
+    def terminal_run(self) -> list[str]:
+        """The engine call that started the last container in the foreground."""
+        return [call for call in self.fake.calls("run") if "--detach" not in call][-1]
 
     def expect_failure(self, expected: str, *arguments: str, **overrides: str) -> None:
         result = self.scratch.run(*arguments, **overrides)
@@ -178,8 +204,9 @@ class CliTests(unittest.TestCase):
     def test_up_with_llm_dashboard_gives_the_model_the_collector_and_its_directory(self) -> None:
         # A loopback listener answers GET /models the way a router with
         # nothing rendered would; with no default profile that is "healthy".
-        # LLM_DASHBOARD starts no service of its own: the llama service gets
-        # the collector's overlay, and up creates its directory. Off, neither.
+        # LLM_DASHBOARD starts no service of its own: the llama container
+        # gets the collector's directory, which up creates. Off, neither. The
+        # publisher that is already there accounts for the listener's port.
         import http.server
         import threading
 
@@ -199,15 +226,16 @@ class CliTests(unittest.TestCase):
         started = self.succeed(
             "up", "--timeout", "5", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_DEVICE="cpu", LLM_DASHBOARD="false"
         )
-        self.assertNotIn("llama-metrics.yaml", started)
+        self.assertNotIn("LLM_DASHBOARD=true", self.fake.role("llama")["Config"]["Env"])
         self.assertFalse(metrics.exists())
         started = self.succeed(
             "up", "--timeout", "5", FAKE_ENGINE_LLAMA_RUNNING="true", LLM_DEVICE="cpu", LLM_DASHBOARD="true"
         )
         self.assertIn("TokenCrate is healthy", started)
         self.assertNotIn("dashboard", started.lower())
-        composed = [line for line in started.splitlines() if " up " in line and "compose.yaml" in line]
-        self.assertTrue(composed and all("--file compose/llama-metrics.yaml" in line for line in composed), started)
+        llama = self.fake.role("llama")
+        self.assertIn("LLM_DASHBOARD=true", llama["Config"]["Env"])
+        self.assertIn((str(metrics), True), binds(llama["Arguments"]).values())
         self.assertTrue(metrics.is_dir() and not metrics.is_symlink())
         self.assertEqual(metrics.stat().st_mode & 0o777, 0o700)
         self.assertFalse((self.scratch.root / "data" / "dashboard").exists())
@@ -239,53 +267,12 @@ class CliTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, output)
         self.assertIn("Doctor completed with 0 failure(s)", output)
         self.assertIn("Building the image tokencrate/llama:server-b", output)
-        # A network created without the Docker overlay keeps its gateway;
-        # up refuses until down has removed it.
-        plain = json.dumps(
-            {
-                "IPAM": {"Config": [{"Subnet": "172.18.0.0/16", "Gateway": "172.18.0.1"}]},
-                "Internal": True,
-                "Labels": {"com.docker.compose.project": "tokencrate"},
-            }
-        )
-        refused = self.scratch.run("up", FAKE_ENGINE_LLAMA_RUNNING="true", FAKE_ENGINE_NETWORK=plain, LLM_DEVICE="cpu")
-        self.assertIn("the agents network keeps a host gateway address (172.18.0.1)", refused.stderr)
-        # A network that is not internal, or not this project's, is refused
-        # on both engines; the start above recorded its engine in
-        # build/stack.json, which down removes, so the other engine is tried.
-        self.succeed("down", FAKE_ENGINE_LLAMA_RUNNING="true")
-        for engine_name in ("docker", "podman"):
-            for document, problem in (
-                (
-                    '{"subnets": [], "internal": false, "labels": {"com.docker.compose.project": "tokencrate"}}',
-                    "is not internal",
-                ),
-                ('{"subnets": [], "internal": true}', "was not created by this Compose project"),
-            ):
-                with self.subTest(engine=engine_name, problem=problem):
-                    self.expect_failure(
-                        f"the agents network {problem}",
-                        "up",
-                        CONTAINER_ENGINE=engine_name,
-                        FAKE_ENGINE_LLAMA_RUNNING="true",
-                        FAKE_ENGINE_NETWORK=document,
-                        LLM_DEVICE="cpu",
-                    )
-        # Refused before the container starts.
-        self.assertNotIn("up --no-build --detach llama", refused.stdout)
-        self.expect_failure(
-            "the ui network keeps a host gateway address (172.18.0.1)",
-            "up",
-            FAKE_ENGINE_LLAMA_RUNNING="true",
-            FAKE_ENGINE_NETWORK_UI=plain,
-            LLM_DEVICE="cpu",
-        )
-        self.assertIn("up --no-build --detach llama", output)
         self.assertNotIn("secret-fixture", output)
-        self.assertRegex(output, r"sha=[0-9a-f]{64}")
+        self.assertRegex(self.fake.role("llama")["Config"]["Labels"]["io.tokencrate.config-sha256"], "^[0-9a-f]{64}$")
         self.assertIn("did not become ready within 1s", output)
+        self.fake.end("tokencrate-llama")
         self.expect_failure(
-            "container is exited before it was ready",
+            "is exited before it was ready",
             "up",
             FAKE_ENGINE_LLAMA_RUNNING="true",
             FAKE_ENGINE_STATE="exited",
@@ -347,25 +334,6 @@ class CliTests(unittest.TestCase):
                         FAKE_ENGINE_LLAMA_RUNNING="true",
                         FAKE_ENGINE_CONFIG_SHA256=digest,
                     )
-        # `up` is not the command that puts an agent on the agents network:
-        # every session checks the gateway too, not `up` alone.
-        self.expect_failure(
-            "the agents network keeps a host gateway address (172.18.0.1)",
-            "agent",
-            "pi",
-            "--profile",
-            "qwen3.8-27b-q4-mtp-2x128k",
-            "--dir",
-            project,
-            FAKE_ENGINE_LLAMA_RUNNING="true",
-            FAKE_ENGINE_NETWORK=json.dumps(
-                {
-                    "IPAM": {"Config": [{"Subnet": "172.18.0.0/16", "Gateway": "172.18.0.1"}]},
-                    "Internal": True,
-                    "Labels": {"com.docker.compose.project": "tokencrate"},
-                }
-            ),
-        )
         self.expect_failure(
             "unknown skill set: pocock-core (run: bash bin/tokencrate skill-sets list)",
             "agent",
@@ -438,20 +406,21 @@ class CliTests(unittest.TestCase):
         session = self.succeed(*start, "--egress", "mine", "--", "--help", FAKE_ENGINE_LLAMA_RUNNING="true")
         self.assertIn("  mine: example.com - equivalent to full egress", session)
 
-    def test_agent_session_joins_the_internal_network_unless_egress_is_requested(self) -> None:
+    def test_an_agent_session_has_a_proxy_only_when_egress_is_requested(self) -> None:
         project = str(self.scratch.project)
         self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         start = ("agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--features", "", "--dir", project)
         for value in ("all", "report,all"):
             self.expect_failure(cli.allowlists.ALL_RETIRED, *start, "--egress", value, FAKE_ENGINE_LLAMA_RUNNING="true")
         session = self.succeed(*start, "--egress", "report", "--", "--help", FAKE_ENGINE_LLAMA_RUNNING="true")
-        self.assertIn("compose/agent-filtered.yaml", session)
         self.assertIn("report mode: this session reaches every public host name through its proxy", session)
-        self.assertIn(f"project={project}", session)
-        self.assertRegex(
-            session,
-            r"run --rm -T --name tokencrate-agent-[0-9a-f]{12} -e TOKENCRATE_EGRESS_REPORT=1 agent-pi pi --help",
-        )
+        started = self.terminal_run()
+        self.assertEqual(started[-2:], ["pi", "--help"])
+        [name] = values(started, "--name")
+        self.assertRegex(name, "^tokencrate-agent-[0-9a-f]{12}$")
+        self.assertEqual(environment(started)["TOKENCRATE_EGRESS_REPORT"], "1")
+        self.assertEqual(binds(started)[project], (project, True))
+        self.assertEqual(self.proxies(), [name.replace("agent", "proxy-agent", 1)])
         # A pi session renders the selected features first and tags the
         # image with the selection; --features overrides LLM_FEATURES.
         rendered = self.succeed(
@@ -498,12 +467,15 @@ class CliTests(unittest.TestCase):
         plain = self.succeed(
             "agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING="true"
         )
-        self.assertNotIn("compose/agent-filtered.yaml", plain)
-        self.assertIn("profile=qwen3.8-27b-q4-mtp-2x128k", plain)
-        self.assertIn(f"home={self.scratch.storage / 'agents' / 'pi' / 'project-'}", plain)
+        self.assertNotIn("report mode", plain)
+        self.assertEqual(len(self.proxies()), 1)
+        started = self.terminal_run()
+        self.assertEqual(environment(started)["TOKENCRATE_PROFILE"], "qwen3.8-27b-q4-mtp-2x128k")
+        sessions, _ = binds(started)["/home/agent/.pi/agent/sessions"]
+        self.assertTrue(sessions.startswith(str(self.scratch.storage / "agents" / "pi" / "project-")), sessions)
         # The skills the pre-flight resolved are the ones the container links:
         # the value reaches the engine even when no setting names one.
-        self.assertIn("skills= ", plain)
+        self.assertEqual(self.skills(), "")
         for manifest in (self.scratch.root / "config" / "skill-sources").glob("*.toml"):
             for skill in tomllib.loads(manifest.read_text())["skill"]:
                 fetched = self.scratch.storage / "skills" / manifest.stem / skill["name"]
@@ -521,10 +493,10 @@ class CliTests(unittest.TestCase):
             LLM_SKILLS=None,
         )
         # The default selection; a copy at another digest is used, with a warning.
-        self.assertIn("skills=skill-crate/orchestrating ", omitted)
+        self.assertEqual(self.skills(), "skill-crate/orchestrating")
         self.assertIn("skill skill-crate/orchestrating is not at its pin", omitted)
         # Either flag replaces both settings; requirements come along.
-        chosen = self.succeed(
+        self.succeed(
             "agent",
             "pi",
             "--skills",
@@ -536,10 +508,10 @@ class CliTests(unittest.TestCase):
             FAKE_ENGINE_LLAMA_RUNNING="true",
             LLM_SKILL_SETS="core",
         )
-        self.assertIn(
-            "skills=pocock/wayfinder,pocock/grilling,pocock/domain-modeling,pocock/prototype,pocock/research,"
-            "pocock/setup-matt-pocock-skills ",
-            chosen,
+        self.assertEqual(
+            self.skills(),
+            "pocock/wayfinder,pocock/grilling,pocock/domain-modeling,pocock/prototype,pocock/research,"
+            "pocock/setup-matt-pocock-skills",
         )
         # A feature brings the features it requires and adds its skills to
         # whatever either flag selected; the expanded selection is the tag.
@@ -553,28 +525,28 @@ class CliTests(unittest.TestCase):
         for flags, linked in (
             (
                 ("--features", "fixture", "--skills", "wayfinder"),
-                "skills=pocock/wayfinder,pocock/tdd,pocock/grilling,pocock/domain-modeling,pocock/prototype,"
-                "pocock/research,pocock/setup-matt-pocock-skills,pocock/codebase-design ",
+                "pocock/wayfinder,pocock/tdd,pocock/grilling,pocock/domain-modeling,pocock/prototype,"
+                "pocock/research,pocock/setup-matt-pocock-skills,pocock/codebase-design",
             ),
             (
                 ("--features", "fixture,debug", "--skill-sets", "core"),
-                "skills=skill-crate/orchestrating,pocock/tdd,pocock/codebase-design ",
+                "skill-crate/orchestrating,pocock/tdd,pocock/codebase-design",
             ),
-            (("--features", "debug,fixture", "--skills", ""), "skills=pocock/tdd,pocock/codebase-design "),
+            (("--features", "debug,fixture", "--skills", ""), "pocock/tdd,pocock/codebase-design"),
         ):
             started = self.succeed("agent", "pi", *flags, *common, FAKE_ENGINE_LLAMA_RUNNING="true")
             self.assertIn("Skills the features select: pocock/tdd (fixture)", started)
-            self.assertIn(linked, started)
+            self.assertEqual(self.skills(), linked)
             [tag] = re.findall(r"Features: debug, fixture \(image tag suffix ([0-9a-f]{12})\)", started)
             tags.append(tag)
         self.assertEqual(len(set(tags)), 1)
         self.assertIn("fixture - x [requires debug; skills pocock/tdd]\n", self.succeed("features", "list"))
         # The container's process limit is the default unless a selected
         # feature asks for more.
-        self.assertIn(" pids=512 ", started)
+        self.assertEqual(values(self.terminal_run(), "--pids-limit"), ["512"])
         (fixture / "feature.toml").write_text('schema = 1\ndescription = "x"\ncheck = []\npids_limit = 2048\n')
-        raised = self.succeed("agent", "pi", "--features", "fixture,debug", *common, FAKE_ENGINE_LLAMA_RUNNING="true")
-        self.assertIn(" pids=2048 ", raised)
+        self.succeed("agent", "pi", "--features", "fixture,debug", *common, FAKE_ENGINE_LLAMA_RUNNING="true")
+        self.assertEqual(values(self.terminal_run(), "--pids-limit"), ["2048"])
 
     def test_a_stack_starts_what_its_flags_start(self) -> None:
         project = str(self.scratch.project)
@@ -585,11 +557,6 @@ class CliTests(unittest.TestCase):
                 fetched.mkdir(parents=True)
                 (fetched / "SKILL.md").write_text(f"---\nname: {skill['name']}\n---\n")
         common = ("--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project)
-        environment = {
-            "FAKE_ENGINE_LLAMA_RUNNING": "true",
-            "FAKE_ENGINE_UI": "pi-web",
-            "FAKE_ENGINE_UI_PORT": str(self.scratch.ui_port),
-        }
         # Every start a stack applies to, with the UI's image apart.
         starts = {
             ("agent", "pi", "--dir", project): "",
@@ -602,14 +569,18 @@ class CliTests(unittest.TestCase):
                 ("--stack", "web-game"),
                 ("--features", "browser,web,roles,refs,metrics,guard,coding", "--skill-sets", "game-dev"),
             ):
+                self.fake.add_ui("pi-web", str(self.scratch.ui_port))
                 with self.subTest(command=command, flags=flags), self.scratch.ui_listener():
-                    started = self.succeed(*command, *flags, "--profile", "qwen3.8-27b-q4-mtp-2x128k", **environment)
+                    started = self.succeed(
+                        *command, *flags, "--profile", "qwen3.8-27b-q4-mtp-2x128k", FAKE_ENGINE_LLAMA_RUNNING="true"
+                    )
                 [tag] = re.findall(
                     rf"Features: browser, coding, guard, metrics, refs, roles, web{shown} "
                     r"\(image tag suffix ([0-9a-f]{12})\)",
                     started,
                 )
-                [linked] = set(re.findall(r"(?m)^compose .* skills=(\S*) ", started))
+                sessions = [call for call in self.fake.calls("run") if "TOKENCRATE_SKILLS" in environment(call)]
+                linked = environment(sessions[-1])["TOKENCRATE_SKILLS"]
                 selections.append((tag, linked))
             self.assertEqual(selections[0], selections[1], command)
             self.assertEqual(
@@ -641,11 +612,7 @@ class CliTests(unittest.TestCase):
         # The manifests' host ports are taken on a developer host; the
         # launches name the scratch port the fake engine and the listener use.
         port = str(self.scratch.ui_port)
-        common = {
-            "FAKE_ENGINE_LLAMA_RUNNING": "true",
-            "FAKE_ENGINE_UI": "pi-web",
-            "FAKE_ENGINE_UI_PORT": str(self.scratch.ui_port),
-        }
+        common = {"FAKE_ENGINE_LLAMA_RUNNING": "true"}
         self.expect_failure(
             "coding is a feature, not a ui",
             "ui",
@@ -669,41 +636,20 @@ class CliTests(unittest.TestCase):
         self.expect_failure("unsafe UI name: ../x", "ui", "../x", **common)
         self.expect_failure("no profile selected", "ui", "pi-web", "--dir", project, "--port", port, **common)
         self.expect_failure("--port requires a port from 1 to 65535", "ui", "pi-web", "--port", "x", **common)
-        # Nothing answers on the UI port and the container is reported as
-        # exited: the start fails with the logs hint instead of waiting.
-        self.expect_failure(
-            "the container tokencrate-ui-pi-web is exited before it answered",
-            "ui",
-            "pi-web",
-            "--profile",
-            "qwen3.8-27b-q4-mtp-2x128k",
-            "--dir",
-            project,
-            "--port",
-            port,
-            FAKE_ENGINE_STATE="exited",
-            **common,
-        )
+        model = {"tokencrate-llama", "tokencrate-llama-publish"}
+        self.fake.add_ui("pi-web", port)
         with self.scratch.ui_listener():
             started = self.succeed(
                 "ui", "pi-web", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, "--port", port, **common
             )
         # The UI is appended to LLM_FEATURES, the image is built for
         # that selection, and the UI and its forwarder start detached under
-        # their fixed names in the ui Compose profile; without a flag, never on
-        # a session network.
+        # their fixed names; without a flag, no proxy does.
         self.assertIn("Features: coding, metrics, refs; UI: pi-web (image tag suffix ", started)
         self.assertIn("Building the image tokencrate/agent-pi:", started)
-        self.assertRegex(
-            started,
-            r"--profile ui --env-file pins.env run --detach --no-deps -T --name tokencrate-ui-pi-web agent-ui",
-        )
-        self.assertIn(
-            "--profile ui --env-file pins.env run --detach --no-deps -T --service-ports --name "
-            "tokencrate-ui-forward-pi-web ui-forward",
-            started,
-        )
-        self.assertNotIn("compose/agent-filtered.yaml", started)
+        self.assertEqual(set(self.fake.containers()), {*model, "tokencrate-ui-pi-web", "tokencrate-ui-forward-pi-web"})
+        ports = self.fake.role("ui-forward")["NetworkSettings"]["Ports"]
+        self.assertEqual(ports, {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]})
         self.assertIn(
             f"pi-web is ready at http://127.0.0.1:{self.scratch.ui_port}/?cwd={urllib.parse.quote(project, safe='')} "
             f"for {project}",
@@ -727,37 +673,32 @@ class CliTests(unittest.TestCase):
             port,
             **common,
         )
-        # --egress puts the UI container alone on its session network; `all` is retired.
+        # --egress gives the UI a proxy; `all` is retired.
         ui_start = ("ui", "pi-web", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--dir", project, "--port", port)
         self.expect_failure(cli.allowlists.ALL_RETIRED, *ui_start, "--egress", "all", **common)
         with self.scratch.ui_listener():
             egress = self.succeed(*ui_start, "--egress", "report", **common)
-        _proxy_run, ui_run, forward_run = (line for line in egress.splitlines() if " run --detach " in line)
-        self.assertIn("--file compose/agent-session.yaml --file compose/agent-filtered.yaml --profile ui", ui_run)
-        self.assertNotIn("compose/agent-filtered.yaml", forward_run)
+        self.assertIn("TOKENCRATE_EGRESS_REPORT=1", self.fake.role("ui")["Config"]["Env"])
+        self.assertIn("tokencrate-proxy-ui-pi-web", self.fake.containers())
         self.assertIn("report mode: this session reaches every public host name through its proxy", egress)
-        # --cloud mounts the session's copy of the keys file on the UI run
-        # alone, with the overlay, and the forwarder run gets neither.
+        # --cloud mounts the session's copy of the keys file into the UI
+        # container alone, not into its proxy or forwarder.
         keys = self.scratch.tmp / "cloud-keys.env"
         keys.write_text("OPENAI_API_KEY=sk-test\n")
         keys.chmod(0o600)
         with self.scratch.ui_listener():
             cloud = self.succeed(*ui_start, "--cloud", "report", **{**common, "LLM_CLOUD_KEYS_FILE": str(keys)})
-        _proxy_run, ui_run, forward_run = (line for line in cloud.splitlines() if " run --detach " in line)
-        self.assertIn("cloud_keys=OPENAI_API_KEY,0o600/0o700 ", ui_run)
-        self.assertIn("--file compose/agent-session.yaml --file compose/agent-filtered.yaml --profile ui", ui_run)
-        self.assertIn("-e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 -v ", ui_run)
-        self.assertIn("cloud_keys= ", forward_run)
-        self.assertNotIn("compose/agent-filtered.yaml", forward_run)
+        self.assertIn("TOKENCRATE_CLOUD=1", self.fake.role("ui")["Config"]["Env"])
+        holders = [role for role in ("ui", "ui-forward", "proxy", "llama") if self.mounts_keys(role)]
+        self.assertEqual(holders, ["ui"])
         self.assertNotIn("sk-test", cloud)
         self.assertIn(f"this session gets every line of {keys}", cloud)
-        # The engine's labels are what the check reads: the UI and its
-        # forwarder are its target list.
-        check = self.succeed("smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", **common)
-        self.assertIn("-e 'TOKENCRATE_UI_TARGETS=tokencrate-ui-pi-web:8504 tokencrate-ui-forward-pi-web:8080'", check)
+        self.succeed("ui", "logs", **common)
+        self.assertEqual(self.fake.calls("logs")[-1], ["logs", "--follow", "id-tokencrate-ui-pi-web"])
         self.succeed("ui", "stop", **common)
-        self.assertIn("logs --follow tokencrate-ui-pi-web", self.succeed("ui", "logs", **common))
+        self.assertEqual(set(self.fake.containers()), model)
         self.succeed("down", **common)
+        self.assertEqual((self.fake.containers(), self.fake.volumes(), self.fake.networks()), ({}, {}, {}))
         # The UI name reaches no path and no command: the engine's labels
         # are filtered by it, so any spelling is at most "not found".
         self.expect_failure("no UI container found: ../now", "ui", "stop", "../now", **common)
@@ -777,24 +718,26 @@ class CliTests(unittest.TestCase):
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
         self.scratch.render_fixture("qwen3.8-27b-q4-mtp-160k")
+        agents = self.scratch.storage / "agents"
         check = self.succeed(
             "smoke", "--agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-160k", FAKE_ENGINE_LLAMA_RUNNING="true"
         )
-        self.assertIn("tokencrate-agent-check", check)
-        # The check runs on its session network beside its relay; that
-        # network's gateway, as the engine reports it, goes into the check;
-        # the fake reports none (Docker's isolated mode).
-        self.assertIn("--file compose/agent-session.yaml --file compose/agent-llama.yaml --profile agent-pi", check)
-        self.assertRegex(
-            check,
-            r"-e TOKENCRATE_ENGINE=docker -e TOKENCRATE_CHECK_ACCESS=offline -e TOKENCRATE_SESSION_PROXY=10\.90\.0\.2 "
-            r"-e TOKENCRATE_AGENTS_GATEWAY= -e TOKENCRATE_UI_TARGETS= -e TOKENCRATE_PEER_TARGETS= "
-            r"-e TOKENCRATE_PUBLISH_PEERS= "
-            r"-e 'TOKENCRATE_HOST_FINDINGS=ok\|llama sits on internal networks alone "
-            r"\(tokencrate_agents, tokencrate_model\);ok\|llama resolves no public name \(example\.com\)' "
-            r"--name tokencrate-agent-check-[0-9a-f]{12} agent-pi ",
+        checked = self.terminal_run()
+        self.assertRegex(values(checked, "--name")[0], "^tokencrate-agent-check-[0-9a-f]{12}$")
+        self.assertEqual(checked[-1], "/usr/local/bin/tokencrate-agent-check")
+        variables = environment(checked)
+        self.assertEqual(variables["TOKENCRATE_PROFILE"], "qwen3.8-27b-q4-mtp-160k")
+        self.assertEqual(variables["TOKENCRATE_CHECK_ACCESS"], "offline")
+        self.assertEqual(
+            variables["TOKENCRATE_HOST_FINDINGS"],
+            "ok|llama has no network;ok|llama resolves no public name (example.com)",
         )
-        self.assertIn("profile=qwen3.8-27b-q4-mtp-160k", check)
+        self.assertNotIn("report mode", check)
+        self.assertEqual(self.proxies(), [])
+        # Its project and home are scratch directories of its own.
+        sources = {source for source, writable in binds(checked).values() if writable}
+        self.assertTrue(sources)
+        self.assertFalse([source for source in sources if source.startswith((str(self.scratch.root), str(agents)))])
         # --ui builds that UI into the checked image, so its check lines run;
         # the container stays the terminal agent's.
         with_ui = self.succeed(
@@ -810,7 +753,7 @@ class CliTests(unittest.TestCase):
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
         self.assertIn("Features: coding; UI: pi-web (image tag suffix ", with_ui)
-        self.assertRegex(with_ui, r"--name tokencrate-agent-check-[0-9a-f]{12} agent-pi ")
+        self.assertEqual(values(self.terminal_run(), "--label").count("io.tokencrate.role=agent"), 1)
         self.expect_failure(
             "coding is a feature, not a ui",
             "smoke",
@@ -822,9 +765,6 @@ class CliTests(unittest.TestCase):
             "qwen3.8-27b-q4-mtp-160k",
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
-        self.assertNotIn("compose/agent-filtered.yaml", check)
-        self.assertNotIn(f"project={self.scratch.root / 'build'}", check)
-        self.assertNotIn(f"home={self.scratch.storage / 'agents'}", check)
         self.expect_failure(
             "no profile selected; set LLM_DEFAULT_PROFILE in .env or pass --profile",
             "smoke",
@@ -888,10 +828,8 @@ class CliTests(unittest.TestCase):
                 session = self.succeed(
                     "agent", "pi", "--cloud", "report", "--dir", project, FAKE_ENGINE_LLAMA_RUNNING=running, **off
                 )
-                self.assertIn("profile= ", session)
-                self.assertIn("model_list=models-cloud-only.json ", session)
                 self.assertIn("cloud_keys=OPENAI_API_KEY,0o600/0o700 ", session)
-                self.assertIn("compose/agent-filtered.yaml", session)
+                self.assertIn("TOKENCRATE_EGRESS_REPORT", self.assert_model_list("", "models-cloud-only.json"))
         self.assertEqual(json.loads((pi_lists / "models-cloud-only.json").read_text()), {"providers": {}})
         self.assertEqual((pi_lists / "models.json").read_text(), local)
         self.assertEqual(profiles.rendered_model_ids(self.scratch.root / "build"), {"qwen3.8-27b-q4-mtp-2x128k"})
@@ -899,12 +837,10 @@ class CliTests(unittest.TestCase):
         # offline its relay would have nothing to reach.
         self.expect_failure("an offline session reaches only the local model", "smoke", "--agent", "pi", **off)
         check = self.succeed("smoke", "--agent", "pi", "--egress", "report", **off)
-        self.assertIn("profile= ", check)
-        self.assertIn("model_list=models-cloud-only.json ", check)
         self.assertIn("cloud_keys= ", check)
-        self.assertIn("compose/agent-filtered.yaml", check)
+        self.assertIn("TOKENCRATE_EGRESS_REPORT", self.assert_model_list("", "models-cloud-only.json"))
         # A local start mounts the local list again, with no `up` in between.
-        local_session = self.succeed(
+        self.succeed(
             "agent",
             "pi",
             "--profile",
@@ -913,7 +849,7 @@ class CliTests(unittest.TestCase):
             project,
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
-        self.assertIn("model_list=models.json ", local_session)
+        self.assert_model_list("qwen3.8-27b-q4-mtp-2x128k", "models.json")
         doctor = self.scratch.run("doctor", **off)
         self.assertEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
         self.assertIn("[ok] no model service (LLM_MODEL_SERVER=false); the GPU and port checks", doctor.stdout)
@@ -923,7 +859,7 @@ class CliTests(unittest.TestCase):
         self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         foreign = self.scratch.tmp / "foreign-cwd"
         foreign.mkdir(exist_ok=True)
-        output = self.succeed(
+        self.succeed(
             "agent",
             "pi",
             "--profile",
@@ -934,21 +870,23 @@ class CliTests(unittest.TestCase):
             LLM_AGENTS_DIR="data/cli-test-agents",
             FAKE_ENGINE_LLAMA_RUNNING="true",
         )
-        self.assertIn(f"home={self.scratch.root / 'data' / 'cli-test-agents' / 'pi' / 'project-'}", output)
+        source, _ = binds(self.terminal_run())["/home/agent/.pi/agent/sessions"]
+        self.assertTrue(source.startswith(f"{self.scratch.root}/data/cli-test-agents/pi/project-"), source)
         self.assertEqual(list(foreign.iterdir()), [])
         self.assertTrue((self.scratch.root / "data" / "cli-test-agents" / "pi").is_dir())
 
     def test_status(self) -> None:
         output = self.succeed("status", FAKE_ENGINE_LLAMA_RUNNING="true")
-        self.assertIn("fake-llama-container", output)
+        self.assertIn("args=ps --all --filter label=io.tokencrate.project=tokencrate\n", output)
         self.assertIn("(not reachable yet)", output)
 
-    def test_logs_needs_exactly_one_llama_container(self) -> None:
-        self.expect_failure("logs needs exactly one llama container", "logs")
-        self.assertIn("logs --follow fake-llama-container", self.succeed("logs", FAKE_ENGINE_LLAMA_RUNNING="true"))
+    def test_logs_follows_the_llama_container(self) -> None:
+        self.expect_failure("there is no llama container (run: bash bin/tokencrate up)", "logs")
+        self.succeed("logs", FAKE_ENGINE_LLAMA_RUNNING="true")
+        self.assertEqual(self.fake.calls("logs"), [["logs", "--follow", "id-tokencrate-llama"]])
 
     def test_display_view_refuses_without_an_agent_container_or_a_vnc_server(self) -> None:
-        self.expect_failure("no agent session or UI runs in this Compose project", "display", "view")
+        self.expect_failure("no agent session or UI runs in this project", "display", "view")
         self.expect_failure(
             "no running agent session or UI is named nope; running: tokencrate-ui-pi-web",
             "display",
@@ -1004,7 +942,7 @@ class CliTests(unittest.TestCase):
 
     def test_recovery_does_not_validate_launch_pins_or_gpu_provider(self) -> None:
         (self.scratch.root / "pins.env").write_text("invalid pin edit\n")
-        for command in (("down",), ("status",), ("logs",), ("ui", "stop"), ("ui", "logs", "pi-web")):
+        for command in (("status",), ("logs",), ("ui", "logs", "pi-web"), ("ui", "stop"), ("down",)):
             with self.subTest(command=command):
                 self.succeed(
                     *command,

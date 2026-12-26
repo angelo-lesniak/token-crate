@@ -3,15 +3,19 @@ temporary root that stands in for the container's fixed paths."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
+import signal
+import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
-from tests.support import SOURCE_ROOT
+from tests.support import SOURCE_ROOT, free_port
 from tokencrate import keyfiles, skills
 
 ENTRYPOINT = SOURCE_ROOT / "services" / "agents" / "entrypoint.sh"
@@ -169,7 +173,67 @@ class EntrypointTests(unittest.TestCase):
             "and no other port of this container.",
             written,
         )
-        self.assertIn("--no-launch-profile", written)
+
+    def with_shim(self, spec: str, *command: str, **extra: str) -> subprocess.CompletedProcess:
+        """A session whose shim serves `spec`, in which {socket} is the path of
+        a server's socket."""
+        shutil.copy(SOURCE_ROOT / "services" / "agents" / "shim.js", self.prefix / "etc" / "tokencrate" / "shim.js")
+        self.addCleanup(self.end_shim)
+        return self.run_entrypoint("pi", *command, TOKENCRATE_SHIM=spec.format(socket=self.prefix / "x.sock"), **extra)
+
+    def end_shim(self) -> None:
+        """The shim and the loop that starts it again outlive the script; in a
+        container they end with it. The loop goes first."""
+        found = []
+        for process in Path("/proc").glob("[0-9]*"):
+            try:
+                words = (process / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if any(word.startswith(os.fsencode(self.prefix)) for word in words):
+                found.append((b"tokencrate-shim" not in words, int(process.name)))
+        for _, pid in sorted(found):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    def serve(self) -> None:
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(str(self.prefix / "x.sock"))
+        server.listen()
+        self.addCleanup(server.close)
+
+        def answer() -> None:
+            with contextlib.suppress(OSError):
+                while True:
+                    client, _ = server.accept()
+                    with client:
+                        client.sendall(b"the model\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+
+    def test_the_shim_serves_the_session_before_its_command_runs_and_survives_a_kill(self) -> None:
+        self.serve()
+        port = free_port()
+        ask = f'[[ "$(exec 3<>/dev/tcp/127.0.0.1/{port} && cat <&3)" == "the model" ]]'
+        # The kill by name is what an agent's `pkill node` does.
+        kill = f"kill $(pgrep -f '^node .*{self.prefix}'); until {ask} 2>/dev/null; do sleep 0.05; done"
+        result = self.with_shim(
+            f"in:{port}={{socket}}", "bash", "-c", f'{ask} && {kill}; echo "shim=${{TOKENCRATE_SHIM-unset}}"'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "shim=unset\n")
+
+    def test_a_session_whose_shim_or_socket_is_missing_is_refused(self) -> None:
+        # Bash counts SECONDS on from the value it finds: a second is left.
+        result = self.with_shim(f"in:{free_port()}={{socket}}", "echo", "started", SECONDS="9")
+        self.assertIn(f"no server listens on {self.prefix}/x.sock; run on the host: bash", result.stderr)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.serve()
+        port = free_port()
+        with socket.create_server(("127.0.0.1", port)):
+            result = self.with_shim(f"in:{port}={{socket}}", "echo", "started", SECONDS="9")
+        self.assertRegex(result.stderr, f"the shim does not serve in:{port}=.*: ")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
 
     def test_the_mounted_keys_file_is_exported_and_nothing_else_is(self) -> None:
         show = 'printf "%s|%s\\n" "${ANTHROPIC_API_KEY-unset}" "${OPENAI_API_KEY-unset}"'

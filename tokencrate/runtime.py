@@ -1,4 +1,4 @@
-"""The llama service: host directories, rendering, start, wait, status."""
+"""The model services: host directories, rendering, start, wait, status."""
 
 from __future__ import annotations
 
@@ -7,13 +7,16 @@ import json
 import os
 import shutil
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from . import TokenCrateError, devices, images, profiles, warn
+from . import TokenCrateError, devices, images, legacy, profiles, services
 from .agenthome import AGENTS
-from .engine import PROJECT_LABEL, Engine
+from .containers import PROJECT_LABEL
+from .engine import Engine, label, state_of
 from .env import Settings
 from .localhttp import http_get, http_post
+from .services import SESSION_LABEL
 
 # A container in one of these states will not answer (`restarting`: a crash
 # loop under a restart policy; `removed`: the engine no longer knows it);
@@ -22,20 +25,14 @@ STOPPED_STATES = ("exited", "dead", "stopped", "restarting", "removing", "remove
 # How many polls (two seconds apart) the default profile may still read
 # `unloaded` after this run's own load request before that counts as failed.
 LOAD_GRACE_POLLS = 3
-# On a session proxy (compose.yaml): the model server's address it relays to.
-LLAMA_ADDRESS_LABEL = "io.tokencrate.llama-address"
-# What carries each model service's traffic on the default network, and
-# for llama publishes its port (compose.yaml): the model services sit on
-# internal networks alone.
-FORWARDERS = {"llama": "llama-forward", "judge": "judge-forward"}
 
 
 # What `init` writes: `.env.example` stays the defaults layer, so a setting
 # is copied into `.env` only to change it, and a later checkout's new
 # default applies without an edit.
 ENV_HEADER = """\
-# Settings for this machine, read by bin/tokencrate and by Compose; not
-# committed. Every setting and its default is documented in .env.example.
+# Settings for this machine, read by bin/tokencrate; not committed. Every
+# setting and its default is documented in .env.example.
 # A setting omitted here keeps that default: copy a line here only to
 # change it (for example LLM_WEIGHTS_DIR, CONTAINER_ENGINE, or the Git
 # identity for the agent's commits).
@@ -87,15 +84,13 @@ def config_digest(settings: Settings) -> str:
     return hashlib.sha256((settings.build_dir / profiles.CONFIG_FILE_NAME).read_bytes()).hexdigest()
 
 
-# The judge service (LLM_JUDGE_SERVER=true) serves these weights,
-# at the path its command in compose.yaml names, and takes about this much
-# memory of its device beside the default profile: VRAM on nvidia, the
-# 4.6 GiB it took of a Radeon 610M's GTT on amd, and the 5.7 GiB it held
-# resident on cpu, each rounded up.
+# The judge service (LLM_JUDGE_SERVER=true) serves these weights, at the path
+# services.JUDGE_MODEL names, and takes about this much memory of its device
+# beside the default profile: VRAM on nvidia, the 4.6 GiB it took of a
+# Radeon 610M's GTT on amd, and the 5.7 GiB it held resident on cpu, each
+# rounded up.
 JUDGE_WEIGHTS = "kev-4b-q4-k-m"
 JUDGE_MEMORY_GIB = {"nvidia": 4, "amd": 5, "cpu": 6}
-# The judge service's --port (compose.yaml).
-JUDGE_PORT = 8080
 
 
 def shares_card(settings: Settings) -> bool:
@@ -124,20 +119,19 @@ def shares_memory(settings: Settings) -> bool:
 
 def start_stack(settings: Settings, engine: Engine, configuration: profiles.Configuration, timeout: int) -> None:
     """Render profiles against the downloaded model files, build the image
-    of the llama service (and of the judge service, for its device) unless
-    the engine has it from the same inputs, start the llama service in the
-    background, and wait until it is ready. The hash of the rendered
-    models.ini travels as a container label, so Compose recreates the
-    container when the file changed and keeps it otherwise. With
-    LLM_DASHBOARD=true the llama service runs the metrics collector, in
-    its directory (`prepare_metrics_directory`). With
-    LLM_JUDGE_SERVER=true the judge service follows. The stack lock covers
-    the Compose `up` calls and the stack record only: an image is a
-    function of its inputs (`images.build`) and the readiness wait polls,
-    so a `down` meanwhile removes the container and the wait reports that."""
+    of each model service unless the engine has it from the same inputs,
+    start the model server with the publisher of its port, and wait until
+    it is ready; with LLM_JUDGE_SERVER=true the judge follows. A container
+    that already runs as described is kept, so the model stays loaded
+    (`Engine.ensure`). The stack lock covers the starts and the stack
+    record only; a `down` during the wait removes the container, and the
+    wait reports that."""
+    legacy.require_no_session(engine)
+    publisher = services.model_publisher(engine.host, settings)
     # The port is judged first so a taken one fails before the build,
     # and again under the lock, which is the judgement that counts.
-    engine.require_port(FORWARDERS["llama"], settings.port)
+    if not legacy.holds_port(engine, settings.port):
+        engine.require_port(publisher.name, settings.port)
     if shares_memory(settings) and not settings.default_profile:
         raise TokenCrateError(
             "LLM_JUDGE_SERVER needs LLM_DEFAULT_PROFILE, the profile doctor and up keep room for the judge beside"
@@ -164,30 +158,37 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         )
     if settings.dashboard:
         prepare_metrics_directory(settings)
-    extra = {"TOKENCRATE_CONFIG_SHA256": config_digest(settings)}
     images.build(engine, images.llama(settings, settings.device))
     # The judge needs an image of its own only on another device.
     if settings.judge_server and settings.judge_device != settings.device:
         images.build(engine, images.llama(settings, settings.judge_device))
+    engine.pull(images.node(settings))
+    llama = services.llama(engine.host, settings)
     with engine.lock("up"):
-        engine.require_port(FORWARDERS["llama"], settings.port)
-        remove_stopped(engine, "llama")
-        engine.compose("up", "--no-build", "--detach", "llama", model_overlays=True, **extra)
+        legacy.require_no_session(engine)
+        legacy.remove(engine)
+        engine.require_port(publisher.name, settings.port)
+        engine.ensure_volume(services.model_volume(engine.host))
+        # The publisher first: a port fault shows before the model loads.
+        engine.ensure(publisher)
+        engine.ensure(llama)
         engine.record_stack()
     # Doctor judged the card against the default profile beside the judge,
     # so another profile the running router kept loaded gives way first.
-    wait_until_ready(settings, engine, timeout, replace_other=shares_card(settings))
+    names = (llama.name, publisher.name)
+    wait_until_ready(settings, engine, names, timeout, replace_other=shares_card(settings))
     if settings.judge_server:
+        judge = services.judge(engine.host, settings)
         with engine.lock("up"):
-            remove_stopped(engine, "judge")
-            engine.compose("up", "--no-build", "--detach", "judge", compose_profiles=("judge",), model_overlays=True)
-        wait_for_judge(engine, timeout)
+            engine.ensure_volume(services.judge_volume(engine.host))
+            engine.ensure(judge)
+        wait_for_judge(engine, judge.name, timeout)
         print(f"Judge service ready for the judge feature (Kev-4B, weights {JUDGE_WEIGHTS})")
 
 
 def prepare_metrics_directory(settings: Settings) -> Path:
     """The metrics collector's day files' directory, which only the llama
-    service mounts, writable (compose/llama-metrics.yaml): a real directory,
+    service mounts, writable (`services.llama`): a real directory,
     created for the calling user, the container user on both engines, and
     outside every directory a container mounts, so no other container sees
     it. A `data` link may lead it out of the checkout, which no project may
@@ -231,127 +232,19 @@ def project_roots(settings: Settings) -> list[Path]:
     return [Path(os.path.realpath(entry)) for entry in entries if entry.startswith("/") and os.path.isdir(entry)]
 
 
-def remove_stopped(engine: Engine, service: str) -> None:
-    """Remove a stopped container of a model service before `up` starts it:
-    podman-compose recreates a changed forwarder with its running
-    dependents alone, but removes the stopped ones too and then starts
-    a container it no longer has. `up` creates the service again."""
-    stopped = set(engine.container_ids(service, all_states=True)) - set(engine.container_ids(service))
-    engine.remove_containers([{"Id": container} for container in sorted(stopped)])
-
-
-def warn_about_stale_relays(engine: Engine) -> None:
-    """Name the running session proxies that relay to another address than
-    llama-forward's on the default network (their label; an offline relay
-    names the server and holds none), as after `up` recreated that
-    forwarder: their sessions reach no model, and the address can pass to
-    another container on the default network, which would receive their
-    conversations. `up` warns and starts anyway, since the sessions belong
-    to the user."""
-    engine.running_llama_id()
-    forwarder = engine.container_ids(FORWARDERS["llama"])
-    address = engine.network_address(forwarder[0], "default") if len(forwarder) == 1 else ""
-    stale = sorted(
-        item["Name"].lstrip("/")
-        for item in engine.containers(all_states=False)
-        if item["Config"]["Labels"].get(LLAMA_ADDRESS_LABEL, "") not in ("", address)
-    )
-    if stale:
-        warn(
-            f"llama is at {address} (llama-forward) now, but these session proxies still relay to its old "
-            f"address, which another container may take: {', '.join(stale)}; end each session and start it again"
-        )
-
-
 def stop_stack(engine: Engine) -> None:
-    """Remove all project-owned containers and networks without launch
-    config, then the stack record, so the next `up` may choose its engine."""
+    """Remove every container, volume, and network of this project, whatever
+    the settings say now, then the stack record, so the next `up` may
+    choose its engine."""
     with engine.lock("down"):
-        owned = engine.containers()
-        # podman-compose turns depends_on into --requires, and Podman
-        # refuses to remove a container that another one requires.
-        required = {dependency for item in owned for dependency in item.get("Dependencies") or ()}
-        engine.remove_containers(sorted(owned, key=lambda item: item["Id"] in required))
-        pods = sorted({item["Pod"] for item in owned if item.get("Pod")})
-        if engine.name == "podman" and pods:
-            engine.command("pod", "rm", *pods)
-        networks = engine.command(
-            "network",
-            "ls",
-            "--quiet",
-            "--filter",
-            f"label={PROJECT_LABEL}={engine.settings.project_name}",
-            capture=True,
-        ).stdout.split()
-        if networks:
-            engine.command("network", "rm", *networks)
+        legacy.remove(engine)
+        # The sessions before the model services they use.
+        owned = sorted(engine.containers(), key=lambda item: label(item, SESSION_LABEL) == "")
+        engine.remove_containers(item["Id"] for item in owned)
+        engine.remove_all("volume")
+        engine.remove_all("network")
         shutil.rmtree(engine.settings.build_dir / "sessions", ignore_errors=True)
         engine.forget_stack()
-
-
-def require_isolated_networks(engine: Engine) -> None:
-    """The internal networks as the Compose files declare them: internal,
-    created by this Compose project, on Docker without a gateway address
-    (compose/docker.yaml), and on rootless Podman with IPv4 forwarding
-    off on the bridge, which is what keeps a session on another network
-    from reaching the containers on it (docs/privacy.md: an internal
-    bridge created before forwarding was switched on in the engine's
-    network namespace forwards). Compose keeps an existing network with
-    the options it was created with, so a network made without the
-    overlay, or by hand under the project's name, would keep its options
-    silently. `up` refuses before any download, and every agent session
-    refuses before its container starts, until the network is gone. With
-    LLM_MODEL_SERVER false `up` is refused, so the remedy is the start
-    itself, which creates the network again."""
-    again = "up" if engine.settings.model_server else "start the session again"
-    rebuild = f"Run: bash bin/tokencrate down, then {again}"
-    for network in ("agents", "ui", "model"):
-        document = engine.network_document(network, missing_ok=True)
-        if document is None:
-            continue
-        labels = document.get("Labels") or document.get("labels") or {}
-        if labels.get(PROJECT_LABEL) != engine.settings.project_name:
-            name = f"{engine.settings.project_name}_{network}"
-            raise TokenCrateError(
-                f"the {network} network was not created by this Compose project; "
-                f"remove it ({engine.name} network rm {name}), then "
-                + ("run: bash bin/tokencrate up" if engine.settings.model_server else again)
-            )
-        if not document.get("Internal", document.get("internal")):
-            raise TokenCrateError(f"the {network} network is not internal. {rebuild}")
-        require_isolated_bridge(engine, network, document, f". {rebuild}")
-
-
-def require_isolated_bridge(
-    engine: Engine, network: str, document: dict, remedy: str = "", *, strict: bool = False
-) -> None:
-    """One internal network's boundary: on Docker no gateway address, on
-    rootless Podman no IPv4 forwarding on its bridge. No bridge exists
-    while no container uses the network, so a missing one passes, and a
-    flag that cannot be read is a warning: the probe failed, the boundary
-    is unjudged. With `strict` (a session network, whose bridge exists)
-    both refuse, since the session would start with its boundary
-    unjudged. `remedy` ends the refusal of a crossable boundary."""
-    if engine.name == "docker":
-        if gateway := engine.network_gateway(network):
-            raise TokenCrateError(
-                f"the {network} network keeps a host gateway address ({gateway}); it was created without "
-                f"gateway mode isolated{remedy}"
-            )
-        return
-    interface = str(document.get("network_interface") or "")
-    flag, cause = engine.bridge_forwarding(interface) if interface else ("", "no bridge interface reported")
-    if flag == "1":
-        raise TokenCrateError(
-            f"the {network} network's bridge {interface} forwards IPv4 traffic, so a session on another network "
-            f"can reach it{remedy}"
-        )
-    if flag == "0" or not (strict or (interface and "No such file" not in cause)):
-        return
-    unread = f"could not read the forwarding flag of the {network} network's bridge {interface}: {cause}"
-    if strict:
-        raise TokenCrateError(unread)
-    warn(unread)
 
 
 def model_states(settings: Settings) -> dict[str, str] | None:
@@ -376,55 +269,64 @@ def model_states(settings: Settings) -> dict[str, str] | None:
     return states
 
 
-def poll(state, timeout: int, *, stopped: str, timed_out: str, sleep=time.sleep, clock=time.monotonic):
-    """Yield every two seconds while the container runs and the deadline has
-    not passed; the caller returns from its loop body once it is ready.
-    `state` reports the container's state; one of `STOPPED_STATES` raises
-    `stopped` with `{state}` filled in, the deadline raises `timed_out`."""
+def poll(
+    engine: Engine,
+    names: tuple[str, ...],
+    timeout: int,
+    *,
+    hint: str,
+    interval: float = 2,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> Iterator[None]:
+    """Yield every `interval` seconds while the named containers run and the
+    deadline has not passed; the caller returns from its loop body once
+    they are ready. A container in one of STOPPED_STATES is refused by its
+    name, and `hint` says what to look at."""
     deadline = clock() + timeout
     while True:
-        current = state()
-        if current in STOPPED_STATES:
-            raise TokenCrateError(stopped.format(state=current))
+        for name in names:
+            if (state := engine.container_state(name)) in STOPPED_STATES:
+                raise TokenCrateError(f"the container {name} is {state} before it was ready. {hint}")
         yield
         if clock() >= deadline:
-            raise TokenCrateError(timed_out)
-        sleep(2)
+            raise TokenCrateError(f"{names[0]} did not become ready within {timeout}s. {hint}")
+        sleep(interval)
 
 
 def wait_until_ready(
-    settings: Settings, engine: Engine, timeout: int, *, replace_other: bool = False, **poll_options
+    settings: Settings,
+    engine: Engine,
+    names: tuple[str, ...],
+    timeout: int,
+    *,
+    replace_other: bool = False,
+    **poll_options,
 ) -> None:
     """Wait until the router answers on the published port and, when a default
     profile is set, until it reports that profile as loaded.
 
     A fresh container loads the profile at start (`loading`, then `loaded`);
-    `unloaded` after that means its model server exited. Compose keeps a
-    running container whose configuration did not change: when another
+    `unloaded` after that means its model server exited. `up` keeps a
+    running container whose description did not change: when another
     profile holds the single model slot, the router loads the default on its
     first request and `up` says so, unless `replace_other` asks for the
     default in its place (doctor checked room for the judge service beside
     the default profile only); when nothing is loaded (an earlier load
     failed), `up` asks the router to load the profile once. The load
     request returns once the router has unloaded the other profile and
-    started the default, so it may take as long as the wait. The container
-    must stay running throughout; an exit or removal fails immediately."""
-    # Looked up in every state: a container that exited between `up` and
-    # this first poll is judged by the poll like any later exit.
-    ids = engine.container_ids("llama", all_states=True)
-    container_id = ids[0] if ids else ""
+    started the default, so it may take as long as the wait. The containers
+    `names`, the server's and its publisher's, must stay running throughout;
+    an exit or removal fails immediately."""
     profile = settings.default_profile
     load_started = False
     polls = asked = 0
     refused = ""
     for _ in poll(
-        lambda: engine.container_state(container_id) if container_id else "removed",
+        engine,
+        names,
         timeout,
-        stopped="container is {state} before it was ready. Check the logs: bash bin/tokencrate logs",
-        timed_out=(
-            f"container did not become ready within {timeout}s; it keeps loading, and status shows the profile "
-            "once it is loaded. Check the logs: bash bin/tokencrate logs"
-        ),
+        hint="A model that still loads shows in status once it is loaded. Check the logs: bash bin/tokencrate logs",
         **poll_options,
     ):
         polls += 1
@@ -471,23 +373,14 @@ def wait_until_ready(
         )
 
 
-def wait_for_judge(engine: Engine, timeout: int, **poll_options) -> None:
+def wait_for_judge(engine: Engine, name: str, timeout: int, **poll_options) -> None:
     """Wait until the judge service answers /health. llama-server listens
-    before it loads Kev-4B and answers 503 until then; the judge publishes
-    no port, so the check runs in its container."""
-    ids = engine.container_ids("judge", all_states=True)
-    container_id = ids[0] if ids else ""
-    logs = f"{engine.name} logs {container_id or 'the judge container'}"
-    remedy = f"Check its logs: {logs}, or set LLM_JUDGE_SERVER=false"
-    probe = ("exec", container_id, "curl", "-sf", "-o", "/dev/null", f"http://127.0.0.1:{JUDGE_PORT}/health")
-    for _ in poll(
-        lambda: engine.container_state(container_id) if container_id else "removed",
-        timeout,
-        stopped=f"the judge container is {{state}} before it was ready. {remedy}",
-        timed_out=f"the judge did not become ready within {timeout}s. {remedy}",
-        **poll_options,
-    ):
-        if engine.command(*probe, capture=True, check=False).returncode == 0:
+    before it loads Kev-4B and answers 503 until then; the host has no way
+    to the judge, so the check runs in its container."""
+    url = f"http://127.0.0.1:{services.SERVICE_PORT}/health"
+    hint = f"Check its logs: {engine.name} logs {name}, or set LLM_JUDGE_SERVER=false"
+    for _ in poll(engine, (name,), timeout, hint=hint, **poll_options):
+        if not engine.command("exec", name, "curl", "-sfo", "/dev/null", url, capture=True, check=False).returncode:
             return
 
 
@@ -496,7 +389,7 @@ def print_containers(settings: Settings, engine: Engine) -> None:
 
 
 def print_models(settings: Settings, engine: Engine) -> None:
-    if engine.llama_container_ids():
+    if state_of(engine.container("llama") or {}) == "running":
         print("Models (GET /models):")
         states = model_states(settings)
         if states is None:

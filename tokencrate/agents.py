@@ -16,17 +16,17 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import allowlists, egresslog, features, profiles, publish, stale
-from .engine import SERVICE_LABEL, Engine, addresses
+from . import egresslog, features, legacy, profiles, publish, stale
+from .engine import Engine, state_of
 from .env import Settings
-from .session import RELAY_PORTS, SkillRequest, plan, resolve_project_directory
+from .session import SkillRequest, plan, resolve_project_directory
 
 
 def terminal_is_ours() -> bool:
-    """Whether Compose may attach the terminal: both standard streams are
-    one and this process runs in its foreground process group. A command
-    under `timeout`, in cron, or in a pipeline is not, and an attach
-    would stop it with SIGTTIN, silently."""
+    """Whether the engine may attach the terminal: both standard streams
+    are one and this process runs in its foreground process group. A
+    command under `timeout`, in cron, or in a pipeline is not, and an
+    attach would stop it with SIGTTIN, silently."""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return False
     try:
@@ -51,44 +51,39 @@ def run_agent(
     skill_request: SkillRequest | None = None,
     ports: tuple[publish.Port, ...] = (),
 ) -> int:
-    """One foreground session; its status is the agent's. Nothing here
-    holds the stack lock: the pre-flight's checks and the sweep
-    (`stale.sweep`) refuse or step back on their own when the stack moves,
-    the build is content-addressed, and the session is the user's. With
-    `ports`, the session's forwarder starts once the session has its
-    address and goes when the session ends, however it ends
-    (`publish.forwarder`). Once a session with a forward proxy has
-    started, its end prints the hosts it reached and was refused on
-    stderr (`egress_summary`), however it ends."""
+    """One foreground session; its status is the agent's. Its proxy and
+    the publisher of its `ports` start before it and go when it ends,
+    however it ends (`session.Launch.helpers`). Only their start holds the
+    stack lock: the build is content-addressed, and the session is the
+    user's. A session with a route out ends with the hosts it reached and
+    was refused on stderr (`egress_summary`)."""
+    legacy.refuse(engine)
     stale.sweep(engine)
     publish.check(engine, ports)
-    project = resolve_project_directory(settings, project_dir)
     launch = plan(
         settings,
         engine,
         configuration,
-        agent,
+        f"tokencrate-agent-{secrets.token_hex(6)}",
         profile,
-        project,
+        resolve_project_directory(settings, project_dir),
         feature_names=feature_names,
         egress=egress,
         cloud=cloud,
         memory=memory,
         skill_request=skill_request,
+        ports=ports,
     )
     launch.build(engine)
-    # Compose `run` replaces the image command, so name the agent binary
-    # explicitly and append the user's arguments to it.
-    name = f"tokencrate-agent-{secrets.token_hex(6)}"
-    log = launch.log(name)
+    if ports:
+        print(f"Published ports: {publish.shown(ports)}", flush=True)
+    log = launch.session.log
     start = log_size(log) if log else 0
     started = False
     try:
-        with launch.session(engine, name) as proxy, publish.forwarder(engine, launch, name, ports) as options:
+        with launch.helpers(engine):
             started = True
-            return launch.run(
-                engine, name, *options, proxy=proxy, command=(agent, *arguments), tty=terminal_is_ours()
-            ).returncode
+            return launch.run(engine, (agent, *arguments), tty=terminal_is_ours())
     finally:
         # After the session's end: the proxy has stopped, so its log is whole.
         if log and started:
@@ -122,61 +117,28 @@ def egress_summary(settings: Settings, log: Path, start: int) -> None:
         pass
 
 
-def peer_targets(engine: Engine, own: str) -> str:
-    """The other sessions' agent and proxy containers for the containment
-    check: each name and address, an agent's at port 1 (a refused
-    connection proves the packet arrived), a proxy's at its forward and
-    relay ports with the prefix `proxy:`. `own` is the check's proxy."""
-    proxy_ports = tuple(str(port) for port in (allowlists.FORWARD_PORT, *RELAY_PORTS.values()))
-    targets = []
-    for item in sorted(engine.containers(all_states=False), key=lambda item: item["Name"]):
-        service = item["Config"]["Labels"].get(SERVICE_LABEL)
-        name = item["Name"].lstrip("/")
-        if name == own or service not in ("agent-pi", "session-proxy"):
-            continue
-        proxy = service == "session-proxy"
-        ports = proxy_ports if proxy else ("1",)
-        mark = "proxy:" if proxy else ""
-        targets += [f"{mark}{name}:{ports[0]}"] + [
-            f"{mark}{address}:{port}" for address in addresses(item).values() for port in ports
-        ]
-    return " ".join(targets)
-
-
 def model_findings(engine: Engine) -> str:
     """What the running model services find when llama-server downloads a
-    request's image URL itself, which no switch turns off: every network
-    they sit on is internal, and no public name resolves (getent's status
-    2, not found). Checked from outside, since a request cannot tell a
-    refused download from a missing image. A probe that could not run
-    fails. `<ok|fail>|<text>` entries joined by `;` for the check
+    request's image URL itself, which no switch turns off: they have no
+    network, and no public name resolves (getent's status 2, not found).
+    Checked from outside, since a request cannot tell a refused download
+    from a missing image. A probe that could not run fails.
+    `<ok|fail>|<text>` entries joined by `;` for the check
     (TOKENCRATE_HOST_FINDINGS)."""
-
-    def internal(network: str) -> bool:
-        # A network of another Compose project is no network of this one.
-        document = engine.network_document(network.removeprefix(f"{engine.settings.project_name}_"), missing_ok=True)
-        return bool((document or {}).get("Internal", (document or {}).get("internal")))
-
     findings = []
-    for service in ("llama", "judge"):
-        ids = engine.container_ids(service)
-        if len(ids) != 1:
+    for role in ("llama", "judge"):
+        found = engine.container(role)
+        if found is None or state_of(found) != "running":
             continue
-        networks = sorted(engine.container_networks(ids[0]))
-        routed = [network for network in networks if not internal(network)]
-        if not networks:
-            findings.append(f"fail|{service}: its networks could not be read")
-        elif routed:
-            findings.append(f"fail|{service} sits on {', '.join(routed)}, which has a route out")
+        mode = (found.get("HostConfig") or {}).get("NetworkMode") or "unknown"
+        findings.append(f"ok|{role} has no network" if mode == "none" else f"fail|{role} has the network {mode}")
+        probe = engine.command("exec", found["Id"], "getent", "hosts", "example.com", capture=True, check=False)
+        if probe.returncode == 2:
+            findings.append(f"ok|{role} resolves no public name (example.com)")
+        elif probe.returncode == 0:
+            findings.append(f"fail|{role} resolves a public name (example.com), so it can download image URLs")
         else:
-            findings.append(f"ok|{service} sits on internal networks alone ({', '.join(networks)})")
-        found = engine.command("exec", ids[0], "getent", "hosts", "example.com", capture=True, check=False)
-        if found.returncode == 2:
-            findings.append(f"ok|{service} resolves no public name (example.com)")
-        elif found.returncode == 0:
-            findings.append(f"fail|{service} resolves a public name (example.com), so it can download image URLs")
-        else:
-            findings.append(f"fail|{service}: the resolver check did not run (getent exited {found.returncode})")
+            findings.append(f"fail|{role}: the resolver check did not run (getent exited {probe.returncode})")
     return ";".join(findings)
 
 
@@ -184,10 +146,8 @@ def agent_check(
     settings: Settings,
     engine: Engine,
     configuration: profiles.Configuration,
-    agent: str,
     profile: str,
     *,
-    ui_targets: str,
     feature_names: str | None = None,
     egress: str = "",
     skill_request: SkillRequest | None = None,
@@ -195,35 +155,21 @@ def agent_check(
     ports: tuple[publish.Port, ...] = (),
 ) -> int:
     """Prove from inside an agent container that the model is reachable and
-    that there is no route out, no browser-UI peer, no other session, and on
-    Docker no gateway address on its session network. The scratch project
-    and agent home live in a temporary directory, removed after the
-    container is stopped. The
-    engine name, the start's access, the session proxy's address, the
-    gateway of the network the agent sits on, the UI peers
-    (`uis.peer_targets`), and the other sessions (`peer_targets`) go in
-    from here, because the container cannot tell a gateway from a peer;
-    so do the model services' own findings (`model_findings`).
-    The check holds the stack lock while it runs: it is short, and a
-    `down` meanwhile would turn into a finding.
-
-    The container starts as `agent` would place it: on its session
-    network, beside its session proxy, which relays the model services and,
-    with `egress` (an allowlist or `report`), is the only route out. What
-    still must not be reachable is a browser UI or another session.
-    No provider key is passed, so the check never carries a
-    credential.
+    that nothing else is (services/agents/agent-check.sh). The container
+    starts as `agent` starts one, with the script in place of the agent;
+    with `egress` (an allowlist or `report`) its proxy is the only route
+    out. The scratch project and agent home live in a temporary directory,
+    removed after the container is stopped, and the proxy's log goes with
+    them. No provider key is passed, so the check never carries a
+    credential. What only the host can tell goes in from here: the start's
+    access and the model services' own findings (`model_findings`).
 
     `ui_name` builds that UI into the checked image, so its `check` lines
-    run too; the container is still a terminal agent's, not the UI's.
-    A session proxy's log of the scratch project goes with it.
-
-    With `ports` the container is published as `agent --publish` publishes
-    a session: it listens on each session port, the host connects to each
-    host port and reports what it reached and the loopback binding
-    (`publish.host_findings`). With or without, the container must reach
-    no running forwarder's `port-publish` address (`publish.peer_targets`):
-    that network has a route out."""
+    run too; the container is still a terminal agent's, not the UI's. With
+    `ports` the container listens on each session port, and the host
+    connects to each host port and reports what it reached and the loopback
+    binding (`publish.host_findings`)."""
+    legacy.refuse(engine)
     stale.sweep(engine)
     publish.check(engine, ports)
     # A real path: the retained mounts below it refuse a linked ancestor.
@@ -235,7 +181,7 @@ def agent_check(
             settings,
             engine,
             configuration,
-            agent,
+            f"tokencrate-agent-check-{secrets.token_hex(6)}",
             profile,
             scratch / "project",
             feature_names=feature_names,
@@ -243,42 +189,18 @@ def agent_check(
             home=scratch / "home",
             skill_request=skill_request,
             checked_ui=features.load_ui(settings.root, ui_name) if ui_name else None,
+            ports=ports,
         )
         launch.build(engine)
-        with engine.lock("smoke --agent"):
-            name = f"tokencrate-agent-check-{secrets.token_hex(6)}"
-            with (
-                launch.session(engine, name) as proxy,
-                publish.forwarder(engine, launch, name, ports) as options,
-                publish.host_probe(ports) as reached,
-            ):
-                result = launch.run(
-                    engine,
-                    name,
-                    *options,
-                    "-e",
-                    f"TOKENCRATE_ENGINE={engine.name}",
-                    "-e",
-                    f"TOKENCRATE_CHECK_ACCESS={launch.access}",
-                    "-e",
-                    f"TOKENCRATE_SESSION_PROXY={proxy.address if proxy else ''}",
-                    "-e",
-                    f"TOKENCRATE_AGENTS_GATEWAY={proxy.gateway if proxy else ''}",
-                    "-e",
-                    f"TOKENCRATE_UI_TARGETS={ui_targets}",
-                    "-e",
-                    f"TOKENCRATE_PEER_TARGETS={peer_targets(engine, proxy.container if proxy else '')}",
-                    "-e",
-                    f"TOKENCRATE_PUBLISH_PEERS={publish.peer_targets(engine)}",
-                    "-e",
-                    f"TOKENCRATE_HOST_FINDINGS={model_findings(engine)}",
-                    proxy=proxy,
-                    command=("/usr/local/bin/tokencrate-agent-check",),
-                    no_deps=True,
-                )
-                failures = publish.host_findings(engine, name, ports, reached) if ports else 0
-        return result.returncode or (1 if failures else 0)
+        environment = (
+            ("TOKENCRATE_CHECK_ACCESS", launch.session.access),
+            ("TOKENCRATE_HOST_FINDINGS", model_findings(engine)),
+        )
+        with launch.helpers(engine), publish.host_probe(ports) as reached:
+            status = launch.run(engine, ("/usr/local/bin/tokencrate-agent-check",), environment)
+            failures = publish.host_findings(engine, launch.session.id, ports, reached)
+        return status or (1 if failures else 0)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-        if launch is not None:
-            shutil.rmtree(launch.logs, ignore_errors=True)
+        if launch is not None and launch.session.log:
+            shutil.rmtree(launch.session.log.parent, ignore_errors=True)

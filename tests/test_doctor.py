@@ -254,21 +254,19 @@ class EvaluateTests(unittest.TestCase):
         self.assertIn("[ok] docker engine is reachable", lines)
         self.assertIn("[ok] Docker Compose version v2.40.0-fake", lines)
         self.assertIn(
-            "[ok] Docker Engine 29.0.0 keeps host services off the internal networks "
-            "(gateway mode isolated needs 28 or newer)",
+            "[ok] Docker Engine 29.0.0 meets the validated minimum (29)",
             lines,
         )
         self.assertFalse(any("Podman" in line for line in lines))
 
-    def test_docker_older_than_28_fails_the_gateway_mode_check(self) -> None:
-        for version in ("27.5.1", ""):
+    def test_docker_older_than_29_warns(self) -> None:
+        for version in ("28.5.1", ""):
             lines = evaluate(healthy_facts(engine=docker_facts(server_version=version)))
-            self.assertEqual(
-                failures(lines),
-                [
-                    f"[fail] Docker Engine {version or 'unknown'} is older than 28; the internal networks cannot hide "
-                    "the host (compose/docker.yaml needs gateway mode isolated)"
-                ],
+            self.assertEqual(failures(lines), [])
+            self.assertIn(
+                f"[warn] Docker Engine {version or 'unknown'} is older than 29, "
+                "which is the oldest version TokenCrate is validated on",
+                lines,
             )
 
     def test_engine_block_stops_at_the_first_missing_piece(self) -> None:
@@ -577,8 +575,8 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(engine=podman_facts(version_line="podman version 5.4.2")))
         self.assertEqual(failures(lines), [])
         self.assertIn(
-            "[warn] Podman podman version 5.4.2 is older than 6, which is the oldest version TokenCrate is validated "
-            "on; each start still refuses an internal network whose bridge forwards",
+            "[warn] Podman podman version 5.4.2 is older than 6, "
+            "which is the oldest version TokenCrate is validated on",
             lines,
         )
 
@@ -944,21 +942,25 @@ elif args[:1] == ["info"]:
 elif args[:2] == ["compose", "version"]:
     print("podman version 6.1.0-fake")
     print("podman-compose version 1.6.0-fake")
-elif args[:1] == ["ps"]:
-    print("0123456789ab")
-    print("ba9876543210")
-elif args[:1] == ["inspect"]:
-    # llama, and its forwarder, which publishes the port.
-    forwarder = args[-1] == "ba9876543210"
-    print(json.dumps({
-        "Config": {"Labels": {
-            "com.docker.compose.project": "tokencrate",
-            "com.docker.compose.service": "llama-forward" if forwarder else "llama",
-        }},
-        "NetworkSettings": {
-            "Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "4207"}]} if forwarder else {}
-        }
-    }))
+elif args[:2] == ["container", "ls"]:
+    # Only the filter that names this version's label finds them.
+    if "label=io.tokencrate.project=tokencrate" in args:
+        print("0123456789ab")
+        print("ba9876543210")
+elif args[:2] == ["container", "inspect"]:
+    for name in args[4:]:
+        # llama, and its publisher.
+        publisher = name == "ba9876543210"
+        print(json.dumps({
+            "Config": {"Labels": {
+                "io.tokencrate.project": "tokencrate",
+                "io.tokencrate.role": "model-publish" if publisher else "llama",
+            }},
+            "State": {"Status": "running"},
+            "NetworkSettings": {
+                "Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "4207"}]} if publisher else {}
+            }
+        }))
 else:
     sys.exit(1)
 """

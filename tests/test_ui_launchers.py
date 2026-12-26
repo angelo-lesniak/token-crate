@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -45,12 +43,11 @@ class UiLauncherTests(unittest.TestCase):
             (image / name).write_text("published")
 
     def start(self, then: str = "") -> subprocess.CompletedProcess:
-        """Everything the launcher runs before it reads the container's
-        interfaces, and so before the server or any network request, executed
-        by bash with the container paths below a temporary root; `then` runs
-        after it in the same shell."""
+        """Everything the launcher runs before the server, executed by bash
+        with the container paths below a temporary root; `then` runs after
+        it in the same shell."""
         source = LAUNCHER.read_text()
-        boundary = "address=$(ui_address)"
+        boundary = "pi-web --hostname"
         self.assertIn(boundary, source)
         return subprocess.run(
             ["bash", "-c", source.split(boundary, 1)[0] + then],
@@ -153,49 +150,9 @@ class UiLauncherTests(unittest.TestCase):
                     link.unlink()
                     target.unlink(missing_ok=True)
 
-    def address(self, interfaces: dict[str, str], proxy: str = "") -> tuple[int, str]:
-        """What ui_address prints for these interfaces (name: CIDR) and the
-        session proxy's address, with node's view of the interfaces stubbed."""
+    def test_the_server_listens_on_loopback_alone(self) -> None:
+        # The forwarder checks where a request comes from; a server on
+        # another address would be reachable around it.
         source = LAUNCHER.read_text()
-        function = re.search(r"^ui_address\(\) \{\n.*?^\}\n", source, re.DOTALL | re.MULTILINE).group(0)
-        stub = self.root / "stub.js"
-        stub.write_text(
-            f"""const os = require("os");
-os.networkInterfaces = () => Object.fromEntries(Object.entries({json.dumps(interfaces)}).map(([name, cidr]) =>
-  [name, [{{ family: "IPv4", internal: false, address: cidr.split("/")[0], cidr }}]]));
-"""
-        )
-        result = subprocess.run(
-            ["bash", "-c", function + "ui_address"],
-            env={**os.environ, "NODE_OPTIONS": f"--require {stub}", "TOKENCRATE_SESSION_PROXY": proxy},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return result.returncode, (result.stdout + result.stderr).strip()
-
-    def test_the_ui_network_address_is_chosen_among_the_interfaces(self) -> None:
-        ui, session = "10.89.6.5/24", "10.89.8.3/24"
-        self.assertEqual(self.address({"eth0": ui}), (0, "10.89.6.5"))
-        # A filtered UI: its session network holds the proxy.
-        self.assertEqual(self.address({"eth0": ui, "eth1": session}, proxy="10.89.8.2"), (0, "10.89.6.5"))
-        self.assertEqual(self.address({"eth0": session, "eth1": ui}, proxy="10.89.8.2"), (0, "10.89.6.5"))
-        status, output = self.address({"eth0": ui, "eth1": session})
-        self.assertEqual(status, 1)
-        self.assertIn("expected one interface without the session proxy, found 2", output)
-
-    def test_the_server_binds_the_ui_network_address_only(self) -> None:
-        # The server listens on the one address the discovery prints, never
-        # on every interface: a filtered or report UI has a second
-        # interface, on its session network, which the forwarder's Host
-        # check does not cover.
-        source = LAUNCHER.read_text()
-        match = re.search(r"^ui_address\(\) \{\n.*?^\}\n", source, re.DOTALL | re.MULTILINE)
-        self.assertIsNotNone(match, "the launcher must define ui_address")
-        # Loopback appears only as the discovery's answer for a container
-        # with no network at all; no bind or health check names it.
         self.assertNotIn("0.0.0.0", source)
-        self.assertNotIn("127.0.0.1", source.replace(match.group(0), ""))
-        self.assertIn('console.log("127.0.0.1")', match.group(0))
-        self.assertLess(source.index("address=$(ui_address)"), source.index("listens on $address:$PORT"))
-        self.assertIn('pi-web --hostname "$address" --port "$PORT" --no-open &\n', source)
+        self.assertIn('pi-web --hostname 127.0.0.1 --port "$PORT" --no-open &\n', source)

@@ -250,12 +250,19 @@ class JudgeExtensionTests(unittest.TestCase):
         return json.loads(run.stdout)
 
     def test_without_a_url_or_with_a_host_name_nothing_registers(self) -> None:
-        for url in ("", "http://example.com:8080", "http://judge.lan:8080", "https://10.89.0.4:8080", "not a url"):
+        for url in (
+            "",
+            "http://example.com:8080",
+            "http://judge.lan:8080",
+            "http://10.89.0.4:8080",
+            "https://judge:4202",
+            "not a url",
+        ):
             with self.subTest(url=url):
                 self.assertEqual(self.drive([*user(), *stalled()], url)["registered"], [])
-        # The service's name on the internal networks, or an address.
+        # The session's loopback, by its name for the judge or as an address.
         handlers = ["agent_before_settle", "before_agent_start", "input", "session_start", "tool_result", "turn_end"]
-        for url in ("http://judge:8080", "http://10.89.0.4:8080"):
+        for url in ("http://judge:4202", "http://127.0.0.1:4202"):
             with self.subTest(url=url):
                 self.assertEqual(self.drive([], url)["registered"], handlers)
         self.assertEqual(self.judge.requests, [])

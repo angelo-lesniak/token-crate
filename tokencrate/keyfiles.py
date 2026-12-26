@@ -229,9 +229,8 @@ def session_git_tokens(path: Path, policy: allowlists.Policy) -> tuple[KeyLine, 
 
 def private_directory(directory: Path) -> Path:
     """The private directory beside a session's configuration directory
-    (`session.session_names`), which the session proxy mounts: the
-    session's key copies live here, mounted into its agent container
-    alone."""
+    (`services.session_directory`), which its proxy mounts: the session's
+    key copies live here, mounted into its agent container alone."""
     return directory.with_name(f"{directory.name}.private")
 
 
@@ -248,8 +247,3 @@ def write_copies(directory: Path, copies: tuple[SessionKeys, ...]) -> None:
     for copy in copies:
         text = "".join(f"{line.name}={line.value}\n" for line in copy.lines)
         write_atomic(directory / copy.filename, text, mode=0o600)
-
-
-def mount_arguments(directory: Path, copies: tuple[SessionKeys, ...]) -> tuple[str, ...]:
-    """The `run` arguments that mount each copy read-only."""
-    return tuple(item for copy in copies for item in ("-v", f"{directory / copy.filename}:{copy.target}:ro"))

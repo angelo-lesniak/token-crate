@@ -51,7 +51,7 @@ def settings_for(root: Path, router_url: str) -> env.Settings:
         "LLM_DASHBOARD": "true",
         "LLM_DEVICE": "nvidia",
     }
-    return env.Settings(root, values, {}, {}, {}, None)
+    return env.Settings(root, values, {}, None)
 
 
 def make_session(model: str) -> stats.Session:

@@ -16,41 +16,36 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import TokenCrateError, allowlists, devices, features, keyfiles, skills
+from . import TokenCrateError, allowlists, devices, features, keyfiles, legacy, skills
+from .containers import ROLE_LABEL
 from .engine import (
     COMPOSE_PLUGIN_DROPS_CDI,
     INSTALL_PODMAN_COMPOSE,
     NO_USABLE_ENGINE,
-    SERVICE_LABEL,
     Engine,
     EngineFacts,
     Selection,
+    label,
     loopback_bind_error,
     publishes,
     requested_engine,
     run_tool,
     select,
+    state_of,
     tool_output,
     unsupported_engine,
 )
 from .env import CLOUD_ONLY_HINT, HostPath, Settings
 from .names import NAME_RE, parse_list
-from .runtime import FORWARDERS, JUDGE_MEMORY_GIB
+from .runtime import JUDGE_MEMORY_GIB
 
 DEFAULT_GPU_DEVICE = "nvidia.com/gpu=all"
 # What the driver's reserve and a desktop take of an idle card, rounded up:
 # 1.2 to 1.6 GiB on the RTX 5090.
 IDLE_GPU_MIB = 2048
-# Gateway mode `isolated` (compose/docker.yaml) keeps host services off the
-# internal networks; older Engines cannot create such a network.
-DOCKER_MIN_MAJOR = 28
-# The oldest Podman every record in docs/validation.md was measured on
-# (netavark 2), so an older one is a warning, not a failure: neither
-# Podman nor Docker documents what `internal` means for traffic from another
-# network, so no version implies that a session holding a second network
-# cannot reach an internal peer. Every start checks that boundary on the
-# host: it refuses an internal network whose bridge forwards
-# (`runtime.require_isolated_bridge`).
+# The oldest engines the records in docs/validation.md were measured on; no
+# start depends on a feature an older one lacks, so that is a warning.
+DOCKER_MIN_MAJOR = 29
 PODMAN_MIN_MAJOR = 6
 PODMAN_CDI_BROKEN = "6.2.0"
 # Where nvidia-ctk writes CDI specifications; a spec names the driver's libcuda.
@@ -334,18 +329,19 @@ def _key_file_problems(settings: Settings) -> list[str]:
     return [problem for label, path in files if (problem := keyfiles.mode_problem(path, label))]
 
 
-def _running_containers(engine: EngineFacts | None, settings: Settings) -> list[dict]:
-    """This project's running containers, or none when the engine cannot list them."""
+def _model_containers(engine: EngineFacts | None, settings: Settings) -> list[tuple[str, dict]]:
+    """The running model services of this project and the publishers of
+    their ports, each with its role, those of an older TokenCrate, which
+    `up` replaces, among them; none when the engine cannot list them."""
     if engine is None or not engine.reachable:
         return []
+    listing = Engine(engine.name, settings)
     try:
-        return Engine(engine.name, settings).containers(all_states=False)
+        ours = [(label(item, ROLE_LABEL), item) for item in listing.containers(all_states=False)]
+        old = [(label(item, legacy.SERVICE_LABEL), item) for item in legacy.containers(listing)]
     except (TokenCrateError, OSError):
         return []
-
-
-def _service(container: dict) -> str:
-    return (container["Config"].get("Labels") or {}).get(SERVICE_LABEL, "")
+    return [(role, item) for role, item in ours + old if state_of(item) == "running"]
 
 
 def gather(settings: Settings) -> HostFacts:
@@ -354,10 +350,10 @@ def gather(settings: Settings) -> HostFacts:
     the first usable one. What `detect` refuses on, this records, so the
     two cannot disagree. The NVIDIA probes run only when a model service
     runs on nvidia, the AMD ones only when one runs on amd."""
-    env = settings.subprocess_env()
+    env = settings.environ
     path = env.get("PATH")
     selection = select(env, requested_engine(settings))
-    running = _running_containers(selection.chosen, settings)
+    running = _model_containers(selection.chosen, settings)
     facts = HostFacts(
         git_present=shutil.which("git", path=path) is not None,
         uname=(tool_output(["uname", "-sm"], env) or "").strip(),
@@ -374,9 +370,9 @@ def gather(settings: Settings) -> HostFacts:
         port=settings.port,
         port_in_use=bool(loopback_bind_error(settings.port)),
         own_container_holds_port=any(
-            _service(item) == FORWARDERS["llama"] and publishes(item, settings.port) for item in running
+            role in ("model-publish", "llama-forward") and publishes(item, settings.port) for role, item in running
         ),
-        own_model_service_running=any(_service(item) in ("llama", "judge") for item in running),
+        own_model_service_running=any(role in ("llama", "judge") for role, _ in running),
         judge_server=settings.judge_server,
         model_server=settings.model_server,
     )
@@ -419,9 +415,8 @@ def _host_findings(facts: HostFacts) -> list[Finding]:
 
 
 def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
-    """The gate engine.detect applies, one line per finding, plus the Docker
-    Engine minimum that only `doctor` (and `up` through it) enforces, so
-    that `down`, `status`, and `agent` still run on an older Engine."""
+    """The gate engine.detect applies, one line per finding, plus the
+    versions TokenCrate is validated on."""
     name = engine.name
     if not engine.present:
         return [Finding("fail", f"{name} was not found")]
@@ -438,10 +433,10 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
         findings.append(
             _check(
                 major is not None and major >= DOCKER_MIN_MAJOR,
-                f"Docker Engine {engine.server_version} keeps host services off the internal networks "
-                f"(gateway mode isolated needs {DOCKER_MIN_MAJOR} or newer)",
-                f"Docker Engine {engine.server_version or 'unknown'} is older than {DOCKER_MIN_MAJOR}; "
-                "the internal networks cannot hide the host (compose/docker.yaml needs gateway mode isolated)",
+                f"Docker Engine {engine.server_version} meets the validated minimum ({DOCKER_MIN_MAJOR})",
+                f"Docker Engine {engine.server_version or 'unknown'} is older than {DOCKER_MIN_MAJOR}, "
+                "which is the oldest version TokenCrate is validated on",
+                level="warn",
             )
         )
         return findings
@@ -451,8 +446,7 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
             major is not None and major >= PODMAN_MIN_MAJOR,
             f"Podman {major} meets the validated minimum ({PODMAN_MIN_MAJOR})",
             f"Podman {engine.version_line} is older than {PODMAN_MIN_MAJOR}, "
-            "which is the oldest version TokenCrate is validated on; each start still refuses an internal network "
-            "whose bridge forwards",
+            "which is the oldest version TokenCrate is validated on",
             level="warn",
         )
     )

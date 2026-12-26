@@ -17,6 +17,16 @@ run
 --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
 --volume crate-agent-x-in:/run/tc/in:ro,z
 --mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
+--env http_proxy=
+--env HTTP_PROXY=
+--env https_proxy=
+--env HTTPS_PROXY=
+--env ftp_proxy=
+--env FTP_PROXY=
+--env all_proxy=
+--env ALL_PROXY=
+--env no_proxy=
+--env NO_PROXY=
 --env HOME=/tmp
 --label io.tokencrate.session=agent-x
 --label io.tokencrate.wrapper=7:1

@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import shipped
-from tokencrate import PROJECT_ROOT, TokenCrateError, agentmodels, files, models, profiles
+from tokencrate import PROJECT_ROOT, TokenCrateError, agentmodels, files, models, profiles, services
 
 CONFIG = PROJECT_ROOT / "config"
 GPT_OSS_20B_WEIGHTS = "ggml-org/gpt-oss-20b-GGUF/gpt-oss-20b-MXFP4.gguf"
@@ -214,7 +214,7 @@ class ProfileTests(unittest.TestCase):
         # entries: pi switches effort per turn.
         pi_models = read_json(output / "agents" / "pi" / "models.json")
         self.assertEqual(pi_models["providers"]["tokencrate"]["api"], "openai-completions")
-        self.assertEqual(pi_models["providers"]["tokencrate"]["baseUrl"], "http://llama:8080/v1")
+        self.assertEqual(pi_models["providers"]["tokencrate"]["baseUrl"], f"http://llama:{services.MODEL_PORT}/v1")
         ids = [model["id"] for model in pi_models["providers"]["tokencrate"]["models"]]
         self.assertEqual(ids, LOADABLE_PROFILES)
         self.assertEqual(sorted(path.name for path in (output / "agents").iterdir()), ["pi"])

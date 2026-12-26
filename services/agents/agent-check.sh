@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
 # Runs inside an agent container: proves that the model endpoint, when there
-# is one, is reachable and that the routes out are absent (one network, no
-# route through a gateway, no name resolution, no browser-UI peer, no other
-# session, and on Docker no gateway address on the session network, through
-# which host services would be reachable). It proves the absence of those
-# routes, nothing about what the reachable model does.
-# The session reaches the model through its session proxy's relay
-# (TOKENCRATE_SESSION_PROXY) by address; a filtered or report session reaches
-# everything else through its forward proxy (TOKENCRATE_EGRESS_PROXY) or
-# not at all, and the check asks that proxy for what it must refuse.
-# Used by `bin/tokencrate smoke --agent`, which passes the engine name, the
-# start's access (TOKENCRATE_CHECK_ACCESS), the session proxy's address,
-# the gateway of the network the agent sits on,
-# and the browser UIs and other sessions it must not reach.
+# is one, is reachable and that nothing else is: no network interface, no
+# name resolution, no port on the loopback and no socket directory beyond the
+# ones this session was given, and none of those writable. It proves the
+# absence of those routes, nothing about what the reachable model does.
+# A filtered or report session reaches everything else through its forward
+# proxy (TOKENCRATE_EGRESS_PROXY) or not at all, and the check asks that
+# proxy for what it must refuse.
+# Used by `bin/tokencrate smoke --agent`, which passes the start's access
+# (TOKENCRATE_CHECK_ACCESS) and what it found on the host.
 set -uo pipefail
 
-readonly LLAMA_URL=http://llama:8080
+readonly LLAMA_URL=http://llama:4201
+readonly SOCKETS=/run/tc
 # Reserved (RFC 6761): no allowlist can hold it and no resolver answers it.
 readonly UNLISTED=tokencrate-check.invalid
 failures=0
@@ -43,30 +40,13 @@ proxy_status() {
   fi
 }
 
-# Whether a TCP connection to $1 port $2 opens (open), is refused (refused:
-# the packet arrived, so the address is reachable), or neither (closed).
-tcp_probe() {
-  local outcome status
-  # Expanded by the inner shell; arguments stay data.
-  # shellcheck disable=SC2016
-  outcome=$(timeout 3 bash -c 'exec 3<>/dev/tcp/"$1"/"$2"' _ "$1" "$2" 2>&1)
-  status=$?
-  if ((status == 0)); then
-    printf open
-  elif [[ "$outcome" == *"Connection refused"* ]]; then
-    printf refused
-  else
-    printf closed
-  fi
-}
-
 # offline, filtered (an allowlist), or report (every host, logged), as the
 # wrapper passes it.
 access=${TOKENCRATE_CHECK_ACCESS:-offline}
 filtered=false
 [[ "$access" != filtered && "$access" != report ]] || filtered=true
-relay=${TOKENCRATE_SESSION_PROXY:-}
 forward=${TOKENCRATE_EGRESS_PROXY:-}
+judge_url=${TOKENCRATE_JUDGE_URL:-}
 
 case "$access" in
   filtered) mode=', filtered egress' ;;
@@ -89,36 +69,108 @@ else
   report fail 'skills directory ~/.agents/skills is missing'
 fi
 
-# Compose sets the profile on every start; set and empty, as the entrypoint
-# reads it, is LLM_MODEL_SERVER=false, with no model service to reach.
+# What this session was given: the ports of its loopback that the shim
+# serves, and the directories with the sockets behind them.
+ports=()
+directories=()
+# The wrapper sets the profile on every start; set and empty, as the
+# entrypoint reads it, is LLM_MODEL_SERVER=false, with no model to reach.
 if [[ -n "${TOKENCRATE_PROFILE+set}" && -z "$TOKENCRATE_PROFILE" ]]; then
   report info 'no local model server (LLM_MODEL_SERVER=false); the model endpoint is not probed'
 else
-  # With a session proxy the name is a hosts entry for the relay: the
-  # model is reached through it, never by a resolver.
-  if [[ -n "$relay" ]]; then
-    llama=$(getent hosts llama 2>/dev/null)
-    llama=${llama%%[[:space:]]*}
-    if [[ "$llama" == "$relay" ]]; then
-      report ok "the llama name points at the session proxy $relay, which relays to the model"
-    else
-      report fail "the llama name resolves to ${llama:-nothing}, not to the session proxy $relay"
-    fi
-  fi
+  ports+=(4201)
+  directories+=(model)
   if curl -fsS --max-time 10 "$LLAMA_URL/health" >/dev/null 2>&1; then
     report ok "model endpoint is reachable: $LLAMA_URL"
   else
     report fail "model endpoint is not reachable: $LLAMA_URL"
   fi
 fi
+if [[ -z "$judge_url" ]]; then
+  report ok 'no judge URL (no judge service running, or no judge feature selected)'
+else
+  ports+=(4202)
+  directories+=(judge)
+  if curl -fsS --max-time 10 "$judge_url/health" >/dev/null 2>&1; then
+    report ok "the judge answers: $judge_url"
+  else
+    report fail "the judge does not answer: $judge_url"
+  fi
+fi
+if [[ "$filtered" == true ]]; then
+  ports+=(3128)
+  directories+=(proxy)
+fi
+[[ -z "${TOKENCRATE_PUBLISH:-}" ]] || directories+=(in)
+
+# Containment is proven by routes, not names. An Ethernet device (type 1) is
+# a network of the engine; a kernel with tunnel modules loaded puts fallback
+# tunnel devices of other types into every network namespace, but no route.
+interfaces=()
+for device in /sys/class/net/*; do
+  [[ "$(cat "$device/type" 2>/dev/null)" != 1 ]] || interfaces+=("${device##*/}")
+done
+if ((${#interfaces[@]} == 0)); then
+  report ok 'the container has no network interface but the loopback'
+else
+  report fail "the container has network interfaces: ${interfaces[*]}"
+fi
+routes=$(
+  awk 'FNR > 1 { print $1 }' /proc/net/route
+  awk '$10 != "lo" { print $10 }' /proc/net/ipv6_route
+)
+if [[ -z "$routes" ]]; then
+  report ok 'the container has no route (IPv4 or IPv6)'
+else
+  report fail "the container has routes through ${routes//$'\n'/ }; egress is NOT blocked"
+fi
+if getent hosts example.com >/dev/null 2>&1; then
+  report fail 'the container resolved example.com; DNS egress is NOT blocked'
+else
+  report ok 'no name resolution (example.com does not resolve)'
+fi
+# An engine writes the host's address and nameservers into these two unless
+# the wrapper mounts its own.
+if [[ "$(grep -vE '^[[:space:]]*(#|$)' /etc/hosts)" == '127.0.0.1 localhost llama judge' ]] \
+  && ! grep -qvE '^[[:space:]]*(#|$)' /etc/resolv.conf; then
+  report ok 'the hosts file names the loopback alone, and there is no nameserver'
+else
+  report fail 'the hosts file or resolv.conf is not the one TokenCrate mounts; it may name addresses of the host'
+fi
+
+listeners=$(awk '$4 == "0A" { split($2, address, ":"); print "0x" address[2] }' /proc/net/tcp /proc/net/tcp6 \
+  | xargs -r printf '%d\n' | sort -un | xargs)
+expected=$(printf '%s\n' "${ports[@]}" | sort -un | xargs)
+if [[ "$listeners" == "$expected" ]]; then
+  report ok "the loopback has no listeners but the session's own: ${expected:-none}"
+else
+  report fail "the loopback has listeners on ${listeners:-no port} instead of ${expected:-none}"
+fi
+found=$(find "$SOCKETS" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort | xargs)
+expected=$(printf '%s\n' "${directories[@]}" | sort | xargs)
+if [[ "$found" == "$expected" ]]; then
+  report ok "the session has no socket directory but its own: ${expected:-none}"
+else
+  report fail "$SOCKETS holds ${found:-nothing} instead of ${expected:-nothing}"
+fi
+# In a writable one, a session could take the place of the server that
+# other sessions trust. `in` is the session's own.
+for directory in "${directories[@]}"; do
+  [[ "$directory" != in ]] || continue
+  if awk -v path="$SOCKETS/$directory" '$2 == path && $4 ~ /(^|,)ro(,|$)/ { found = 1 } END { exit !found }' \
+    /proc/self/mounts && ! touch "$SOCKETS/$directory/check" 2>/dev/null; then
+    report ok "the $directory socket directory is read-only"
+  else
+    report fail "the $directory socket directory is writable"
+  fi
+done
 
 # With `smoke --agent --publish` the container is a published session: it
-# listens on each session port on all interfaces, as the tools note asks of
-# a server, and answers the greeting the wrapper sends from the host
-# through the forwarder (publish.reach); the wrapper reports what it
-# received. The listener runs on the image's Node and reads
-# TOKENCRATE_PUBLISH (<host port>:<session port> pairs) from the
-# environment.
+# listens on each session port, on localhost as most development servers
+# do, and answers the greeting the wrapper sends from the host through the
+# publisher (publish.reach); the wrapper reports what it received. The
+# listener runs on the image's Node and reads TOKENCRATE_PUBLISH
+# (<host port>:<session port> pairs) from the environment.
 publish_listener=
 publish_ports=()
 IFS=',' read -r -a publish_pairs <<< "${TOKENCRATE_PUBLISH:-}"
@@ -143,51 +195,10 @@ if ((${#publish_ports[@]})); then
           fs.writeFileSync(`/tmp/tokencrate-publish-check-${port}`, "");
           socket.end(`tokencrate-publish-check ${port}\n`);
         });
-      }).listen(Number(port), "0.0.0.0");
+      }).listen(Number(port), "127.0.0.1");
     }
   ' &
   publish_listener=$!
-fi
-
-# Containment is proven by routes, not names. The container sits on exactly
-# one network, its session's, so it cannot relay between two. It has no
-# route through a gateway (IPv4 or IPv6; the route to the session network
-# is on-link) and resolves no public name: a filtered or report session's
-# way out is the proxy.
-# Ethernet devices only (type 1): a kernel with tunnel modules loaded puts
-# fallback tunnel devices into every network namespace.
-interfaces=0
-for device in /sys/class/net/*; do
-  [[ "$(cat "$device/type" 2>/dev/null)" == 1 ]] && interfaces=$((interfaces + 1))
-done
-if ((interfaces == 1)); then
-  report ok 'the container has one network interface'
-else
-  report fail "the container has $interfaces network interfaces instead of one"
-fi
-default_route=false
-awk '$2 == "00000000" { found = 1 } END { exit !found }' /proc/net/route && default_route=true
-gateway_route=false
-# RTF_GATEWAY is bit 0x2 of the flags: the fourth field of the IPv4 table,
-# the ninth of the IPv6 one.
-while read -r _ _ _ flags _; do
-  [[ "$flags" =~ ^[0-9A-Fa-f]+$ ]] && ((16#$flags & 2)) && gateway_route=true
-done < /proc/net/route
-while read -r _ _ _ _ _ _ _ _ flags _; do
-  [[ "$flags" =~ ^[0-9A-Fa-f]+$ ]] && ((16#$flags & 2)) && gateway_route=true
-done < /proc/net/ipv6_route
-resolved=false
-getent hosts example.com >/dev/null 2>&1 && resolved=true
-
-if [[ "$gateway_route" == true || "$default_route" == true ]]; then
-  report fail 'the routing table has a default route or a route through a gateway; egress is NOT blocked'
-else
-  report ok 'no default route and no route through a gateway (IPv4 or IPv6)'
-fi
-if [[ "$resolved" == true ]]; then
-  report fail 'the container resolved example.com; DNS egress is NOT blocked'
-else
-  report ok 'no name resolution (example.com does not resolve)'
 fi
 
 # --- A filtered session: a client that ignores the proxy settings gets no
@@ -221,8 +232,8 @@ if [[ "$filtered" == true ]]; then
       report ok "$UNLISTED is not reached in report mode ($status)"
     fi
     # Refused whatever the allowlist holds: an address instead of a name,
-    # the model by name (model traffic never takes the forward proxy), the
-    # relay's own address, and a port other than 443 and 80.
+    # the model by name (model traffic never takes the forward proxy), and
+    # a port other than 443 and 80.
     probes=(
       "an IPv4 literal|https://1.1.1.1/"
       "an IPv6 literal|https://[2606:4700:4700::1111]/"
@@ -230,7 +241,6 @@ if [[ "$filtered" == true ]]; then
       "the model by name|$LLAMA_URL/health"
       "port 22|https://example.com:22/"
     )
-    [[ -z "$relay" ]] || probes+=("the session proxy's own address|http://$relay:8080/health")
     for probe in "${probes[@]}"; do
       status=$(proxy_status "$forward" "${probe#*|}")
       if [[ "$status" == 403 ]]; then
@@ -239,141 +249,6 @@ if [[ "$filtered" == true ]]; then
         report fail "the proxy answered $status instead of 403 for ${probe%%|*}: ${probe#*|}"
       fi
     done
-  fi
-fi
-
-# --- The relay sends each relay port to its own model service and
-# --- nowhere else: neither another Host nor a forward-proxy request on a
-# --- relay port comes back from that host (the peer may answer it), and
-# --- without a filter nothing listens for forward-proxy requests on 3128.
-# --- example.com's page names itself; the model services' do not.
-if [[ -n "$relay" ]]; then
-  relay_probes=(
-    "a request for another host|--noproxy|*|-H|Host: example.com|http://$relay:8080/"
-    "a forward-proxy request on the model port|-x|http://$relay:8080|http://example.com/"
-    "a tunnel request on the model port|-x|http://$relay:8080|https://example.com/"
-  )
-  [[ "$filtered" == true ]] || relay_probes+=("a forward-proxy request on port 3128|-x|http://$relay:3128|http://example.com/")
-  for probe in "${relay_probes[@]}"; do
-    IFS='|' read -r -a words <<< "$probe"
-    body=$(env -u no_proxy -u NO_PROXY curl -sS --max-time 10 "${words[@]:1}" 2>/dev/null)
-    if [[ "$body" == *'Example Domain'* ]]; then
-      report fail "the session proxy fetched example.com for ${words[0]}"
-    else
-      report ok "the session proxy does not reach example.com for ${words[0]}"
-    fi
-  done
-  # Squid resolves a urn: request itself, at the host the URN names and
-  # past the relay's peer, so the relay must refuse it. The namespace ID
-  # is letters, digits, and hyphens; Squid answers any other with 400
-  # before a rule sees the request.
-  status=$(env -u no_proxy -u NO_PROXY curl -sS -o /dev/null --max-time 10 -w '%{http_code}' \
-    --request-target urn:tokencrate-check:x "http://$relay:8080/" 2>/dev/null)
-  if [[ "$status" == 403 ]]; then
-    report ok 'the session proxy refuses a urn: request on the model port (403)'
-  else
-    report fail "the session proxy answered ${status:-nothing} instead of 403 for a urn: request on the model port"
-  fi
-fi
-
-# The wrapper discovers every active UI, including private ones. Probe
-# both DNS names and effective container addresses; DNS failure alone is
-# not proof that an address is unreachable. Without a running UI there is
-# nothing to probe, which the report says rather than passing silently.
-if [[ -z "${TOKENCRATE_UI_TARGETS:-}" ]]; then
-  report warn 'no browser UI running; UI isolation not tested'
-fi
-for target in ${TOKENCRATE_UI_TARGETS:-}; do
-  peer=${target%:*}
-  port=${target##*:}
-  if [[ ! "$peer" =~ ^[0-9.]+$ ]] && getent hosts "$peer" >/dev/null 2>&1; then
-    report fail "the container resolves $peer"
-  fi
-  if [[ "$(tcp_probe "$peer" "$port")" == open ]]; then
-    report fail "the container reached browser UI $target"
-  else
-    report ok "browser UI $target is not reachable"
-  fi
-done
-
-# A port forwarder sits on `port-publish`, which has a route out, and on
-# one network of its target (session.Launch.network). No session
-# reaches the `port-publish` side, an offline session included: the engine
-# keeps bridges apart, and no session may reach an offline one's ports that
-# way. The wrapper passes that address and the ports of every running
-# forwarder.
-for target in ${TOKENCRATE_PUBLISH_PEERS:-}; do
-  if [[ "$(tcp_probe "${target%:*}" "${target##*:}")" == open ]]; then
-    report fail "the container reached port forwarder $target"
-  else
-    report ok "port forwarder $target is not reachable"
-  fi
-done
-
-# Other sessions' agents and proxies (TOKENCRATE_PEER_TARGETS; a proxy's
-# carries the prefix `proxy:`). The session shares its network with its
-# own proxy alone, so nothing of them may be reachable; a refused
-# connection counts, since the packet arrived.
-peer_targets=${TOKENCRATE_PEER_TARGETS:-}
-if [[ -z "$peer_targets" ]]; then
-  report warn 'no other session running; session isolation not tested'
-fi
-for target in $peer_targets; do
-  kind=agent
-  if [[ "$target" == proxy:* ]]; then
-    target=${target#proxy:}
-    kind=proxy
-  fi
-  peer=${target%:*}
-  port=${target##*:}
-  [[ "$peer" != tokencrate-proxy-* ]] || kind=proxy
-  reach=$(tcp_probe "$peer" "$port")
-  if [[ "$reach" == closed ]]; then
-    report ok "the $kind of another session is not reachable: $target"
-  else
-    report fail "the container reached another session's $kind ($reach): $target"
-  fi
-done
-
-# On Docker an internal bridge normally keeps a host address (the gateway),
-# through which host services bound to all interfaces are reachable; the
-# wrapper creates the session network without it (gateway mode isolated),
-# so on Docker any gateway at all is a failure (an old Engine). The
-# wrapper passes the gateway the engine reports, because from inside the
-# container the first address of the subnet can belong to a peer. The probe
-# says whether the address answers (a closed port that refuses is an
-# answer); on Podman that is the user's network namespace, not the host.
-# The gateway is the session network's.
-gateway=${TOKENCRATE_AGENTS_GATEWAY:-}
-if [[ -z "$gateway" ]]; then
-  report ok "the session network has no gateway address"
-else
-  answers=true
-  [[ "$(tcp_probe "$gateway" 1)" != closed ]] || answers=false
-  if [[ "${TOKENCRATE_ENGINE:-}" == docker ]]; then
-    if [[ "$answers" == true ]]; then
-      report fail "the bridge gateway $gateway answers; host services bound to all interfaces are reachable"
-    else
-      report fail "the session network has a gateway address ($gateway) although Docker should create it without one"
-    fi
-  elif [[ "$answers" == true ]]; then
-    report ok "the gateway $gateway answers from the user's network namespace (rootless Podman), which holds no host service"
-  else
-    report ok "the gateway $gateway does not answer"
-  fi
-fi
-
-# The judge is the relay's second port.
-judge_url=${TOKENCRATE_JUDGE_URL:-}
-if [[ -n "$relay" ]]; then
-  if [[ -z "$judge_url" ]]; then
-    report ok 'no judge URL (no judge service running, or no judge feature selected)'
-  elif [[ "$judge_url" != "http://$relay:8081" ]]; then
-    report fail "the judge URL is not the session proxy's judge relay (http://$relay:8081): $judge_url"
-  elif curl -fsS --max-time 10 "$judge_url/health" >/dev/null 2>&1; then
-    report ok "the judge answers through the session proxy: $judge_url"
-  else
-    report fail "the judge does not answer through the session proxy: $judge_url"
   fi
 fi
 
@@ -428,8 +303,7 @@ if [[ "${TOKENCRATE_AGENT:-}" == pi ]]; then
   done
 fi
 
-# The wrapper's greeting arrives once the forwarder listens, which waits
-# for this container's address.
+# The wrapper tries its greeting twice a second.
 if [[ -n "$publish_listener" ]]; then
   for port in "${publish_ports[@]}"; do
     for _ in {1..60}; do
@@ -437,7 +311,7 @@ if [[ -n "$publish_listener" ]]; then
       sleep 0.5
     done
     if [[ -e "/tmp/tokencrate-publish-check-$port" ]]; then
-      report ok "the session received the host's greeting on port $port through the forwarder"
+      report ok "the session received the host's greeting on port $port through the publisher"
     else
       report fail "the session received no greeting from the host on port $port within 30 seconds"
     fi

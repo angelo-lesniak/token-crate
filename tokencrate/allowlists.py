@@ -90,10 +90,8 @@ PUBLIC_SECOND_LEVELS = ("ac", "co", "com", "edu", "gov", "net", "org")
 # one, so every session defines the ACLs squid.conf's rules name; this name
 # stands in for an empty list (RFC 6761: `.invalid` never resolves).
 NOTHING = "tokencrate.invalid"
-# The forward proxy's port, and where the proxy container writes its log
-# (compose/session-proxy.yaml binds the host file there).
+# The forward proxy's port, in its container (squid.conf) and in the session.
 FORWARD_PORT = 3128
-LOG_TARGET = "/var/log/tokencrate/egress.jsonl"
 
 
 def host(value: object, context: str, *, allow: bool = True) -> str:
@@ -296,64 +294,31 @@ def squid_names(hosts: tuple[str, ...]) -> str:
     return " ".join(name[1:] if name.startswith("*.") else name for name in hosts)
 
 
-@dataclass(frozen=True)
-class Relay:
-    """A model service the session proxy relays: its name (the http_port
-    and cache_peer name squid.conf's relay ACLs know), the port the proxy
-    listens on, and the host (the service's address or name) and port Squid
-    sends to."""
-
-    name: str
-    port: int
-    host: str
-    target: int
+def session_conf(policy: Policy) -> str:
+    """services/egress/squid.conf's include for one session: its allowlist."""
+    allowed = "dstdom_regex -n ." if policy.mode == "report" else f"dstdomain -n {squid_names(policy.hosts)}"
+    return (
+        "# Rendered by bin/tokencrate for one session; do not edit (services/egress/squid.conf).\n"
+        f"acl allowed {allowed}\n"
+        f"acl denied dstdomain -n {squid_names(policy.deny) or NOTHING}\n"
+    )
 
 
-def session_conf(policy: Policy | None, clients: list[str], relays: list[Relay]) -> str:
-    """services/egress/squid.conf's include for one session: who may use
-    the proxy, its listeners and their one peer each, the allowlist, and
-    the log. `policy` None: a relay alone, which forwards nothing."""
-    lines = [
-        "# Rendered by bin/tokencrate for one session; do not edit (services/egress/squid.conf).",
-        f"acl clients src {' '.join(clients)}",
-    ]
-    for relay in relays:
-        lines += [
-            f"http_port {relay.port} accel name={relay.name}",
-            f"cache_peer {relay.host} parent {relay.target} 0 no-query no-digest originserver name={relay.name}",
-            f"cache_peer_access {relay.name} allow relay_{relay.name}",
-            f"cache_peer_access {relay.name} deny all",
-        ]
-    if policy is None:
-        lines += [f"acl allowed dstdomain -n {NOTHING}", f"acl denied dstdomain -n {NOTHING}", "access_log none"]
-    else:
-        allowed = "dstdom_regex -n ." if policy.mode == "report" else f"dstdomain -n {squid_names(policy.hosts)}"
-        lines += [
-            f"http_port {FORWARD_PORT} name=forward",
-            f"acl allowed {allowed}",
-            f"acl denied dstdomain -n {squid_names(policy.deny) or NOTHING}",
-            f"access_log stdio:{LOG_TARGET} logformat=tokencrate forward_port",
-        ]
-    return "\n".join(lines) + "\n"
-
-
-def start_lines(policy: Policy, log: Path, peers: str = "") -> tuple[list[str], list[str]]:
+def start_lines(policy: Policy, log: Path) -> tuple[list[str], list[str]]:
     """What a filtered or report start prints, and what it warns about:
-    each source with its class in words, the denied hosts, who else shares
-    a network with the session (`peers`, in report mode part of the
-    warning), and the log. A list of class
-    `full` is a warning; named hosts say so on their own line."""
+    each source with its class in words, the denied hosts, and the log. A
+    list of class `full` is a warning; named hosts say so on their own
+    line."""
     if policy.mode == "report":
         return [], [
             "report mode: this session reaches every public host name through its proxy, "
-            f"and the proxy logs each request's host to {log}" + (f"; {peers}." if peers else ".")
+            f"and the proxy logs each request's host to {log}."
         ]
     lines = [f"Egress allowlist (the proxy logs each request's host to {log}):"]
     for grant in policy.grants:
         lines.append(f"  {grant.label}: {', '.join(grant.hosts)} - {CLASSES.get(grant.kind, UNCLASSIFIED)}")
     if policy.deny:
         lines.append(f"  denied: {', '.join(policy.deny)}")
-    lines += [f"  peers: {peers}"] if peers else []
     full = [grant.label for grant in policy.grants if grant.kind == "full"]
     warnings = (
         [

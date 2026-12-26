@@ -59,6 +59,7 @@ if os.path.exists({directory!r} + "/squid.broken"):
 server = socket.create_server(("127.0.0.1", {port}))
 while True:
     client, _ = server.accept()
+    print("asked", file=open({directory!r} + "/squid.clients", "a"))
     with client:
         client.sendall(b"squid")
 """
@@ -548,6 +549,8 @@ class ProxyStartTests(ShimCase):
         while process.stdout.readline() != "TokenCrate proxy: ready\n":
             self.assertIsNone(process.poll())
         self.assertEqual(self.exchange(b"", self.socket), b"squid")
+        # The one client: a probe of the script's own would be a line in the session's log.
+        self.assertEqual((self.directory / "squid.clients").read_text(), "asked\n")
         self.assertEqual(
             (self.directory / "squid.args").read_text(), f"-N -f {self.directory}/etc/tokencrate/egress/squid.conf"
         )

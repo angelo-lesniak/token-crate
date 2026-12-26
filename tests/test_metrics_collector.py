@@ -388,8 +388,12 @@ class EntrypointTests(unittest.TestCase):
         fake = scratch / "python3"
         fake.write_text(f'#!/bin/sh\nprintf "%s " "$@" > {record}\n')
         fake.chmod(0o755)
-        # The fake python3 is the one program the entrypoint looks up.
-        environment = {"PATH": str(scratch)}
+        # Besides the fake python3, the entrypoint looks up rm.
+        os.symlink(shutil.which("rm"), scratch / "rm")
+        # What a server that was killed left at its socket's path.
+        left = scratch / "llama.sock"
+        left.touch()
+        environment = {"PATH": str(scratch), "TOKENCRATE_SOCKET": str(left)}
         if value is not None:
             environment["LLM_DASHBOARD"] = value
         done = subprocess.run(
@@ -399,6 +403,7 @@ class EntrypointTests(unittest.TestCase):
             text=True,
             check=True,
         )
+        self.assertFalse(left.exists(), "llama-server does not start over a socket file")
         for _ in range(50):
             if record.exists() or value in (None, "false", "0", "off"):
                 break

@@ -20,12 +20,12 @@ readonly LOCAL_SKILLS="$PREFIX/opt/tokencrate/skills-local"
 readonly IMAGE_PACKAGES="$PREFIX/opt/tokencrate/pi-packages.txt"
 readonly HOME_SEED="$PREFIX/opt/tokencrate/home-seed"
 # The session's copy of the cloud keys file (the lines its allowlists name),
-# bound read-only by the `run -v` of a `--cloud` start (`agent pi --cloud`,
-# `ui <name> --cloud`), which also sets TOKENCRATE_CLOUD; absent otherwise.
+# which only a `--cloud` start mounts, read-only, and sets TOKENCRATE_CLOUD
+# for; absent otherwise.
 readonly CLOUD_KEYS="$PREFIX/etc/tokencrate/cloud-keys"
-# Bound read-only by the `run -v` of a start whose allowlists admit a host
-# with a line in the Git tokens file: a copy of those lines alone, which
-# the credential helper the image ships reads; absent otherwise.
+# Mounted read-only by a start whose allowlists admit a host with a line in
+# the Git tokens file: a copy of those lines alone, which the credential
+# helper the image ships reads; absent otherwise.
 readonly GIT_TOKENS="$PREFIX/etc/tokencrate/git-tokens"
 readonly GIT_CREDENTIAL="$PREFIX/usr/local/bin/tokencrate-git-credential"
 
@@ -50,6 +50,32 @@ umask "${UMASK:-0002}"
 mkdir -p "$RUN_DIR"
 rm -rf "$SKILLS_ROOT"
 mkdir -p "$SKILLS_ROOT"
+
+# --- Sockets: the session has no network. The shim (shim.js) joins ports of
+# --- its loopback to the sockets of the model, the judge, and the proxy, and
+# --- offers its published ports as sockets, as TOKENCRATE_SHIM lists them.
+# --- It runs in a session of its own, out of reach of the terminal's Ctrl-C,
+# --- under a loop that starts it again when a process here kills it; one
+# --- that ends by itself (a port that is taken) is tried again every
+# --- second. Its output is only for the wait at the end of this script.
+readonly SHIM="$PREFIX/etc/tokencrate/shim.js"
+readonly SHIM_LOG="$RUN_DIR/shim.log"
+readonly SHIM_WAIT_SECONDS=10
+read -r -a shim_specs <<< "${TOKENCRATE_SHIM:-}"
+unset TOKENCRATE_SHIM
+if ((${#shim_specs[@]} > 0)); then
+  # Without SIGUSR1, which would open Node's debugger on the loopback.
+  # shellcheck disable=SC2016
+  (setsid bash -c '
+    log=$1
+    shift
+    while :; do
+      status=0
+      node --disable-sigusr1 "$@" >"$log" 2>&1 || status=$?
+      ((status > 128)) || sleep 1
+    done
+  ' tokencrate-shim "$SHIM_LOG" "$SHIM" "${shim_specs[@]}" </dev/null >/dev/null 2>&1 &)
+fi
 
 # --- Skills: link the selected skills, resolved and fetched by the wrapper
 # --- as <source>/<skill> (`local` for a private one), into one tmpfs
@@ -182,17 +208,16 @@ node -e '
   fs.writeFileSync(target, JSON.stringify(settings, null, 2) + "\n");
 ' "$STATIC_CONFIG/settings.json" "$profile" "$IMAGE_PACKAGES" "$config_dir/models.json" "$config_dir/settings.json" \
   "${TOKENCRATE_CLOUD:-}" "$PREFIX/opt/tokencrate/features/roles"
-# --- Published ports (`agent --publish`, which sets TOKENCRATE_PUBLISH to
+# --- Published ports (`--publish`, which sets TOKENCRATE_PUBLISH to
 # --- <host port>:<session port> pairs): the global context file names them,
-# --- because a server that listens on localhost, Kestrel's launchSettings
-# --- default, is out of the forwarder's reach, and the user opens the host
-# --- port, not the session's.
+# --- because a server on another port is out of the host's reach, and the
+# --- user opens the host port, not the session's.
 if [[ -n "${TOKENCRATE_PUBLISH:-}" ]]; then
   published=
   for pair in ${TOKENCRATE_PUBLISH//,/ }; do
     published+="port ${pair#*:} at 127.0.0.1:${pair%%:*}, "
   done
-  printf '%s\n' "The host reaches ${published}and no other port of this container. A server on one of them must listen on all interfaces (0.0.0.0), not on localhost or 127.0.0.1, for example \`dotnet run --urls http://0.0.0.0:<port>\` (a launchSettings.json profile sets localhost and overrides ASPNETCORE_URLS; ASPNETCORE_URLS needs \`dotnet run --no-launch-profile\`) or \`vite --host 0.0.0.0 --port <port>\`. Give the user the 127.0.0.1 address." \
+  printf '%s\n' "The host reaches ${published}and no other port of this container. A server may listen on localhost or on all interfaces, but on one of these ports. Give the user the 127.0.0.1 address." \
     >> "$config_dir/AGENTS.md"
   unset published pair
 fi
@@ -255,6 +280,22 @@ if [[ -n "${TOKENCRATE_CLOUD:-}" || -e "$CLOUD_KEYS" ]]; then
   done < "$CLOUD_KEYS"
   unset line name number
 fi
+
+# --- The shim listens on every port, and each socket it dials exists: a
+# --- session without its model, judge, or proxy fails here with the reason
+# --- and not at its first request.
+for spec in "${shim_specs[@]}"; do
+  until grep -qxF "TokenCrate shim: $spec" "$SHIM_LOG" 2>/dev/null; do
+    ((SECONDS < SHIM_WAIT_SECONDS)) || die "the shim does not serve $spec: $(tail -n 1 "$SHIM_LOG" 2>/dev/null)"
+    sleep 0.02
+  done
+  [[ "$spec" == in:* ]] || continue
+  until [[ -S "${spec#*=}" ]]; do
+    ((SECONDS < SHIM_WAIT_SECONDS)) || die "no server listens on ${spec#*=}; run on the host: bash bin/tokencrate status"
+    sleep 0.02
+  done
+done
+unset spec shim_specs
 
 cd "$project"
 exec "$@"

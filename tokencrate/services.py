@@ -33,7 +33,7 @@ from . import TokenCrateError, allowlists, devices, images, keyfiles, profiles
 from .agenthome import MEMORY_DIRECTORY, persistent_directories
 from .containers import Container, Host, Mount, Tmpfs, Volume
 from .engine import WRAPPER_LABEL, render_group
-from .env import Settings, load_pins
+from .env import Settings
 from .features import Feature
 
 # The digest of the file a container reads once, at its start: the mount
@@ -43,6 +43,8 @@ CONFIG_LABEL = "io.tokencrate.config-sha256"
 # browser UI (its name).
 SESSION_LABEL = "io.tokencrate.session"
 UI_LABEL = "io.tokencrate.ui"
+# The roles of the containers an agent runs in; the others serve them.
+SESSION_ROLES = ("agent", "ui")
 
 SOCKETS = "/run/tc"
 MODEL_SOCKET = f"{SOCKETS}/model/llama.sock"
@@ -272,7 +274,7 @@ def _model_server(
             ("LLAMA_CACHE", "/tmp/llama-cache"),
             *gpu.environment,
         ),
-        mounts=(sockets, Mount(str(settings.weights_dir), "/models")),
+        mounts=(sockets, Mount(str(settings.weights_dir), "/models"), *_name_files(settings)),
         tmpfs=(Tmpfs("/tmp", settings.get("LLM_TMPFS_SIZE")),),
         pids_limit=int(pids_limit),
         # No limit: how much system memory a model takes depends on the
@@ -404,10 +406,7 @@ def _session_files(settings: Settings, session: Session, retained: tuple[str, ..
         Mount(str(settings.local_skills_dir), "/opt/tokencrate/skills-local"),
         *(Mount(str(private / copy.filename), copy.target) for copy in session.copies),
         _script(settings, "shim.js"),
-        # Without these two, the engine writes the host's address and
-        # nameservers into the container.
-        Mount(str(root / "services" / "agents" / "hosts"), "/etc/hosts"),
-        Mount(str(root / "services" / "agents" / "resolv.conf"), "/etc/resolv.conf"),
+        *_name_files(settings),
     )
 
 
@@ -544,9 +543,8 @@ def _publisher(
     """A container that offers sockets on host ports with one script. It
     mounts the one directory it reads, so what it can reach is what it
     publishes."""
-    pins = load_pins(settings.root / "pins.env")
     return _helper(
-        image=f"docker.io/library/node:{pins['NODE_TAG']}@sha256:{pins['NODE_DIGEST']}",
+        image=images.node(settings),
         built=False,
         # SIGUSR1 would open Node's debugger on the container's loopback.
         command=("node", "--disable-sigusr1", f"{ETC}/{script}", *arguments),
@@ -569,6 +567,13 @@ def _helper(**fields) -> Container:
         seccomp=ENGINE_SECCOMP,
         **fields,
     )
+
+
+def _name_files(settings: Settings) -> tuple[Mount, ...]:
+    """For every container without a network. The engine's own two files
+    would tell it the host's address and nameservers."""
+    shipped = settings.root / "services" / "agents"
+    return tuple(Mount(str(shipped / name), f"/etc/{name}") for name in ("hosts", "resolv.conf"))
 
 
 def _script(settings: Settings, name: str) -> Mount:

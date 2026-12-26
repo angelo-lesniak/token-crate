@@ -11,8 +11,10 @@ the user are this file's own, so no pin changes a golden."""
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
+import stat
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -21,7 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import SOURCE_ROOT
-from tokencrate import TokenCrateError, env, keyfiles, models, runtime, services
+from tokencrate import TokenCrateError, agentmodels, allowlists, env, keyfiles, models, runtime, services
 from tokencrate.containers import SPEC_LABEL, Container, Host, run_arguments
 from tokencrate.features import Feature, UiSpec
 from tokencrate.services import Session
@@ -48,6 +50,7 @@ GIT = keyfiles.SessionKeys("git-tokens", keyfiles.GIT_TOKENS_MOUNT_TARGET, ())
 AMD = {"LLM_DEVICE": "amd", "LLM_JUDGE_DEVICE": "amd"}
 NVIDIA = {"LLM_DEVICE": "nvidia", "LLM_JUDGE_DEVICE": "nvidia"}
 CPU = {"LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "cpu"}
+NAME_FILES = {"/etc/hosts": "services/agents/hosts", "/etc/resolv.conf": "services/agents/resolv.conf"}
 
 
 def session(**changes) -> Session:
@@ -236,6 +239,13 @@ class BoundaryTests(ShapeTestCase):
         ports = {role for role, container in self.stack.items() if container.ports}
         self.assertEqual(ports, {"model-publish", "publish", "ui-forward"})
 
+    def test_containers_without_a_network_get_the_shipped_name_files(self) -> None:
+        for role, container in self.stack.items():
+            shipped = {mount.target: mount.source for mount in container.mounts if mount.target in NAME_FILES}
+            expected = {target: str(self.root / source) for target, source in NAME_FILES.items()}
+            with self.subTest(role=role):
+                self.assertEqual(shipped, expected if container.network == "none" else {})
+
     def test_a_socket_directory_is_writable_only_where_its_server_runs(self) -> None:
         found = {
             role: {
@@ -410,9 +420,122 @@ class ShapeTests(ShapeTestCase):
         # A name left out of no_proxy would be asked of the proxy, which refuses it.
         self.assertLessEqual({address, *names}, set(environment["no_proxy"].split(",")))
 
+    def test_every_file_names_the_same_session_ports(self) -> None:
+        check = (SOURCE_ROOT / "services/agents/agent-check.sh").read_text()
+        model = f"http://llama:{services.MODEL_PORT}"
+        self.assertEqual(agentmodels.LLAMA_URL_FOR_AGENTS, model)
+        self.assertIn(f"readonly LLAMA_URL={model}\n", check)
+        for port in (services.MODEL_PORT, services.JUDGE_PORT, allowlists.FORWARD_PORT):
+            self.assertIn(f"ports+=({port})\n", check)
+        judge = (SOURCE_ROOT / "config/features/judge/feature.toml").read_text()
+        self.assertEqual(set(re.findall(r"http://judge:[0-9]+", judge)), {services.JUDGE_URL})
+
     def test_the_judge_serves_the_weights_that_up_requires(self) -> None:
         weights = models.catalog(SOURCE_ROOT / "config")[runtime.JUDGE_WEIGHTS]
         self.assertEqual(services.JUDGE_MODEL, f"/models/{weights.main.destination}")
+
+
+class AmdHostTests(unittest.TestCase):
+    """The model services on a host with one AMD GPU, from its device files."""
+
+    def setUp(self) -> None:
+        self.root = Path(os.path.realpath(tempfile.mkdtemp(prefix="tokencrate-services-")))
+        self.addCleanup(shutil.rmtree, self.root)
+
+    def settings(self, **values: str) -> env.Settings:
+        return env.load(SOURCE_ROOT, {"LLM_DEVICE": "amd", **values})
+
+    def amd_host(self, mode: int = 0o666, kfd: int | None = None, gfx_target_version: int = 100306) -> Path:
+        """A sysfs and /dev tree with one AMD render node (renderD128, 226:128)
+        of `mode`, group 989, and with `kfd` a compute node of that mode,
+        group 990, whose topology names the render node's gfx target."""
+        root = Path(tempfile.mkdtemp(dir=self.root))
+        device = root / "sys/class/drm/renderD128"
+        (device / "device").mkdir(parents=True)
+        (device / "device" / "vendor").write_text("0x1002\n")
+        (device / "dev").write_text("226:128\n")
+        (root / "dev/dri").mkdir(parents=True)
+        (root / "dev/dri/renderD128").touch()
+        (root / "dev/kfd").touch()
+        node = root / "sys/class/kfd/kfd/topology/nodes/1"
+        node.mkdir(parents=True)
+        (node / "properties").write_text(f"gfx_target_version {gfx_target_version}\ndrm_render_minor 128\n")
+        nodes = {
+            str(root / "dev/dri/renderD128"): (mode, 989, os.makedev(226, 128)),
+            str(root / "dev/kfd"): (kfd, 990, os.makedev(235, 0)),
+        }
+        real_stat = os.stat
+
+        def fake_stat(path, *args, **kwargs):
+            if str(path) in nodes:
+                node_mode, gid, rdev = nodes[str(path)]
+                if node_mode is None:
+                    raise FileNotFoundError(path)
+                result = list(real_stat(root))
+                result[stat.ST_MODE], result[stat.ST_GID] = stat.S_IFCHR | node_mode, gid
+                return os.stat_result((*result[:10],), {"st_rdev": rdev})
+            return real_stat(path, *args, **kwargs)
+
+        for target, value in (
+            ("tokencrate.devices.DRM_CLASS", root / "sys/class/drm"),
+            ("tokencrate.devices.DRI_DIRECTORY", root / "dev/dri"),
+            ("tokencrate.devices.KFD", root / "dev/kfd"),
+            ("tokencrate.devices.KFD_TOPOLOGY", root / "sys/class/kfd/kfd/topology/nodes"),
+        ):
+            patcher = mock.patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for target in ("tokencrate.devices.os.stat", "tokencrate.engine.os.stat"):
+            patcher = mock.patch(target, side_effect=fake_stat)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch("tokencrate.devices.os.access", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return root
+
+    def llama(self, host: Host, **values: str) -> services.Gpu:
+        settings = self.settings(**values)
+        return services._gpu(host, settings, settings.device, "LLM_DEVICE")
+
+    def test_auto_chooses_rocm_only_for_a_supported_gpu_with_a_usable_compute_node(self) -> None:
+        for kfd, version, nodes in (
+            (0o666, 110000, ["kfd", "renderD128"]),
+            (None, 110000, ["renderD128"]),
+            (0o666, 100306, ["renderD128"]),
+        ):
+            with self.subTest(kfd=kfd, gfx_target_version=version):
+                self.amd_host(kfd=kfd, gfx_target_version=version)
+                gpu = self.llama(HOSTS[0])
+                self.assertEqual([Path(node).name for node in gpu.devices], nodes)
+                self.assertEqual(gpu.groups, ())
+        # Set explicitly, ROCm is refused without the compute node.
+        self.amd_host(kfd=None)
+        with self.assertRaisesRegex(TokenCrateError, "LLM_DEVICE=amd with the ROCm backend: .*kfd does not exist"):
+            self.llama(HOSTS[0], LLM_AMD_BACKEND="rocm")
+
+    def test_a_node_not_everyone_may_open_adds_its_group(self) -> None:
+        self.amd_host(mode=0o660, kfd=0o660)
+        groups = {
+            (host.engine, backend): self.llama(host, LLM_AMD_BACKEND=backend).groups
+            for host in HOSTS
+            for backend in ("vulkan", "rocm")
+        }
+        self.assertEqual(
+            groups,
+            {
+                ("podman", "vulkan"): ("keep-groups",),
+                ("podman", "rocm"): ("keep-groups",),
+                ("docker", "vulkan"): ("989",),
+                ("docker", "rocm"): ("989", "990"),
+            },
+        )
+
+    def test_a_host_without_an_amd_render_node_is_refused_naming_the_setting(self) -> None:
+        root = self.amd_host()
+        (root / "sys/class/drm/renderD128/device/vendor").write_text("0x10de\n")
+        with self.assertRaisesRegex(TokenCrateError, "^LLM_DEVICE=amd needs the render node of an AMD GPU"):
+            services.llama(HOSTS[0], self.settings())
 
 
 if __name__ == "__main__":

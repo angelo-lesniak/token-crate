@@ -249,13 +249,8 @@ class KeyFileTests(unittest.TestCase):
         self.assertEqual((private / "git-tokens").read_text(), f"GIT_TOKEN_GITHUB_COM={DUMMY}\n")
         self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE((private / "git-tokens").stat().st_mode), 0o600)
-        self.assertEqual(
-            keyfiles.mount_arguments(private, (copy,)),
-            ("-v", f"{private}/git-tokens:{keyfiles.GIT_TOKENS_MOUNT_TARGET}:ro"),
-        )
         keyfiles.write_copies(private, ())
         self.assertFalse(private.exists())
-        self.assertEqual(keyfiles.mount_arguments(private, ()), ())
 
 
 if __name__ == "__main__":

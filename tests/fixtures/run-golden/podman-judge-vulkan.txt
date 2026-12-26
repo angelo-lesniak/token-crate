@@ -18,6 +18,8 @@ run
 --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=2g
 --volume crate-judge:/run/tc/judge:rw,z
 --mount 'type=bind,source=<ROOT>/data/weights,target=/models,readonly'
+--mount 'type=bind,source=<ROOT>/services/agents/hosts,target=/etc/hosts,readonly'
+--mount 'type=bind,source=<ROOT>/services/agents/resolv.conf,target=/etc/resolv.conf,readonly'
 --env TOKENCRATE_SOCKET=/run/tc/judge/judge.sock
 --env NVIDIA_VISIBLE_DEVICES=void
 --env LLAMA_ARG_OFFLINE=1

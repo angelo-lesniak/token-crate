@@ -31,9 +31,9 @@ from tokencrate import (
     PROJECT_ROOT,
     agenthome,
     allowlists,
-    engine,
     env,
     features,
+    keyfiles,
     profiles,
     runtime,
     session,
@@ -41,9 +41,9 @@ from tokencrate import (
     uis,
 )
 from tokencrate.cli import USAGE
-from tokencrate.env import PIN_KEYS
 
-# The pinned keys come from the package; none may grow a duplicate default
+PIN_KEYS = tuple(env.load_pins(PROJECT_ROOT / "pins.env"))
+# The pinned keys come from pins.env; none may grow a duplicate default
 # in a Dockerfile or Compose file. Host-side inputs are not image build inputs.
 BUILD_PIN_KEYS = set(PIN_KEYS) - {"CUDA_MIN_DRIVER_MAJOR"}
 AGENT_SERVICES = ("agent-pi",)
@@ -147,13 +147,14 @@ MOUNT_SOURCES = (
 # The overlays of the model services: a GPU backend's per service
 # (compose.yaml is the CPU configuration of both), and the group that opens
 # an AMD node.
+METRICS_OVERLAY = "compose/llama-metrics.yaml"
 MODEL_OVERLAYS = (
     *(
         f"compose/{service}-{kind}.yaml"
         for service in ("llama", JUDGE_SERVICE)
         for kind in ("cuda", "vulkan", "rocm", "render-group")
     ),
-    "compose/llama-metrics.yaml",
+    METRICS_OVERLAY,
 )
 COMPOSE_FILES = (
     "compose.yaml",
@@ -330,7 +331,7 @@ class ProjectContractTests(unittest.TestCase):
         # and no other Compose file mounts the directory or the target.
         target = "/var/lib/tokencrate/metrics"
         source = "${TOKENCRATE_ROOT:?set by bin/tokencrate}/data/metrics"
-        llama = load_yaml(engine.METRICS_OVERLAY)["services"]["llama"]
+        llama = load_yaml(METRICS_OVERLAY)["services"]["llama"]
         self.assertEqual(
             llama["environment"], {"LLM_DASHBOARD": "${LLM_DASHBOARD:?exported by bin/tokencrate from .env}"}
         )
@@ -338,7 +339,7 @@ class ProjectContractTests(unittest.TestCase):
         self.assert_mount("llama", llama, target, source, read_only=False)
         self.assertEqual(llama["volumes"][0]["type"], "bind")
         for relative in COMPOSE_FILES:
-            if relative == engine.METRICS_OVERLAY:
+            if relative == METRICS_OVERLAY:
                 continue
             for text in walk_strings(load_yaml(relative)):
                 self.assertNotIn("data/metrics", text, relative)
@@ -347,57 +348,12 @@ class ProjectContractTests(unittest.TestCase):
         # the build asserts for every backend, and execs llama-server.
         dockerfile = read_text("services/llama/Dockerfile")
         entrypoint = read_text("services/llama/entrypoint.sh")
-        self.assertIn(
-            'ENTRYPOINT ["/bin/sh", "/opt/tokencrate/entrypoint.sh", \\\n            "/app/llama-server"', dockerfile
-        )
         self.assertIn("COPY services/llama/entrypoint.sh services/llama/collector.py /opt/tokencrate/", dockerfile)
         self.assertIn(
             "RUN python3 -I -B -c \"import sys; sys.path.insert(0, '/opt/tokencrate'); import collector\"", dockerfile
         )
         self.assertIn(f"python3 -I /opt/tokencrate/collector.py {target} </dev/null &", entrypoint)
         self.assertTrue(entrypoint.rstrip().endswith('exec "$@"'))
-
-    def test_the_llama_image_boots_the_rendered_configuration(self) -> None:
-        self.assertIn(
-            f"/etc/tokencrate/{profiles.CONFIG_FILE_NAME}",
-            read_text("services/llama/Dockerfile"),
-            f"services/llama/Dockerfile must boot /etc/tokencrate/{profiles.CONFIG_FILE_NAME}",
-        )
-
-    def test_llama_server_refuses_media_urls_of_private_addresses(self) -> None:
-        """Pins llama-server's refusal of media URLs (image_url) that point
-        to private addresses: llama sits on `ui` as well as `agents` and
-        downloads a chat request's image URLs itself, so that refusal alone
-        keeps a terminal session off the `ui` network. It is the
-        default of `--media-allow-private-urls` (and of the MCP proxy's
-        `--ui-mcp-proxy-allow-private-urls`) in b13709, read from its --help.
-        Pinned: no Compose file, llama Dockerfile line, or rendered models.ini
-        sets either switch or its LLAMA_ARG_ variable, and [server.extra]
-        cannot pass one; the build pin stays at b13709 or later; and the
-        image build fails when --help stops saying the default is disabled
-        (services/llama/Dockerfile), which catches an upstream change on a
-        bump. No runtime test sends a private media URL: that needs a
-        projector loaded."""
-        private_urls = re.compile(r"allow[-_]private[-_]urls", re.IGNORECASE)
-        for relative in COMPOSE_FILES:
-            for text in walk_strings(load_yaml(relative)):
-                self.assertNotRegex(text, private_urls, f"{relative} lets llama-server fetch private addresses")
-        # Every instruction counts (ARG, ENV, CMD, RUN, ENTRYPOINT); comment
-        # lines do not, and the help check below is the one allowed mention.
-        lines = read_text("services/llama/Dockerfile").splitlines()
-        dockerfile = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
-        for help_check in (
-            '--help 2>&1 | grep -A1 -E "^--media-allow-private-urls "',
-            'grep -F "(default: disabled, only public addresses)"',
-        ):
-            self.assertIn(help_check, dockerfile)
-            dockerfile = dockerfile.replace(help_check, "")
-        self.assertNotRegex(dockerfile, private_urls, "the llama Dockerfile lets llama-server fetch private addresses")
-        self.assertEqual([key for key in profiles.EXTRA_KEYS if private_urls.search(key)], [])
-        configuration = profiles.load(PROJECT_ROOT / "config", 0)
-        rendered = [profiles.RenderedProfile(profile, True, [], "") for profile in configuration.profiles]
-        self.assertNotRegex(profiles.build_config(rendered, configuration.weights_catalog, ""), private_urls)
-        self.assertGreaterEqual(env.pinned_llama_build(env.load_pins(PROJECT_ROOT / "pins.env")), 13709)
 
     def test_pins_env_is_the_only_place_a_pinned_value_lives(self) -> None:
         for dockerfile in ("services/llama/Dockerfile", "services/agents/Dockerfile", "services/egress/Dockerfile"):
@@ -449,14 +405,11 @@ class ProjectContractTests(unittest.TestCase):
                 else:
                     self.assertEqual(set(entry["build"]), {"args"}, "an overlay keeps compose.yaml's Dockerfile")
         self.assertEqual(set(env.LLAMA_TAG_KEYS), {"cuda", "vulkan", "rocm", "cpu"})
-        # Every overlay the wrapper can name exists and is listed, and no other.
+        # Every overlay is listed.
         shipped = {f"compose/{path.name}" for path in (PROJECT_ROOT / "compose").glob("*-*.yaml")} - {
             name for name in COMPOSE_FILES if name.startswith(("compose/agent-", "compose/session-proxy"))
         }
         self.assertEqual(shipped, set(MODEL_OVERLAYS))
-        self.assertIn('f"compose/{service}-{backend}.yaml"', read_text("tokencrate/engine.py"))
-        self.assertIn('f"compose/{service}-render-group.yaml"', read_text("tokencrate/engine.py"))
-        self.assertEqual(engine.METRICS_OVERLAY, "compose/llama-metrics.yaml")
 
     def test_a_gpu_reaches_a_model_service_only_through_its_overlay(self) -> None:
         # NVIDIA's CDI device on the CUDA overlays; the one AMD render node
@@ -927,14 +880,14 @@ class ProjectContractTests(unittest.TestCase):
                     self.assertNotIn(key, services.get(name) or {}, f"{relative} gives {name} {key}")
 
     def test_no_compose_file_carries_the_cloud_keys(self) -> None:
-        # The keys reach a container only as the file the `run -v` of
-        # `agent --cloud` binds read-only and the entrypoint exports; no
+        # The keys reach a container only as the copy that a `--cloud` start
+        # binds read-only (`services.agent`) and the entrypoint exports; no
         # Compose file names the file, its setting, or its mount target, so
         # no other service can receive it.
-        self.assertIn(session.KEYS_MOUNT_TARGET, read_text("services/agents/entrypoint.sh"))
+        self.assertIn(keyfiles.CLOUD_KEYS_MOUNT_TARGET, read_text("services/agents/entrypoint.sh"))
         for relative in COMPOSE_FILES:
             text = read_text(relative)
-            for needle in (session.KEYS_MOUNT_TARGET, "LLM_CLOUD_KEYS_FILE", "TOKENCRATE_CLOUD"):
+            for needle in (keyfiles.CLOUD_KEYS_MOUNT_TARGET, "LLM_CLOUD_KEYS_FILE", "TOKENCRATE_CLOUD"):
                 self.assertNotIn(needle, text, f"{relative} names {needle}; the keys travel only as the run's mount")
         self.assertIn("LLM_CLOUD_KEYS_FILE", env.documented_keys(PROJECT_ROOT / ".env.example"))
 
@@ -975,13 +928,7 @@ class ProjectContractTests(unittest.TestCase):
         self.assertNotIn("depends_on", forward, "the template must not start a generic UI dependency")
         command = forward.get("command") or []
         self.assertEqual(command[:1], ["node"], "the ui-forward service must run node")
-        # The forwarder's target is the UI container, by the name the
-        # wrapper gives it; a rename on one side would time out every UI start.
-        self.assertEqual(
-            command[2:3],
-            [uis.container_names("${TOKENCRATE_UI:-}")[0]],
-            "ui-forward must target the UI container by the name uis.container_names spells",
-        )
+        self.assertEqual(command[2:3], ["tokencrate-ui-${TOKENCRATE_UI:-}"])
 
     def test_every_service_runs_as_the_host_user(self) -> None:
         # Podman additionally keeps the id mapping.

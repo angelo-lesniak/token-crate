@@ -1,41 +1,38 @@
 """Per-session port publishing (`--publish`): the ports a start names, the
-refusals made before anything starts, and the forwarder container that
-publishes them on loopback.
+refusals made before anything starts, and what `status` and the containment
+check say about them.
 
-A session container sits only on internal networks, where Docker programs
-no published port, so a forwarder of its own publishes them, as a browser
-UI's does. It starts on `port-publish`, joins its target's network
-(`session.Launch.network`), and forwards plain TCP to that one container
-(services/agents/port-forward.js). It lives as long as its target:
-`forwarder` removes it when a session ends, `uis.start` and `ui stop`
-with its UI, `down` with the rest, and `stale.sweep` once its target is
-gone.
+The ports are published by a container of their own (`services.publisher`),
+which starts before the session it belongs to and goes with it
+(`session.Launch`): the session has no network, and offers each port on a
+socket that the publisher mounts.
 """
 
 from __future__ import annotations
 
 import contextlib
 import socket
-import subprocess
 import threading
-from dataclasses import dataclass
+from typing import NamedTuple
 
-from . import TokenCrateError, warn
-from .engine import SERVICE_LABEL, Engine, addresses
+from . import TokenCrateError, allowlists, services
+from .containers import ROLE_LABEL
+from .engine import Engine, label, name_of, state_of
 from .env import PORT_RE
-from .session import Launch
 
-SERVICE = "port-forward"
-COMPOSE_PROFILE = "publish"
-NETWORK = "port-publish"
 # What the containment check sends to each published port and what the
 # listener of services/agents/agent-check.sh answers.
 CHECK_GREETING = "tokencrate-publish-check"
 SPEC = "a comma-separated list of ports, each <port> or <host port>:<session port>"
+# What listens on a session's loopback already (`services`).
+SESSION_PORTS = {
+    services.MODEL_PORT: "the model",
+    services.JUDGE_PORT: "the judge",
+    allowlists.FORWARD_PORT: "the proxy",
+}
 
 
-@dataclass(frozen=True)
-class Port:
+class Port(NamedTuple):
     """One published port: the host port on 127.0.0.1 and the session's."""
 
     host: int
@@ -52,11 +49,19 @@ def parse(values: list[str]) -> tuple[Port, ...]:
     """The ports of every `--publish`, each a comma-separated list of
     entries `port` (the same port on the host) or `host:session`. A host
     port given twice would be published twice; a session port given twice
-    would be two listeners on one port in the forwarder."""
+    would be two listeners on one port in the publisher. The ports at which
+    a session finds the model, the judge, and its proxy are refused: no
+    server of the project can listen there, and publishing one would offer
+    that service on the host."""
     ports: list[Port] = []
     for entry in ",".join(values).split(",") if values else ():
         host, colon, session = entry.partition(":")
         port = Port(port_number(host, entry), port_number(session if colon else host, entry))
+        if used := SESSION_PORTS.get(port.session):
+            raise TokenCrateError(
+                f"--publish names session port {port.session}, where a session reaches {used}; "
+                "let the server listen on another port"
+            )
         for known in ports:
             if port.host == known.host:
                 raise TokenCrateError(f"--publish names host port {port.host} twice")
@@ -67,154 +72,21 @@ def parse(values: list[str]) -> tuple[Port, ...]:
 
 
 def check(engine: Engine, ports: tuple[Port, ...], owner: str = "") -> None:
-    """Refuse before anything starts: on rootless Podman a session port
-    below 1024, where no process in a container may listen; then a host
-    port another process or container holds, naming the container, or one
-    the user may not bind. The container named `owner`, a UI's own
-    forwarder that a launch replaces, may hold its ports. Run
-    `stale.sweep` first, so that a forwarder whose target is gone holds
-    nothing."""
-    if engine.name == "podman":
-        for port in ports:
-            if port.session < 1024:
-                raise TokenCrateError(
-                    f"session port {port.session} is below 1024, where no process in a rootless Podman "
-                    "container may listen; let the server listen on another port"
-                )
+    """Refuse before anything starts a host port another process or
+    container holds, naming the container, or one the user may not bind.
+    The container named `owner`, a UI's own publisher that a launch
+    replaces, may hold its ports. Run `stale.sweep` first, so that what a
+    killed session left holds nothing."""
     for port in ports:
         engine.require_port(owner, str(port.host))
-
-
-def forwarder_name(target: str) -> str:
-    """`tokencrate-publish-agent-<id>` for the session `tokencrate-agent-<id>`,
-    `tokencrate-publish-ui-<name>` for the UI container `tokencrate-ui-<name>`:
-    no other container name starts with `tokencrate-publish-`."""
-    return "tokencrate-publish-" + target.removeprefix("tokencrate-")
-
-
-def target_name(forwarder: str) -> str:
-    return "tokencrate-" + forwarder.removeprefix("tokencrate-publish-")
-
-
-def pairs(ports: tuple[Port, ...]) -> str:
-    """TOKENCRATE_PUBLISH, for the published container (its tools note) and
-    its forwarder (which listens on each session port)."""
-    return ",".join(f"{port.host}:{port.session}" for port in ports)
-
-
-def publish_arguments(ports: tuple[Port, ...]) -> tuple[str, ...]:
-    """The `run` arguments that publish the forwarder's ports, on 127.0.0.1
-    alone: this is the only place their address is written."""
-    arguments: list[str] = []
-    for port in ports:
-        arguments += ["--publish", f"127.0.0.1:{port.host}:{port.session}"]
-    return tuple(arguments)
-
-
-def session_options(ports: tuple[Port, ...]) -> tuple[str, ...]:
-    """The `run` options of the published container."""
-    return ("-e", f"TOKENCRATE_PUBLISH={pairs(ports)}")
 
 
 def shown(ports: tuple[Port, ...]) -> str:
     return ", ".join(f"127.0.0.1:{port.host} -> {port.session}" for port in ports)
 
 
-def start(
-    engine: Engine,
-    target: str,
-    network: str,
-    address: str,
-    ports: tuple[Port, ...],
-    variables: dict[str, str],
-) -> None:
-    """Start the forwarder of the container `target`, at `address` on the
-    project's network `network` (`Launch.network`: a Compose network or a
-    session network), and join it to that network, so the forwarder
-    follows its target. It gets neither keys nor addresses beyond its
-    target's, and neither the terminal nor the output of a session that
-    already runs."""
-    name = forwarder_name(target)
-    engine.compose(
-        "run",
-        "--detach",
-        "--no-deps",
-        "-T",
-        *publish_arguments(ports),
-        "--name",
-        name,
-        SERVICE,
-        compose_profiles=(COMPOSE_PROFILE,),
-        capture=True,
-        stdin=subprocess.DEVNULL,
-        **variables,
-        TOKENCRATE_PUBLISH_TARGET=address,
-        TOKENCRATE_PUBLISH=pairs(ports),
-    )
-    engine.command("network", "connect", f"{engine.settings.project_name}_{network}", name, capture=True)
-
-
-def remove(engine: Engine, name: str) -> None:
-    engine.remove_containers([{"Id": name}])
-
-
-@contextlib.contextmanager
-def forwarder(engine: Engine, launch: Launch, session: str, ports: tuple[Port, ...]):
-    """The terminal session's `run` options, with its forwarder started as
-    soon as the session has its address, while the block runs the session
-    in the foreground. The forwarder is removed when the block ends; the
-    wrapper turns a hang-up and SIGTERM into an unwind
-    (`cli.install_signal_handlers`), and `stale.sweep` removes a forwarder
-    that a second signal or SIGKILL left behind. A forwarder that fails to start
-    stops the session and is the block's error; one that exited while the
-    session ran is reported with its last output."""
-    if not ports:
-        yield ()
-        return
-    name = forwarder_name(session)
-    network = launch.network(session)
-    stop = threading.Event()
-    started = threading.Event()
-    failure: list[TokenCrateError] = []
-
-    def publish_when_running() -> None:
-        address = ""
-        while not stop.is_set() and not address:
-            address = engine.network_address(session, network)
-            if not address:
-                stop.wait(0.2)
-        if not address:
-            return
-        try:
-            start(engine, session, network, address, ports, launch.variables)
-            started.set()
-        except TokenCrateError as error:
-            failure.append(error)
-            engine.command("stop", "--time", "5", session, capture=True, check=False)
-
-    print(f"Published ports: {shown(ports)}", flush=True)
-    thread = threading.Thread(target=publish_when_running, daemon=True)
-    thread.start()
-    try:
-        yield session_options(ports)
-    finally:
-        stop.set()
-        thread.join()
-        if started.is_set() and engine.container_state(name) == "exited":
-            output = engine.command("logs", "--tail", "5", name, capture=True, check=False)
-            last = (output.stderr or output.stdout or "").strip()
-            warn(f"the port forwarder {name} exited while the session ran: {last}")
-        remove(engine, name)
-        if failure:
-            raise failure[0]
-
-
-def is_forwarder(container: dict) -> bool:
-    return (container.get("Config", {}).get("Labels") or {}).get(SERVICE_LABEL) == SERVICE
-
-
 def published(container: dict) -> list[str]:
-    """`127.0.0.1:<host> -> <session port>` for each port a forwarder
+    """`127.0.0.1:<host> -> <session port>` for each port a publisher
     publishes, from the engine's port table: it listens on the session
     port."""
     table = (container.get("NetworkSettings") or {}).get("Ports") or {}
@@ -225,37 +97,16 @@ def published(container: dict) -> list[str]:
     ]
 
 
-def forwarders(engine: Engine, *, all_states: bool = True) -> list[dict]:
-    return sorted(
-        (item for item in engine.containers(all_states=all_states) if is_forwarder(item)),
-        key=lambda item: item.get("Name", ""),
-    )
-
-
 def print_status(engine: Engine) -> None:
-    """One line per forwarder: its target and the ports it publishes."""
-    for item in forwarders(engine):
-        state = (item.get("State") or {}).get("Status", "unknown")
+    """One line per session with published ports."""
+    for item in sorted(engine.containers(only=f"{ROLE_LABEL}=publish"), key=name_of):
         ports = ", ".join(published(item)) or "no port"
-        print(f"Published for {target_name((item.get('Name') or '').lstrip('/'))}: {ports} ({state})")
-
-
-def peer_targets(engine: Engine) -> str:
-    """The `port-publish` address and the ports of every running forwarder,
-    for the containment check: no session reaches that network, which has
-    a route out."""
-    network = f"{engine.settings.project_name}_{NETWORK}"
-    targets = []
-    for item in forwarders(engine, all_states=False):
-        if address := addresses(item).get(network):
-            ports = (item.get("NetworkSettings") or {}).get("Ports") or {}
-            targets += [f"{address}:{key.split('/')[0]}" for key in ports]
-    return " ".join(targets)
+        print(f"Published for tokencrate-{label(item, services.SESSION_LABEL)}: {ports} ({state_of(item)})")
 
 
 def reach(port: Port, stop: threading.Event, reached: set[int]) -> None:
     """Connect to the host port until the containment check's listener in
-    the session answers through the forwarder, or `stop` is set."""
+    the session answers through the publisher, or `stop` is set."""
     expected = f"{CHECK_GREETING} {port.session}\n".encode()
     while not stop.is_set():
         answer = b""
@@ -289,14 +140,13 @@ def host_probe(ports: tuple[Port, ...]):
             thread.join(timeout=5)
 
 
-def host_findings(engine: Engine, session: str, ports: tuple[Port, ...], reached: set[int]) -> int:
+def host_findings(engine: Engine, session_id: str, ports: tuple[Port, ...], reached: set[int]) -> int:
     """The containment check's lines from the host: each port reached
-    through the forwarder, and the engine's port table publishing it on
+    through the publisher, and the engine's port table publishing it on
     127.0.0.1 alone. Returns the number of failures."""
     failures = 0
-    name = forwarder_name(session)
-    found = [item for item in forwarders(engine) if (item.get("Name") or "").lstrip("/") == name]
-    table = published(found[0]) if found else []
+    found = engine.containers(only=f"{services.SESSION_LABEL}={session_id}")
+    table = [line for item in found if label(item, ROLE_LABEL) == "publish" for line in published(item)]
     for port in ports:
         if port.host in reached:
             print(f"[ok] the host reached session port {port.session} at 127.0.0.1:{port.host}")

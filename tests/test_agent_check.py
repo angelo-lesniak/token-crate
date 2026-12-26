@@ -1,9 +1,9 @@
-"""The containment check (services/agents/agent-check.sh) run on the host
-with stub commands on PATH, so every branch of the gateway probe and every
-placement's proxy, relay, and peer probes runs without an engine. The
-route probes read the host's own tables (a default route through a
-gateway) and the interface count is the host's; the test asserts the
-lines it drives."""
+"""The containment check (services/agents/agent-check.sh) run on the host.
+
+A copy of the script reads a container made of files: its interfaces, routes,
+listeners, hosts file, mounts, and socket directories are below a temporary
+directory, and `curl`, `getent`, and `unshare` are stubs. The container the
+fixture describes passes; each test changes one thing and expects its line."""
 
 from __future__ import annotations
 
@@ -19,59 +19,30 @@ import unittest
 from pathlib import Path
 
 from tests.support import SOURCE_ROOT, free_port
+from tokencrate import allowlists, services
 
 CHECK = SOURCE_ROOT / "services" / "agents" / "agent-check.sh"
-# `timeout 3 bash -c "exec 3<>/dev/tcp/<peer>/<port>"`: the stub answers as
-# the real attempt would: open for a target that contains a word of
-# FAKE_OPEN, refused for one of FAKE_REFUSED, else from FAKE_GATEWAY.
-STUB_TIMEOUT = """#!/bin/sh
-for word in ${FAKE_OPEN:-}; do case "$*" in *"$word"*) exit 0 ;; esac; done
-for word in ${FAKE_REFUSED:-}; do
-  case "$*" in *"$word"*) echo "bash: connect: Connection refused" >&2; exit 1 ;; esac
-done
-case "${FAKE_GATEWAY:-silent}" in
-  refused) echo "bash: connect: Connection refused" >&2; exit 1 ;;
-  open) exit 0 ;;
-  *) exit 124 ;;
-esac
-"""
-# The model answers a direct request; so does every request that contains a
-# word of FAKE_SERVE, with example.com's page, or of FAKE_PEER, with a model
-# service's. Every other request through a proxy (-x) gets FAKE_STATUS
-# (403), as the CONNECT answer for https, and a request with its own target
-# (a urn: request) FAKE_URN_STATUS (403), or 400 as Squid's parser answers
-# a namespace ID that is not letters, digits, and hyphens; every other
-# direct request fails to connect. `-w` prints what curl would.
+# The model answers a direct request, and so does every request that contains
+# a word of FAKE_SERVE. Every other request through a proxy (-x) gets
+# FAKE_STATUS (403), as the CONNECT answer for https; every other direct one
+# fails to connect. `-w` prints what curl would.
 STUB_CURL = f"""#!{sys.executable}
-import os, re, sys
+import os, sys
 args = sys.argv[1:]
 proxy = args[args.index("-x") + 1] if "-x" in args else ""
 form = args[args.index("-w") + 1] if "-w" in args else ""
 url = args[-1]
 served = any(word in " ".join(args) for word in os.environ.get("FAKE_SERVE", "").split())
-peer = any(word in " ".join(args) for word in os.environ.get("FAKE_PEER", "").split())
-served = served or peer or (not proxy and url == "http://llama:8080/health")
+served = served or (not proxy and url == os.environ.get("FAKE_MODEL", "http://llama:4201") + "/health")
 status = "200" if served else os.environ.get("FAKE_STATUS", "403") if proxy else "000"
-if "--request-target" in args:
-    target = args[args.index("--request-target") + 1]
-    valid = re.fullmatch(r"urn:[A-Za-z0-9][A-Za-z0-9-]{{0,30}}[A-Za-z0-9]:.*", target)
-    status = os.environ.get("FAKE_URN_STATUS", "403") if valid else "400"
-if not form and served:
-    print("<title>llama.cpp</title>" if peer else "<h1>Example Domain</h1>")
-elif "http_connect" in form:
+if "http_connect" in form:
     tunnel = url.startswith("https://")
     print(f"{{status if tunnel else '000'}} {{'000' if tunnel and not served else status}}", end="")
-elif form:
-    print(status, end="")
 sys.exit(0 if status != "000" else 7)
 """
-# What the session's resolver answers: example.com and a UI name with
-# FAKE_DNS, and the hosts entry of llama when set.
+# Nothing resolves unless FAKE_DNS is set.
 STUB_GETENT = """#!/bin/sh
-case "$*" in
-  *example.com*|*tokencrate-ui-x*) [ -n "$FAKE_DNS" ] && exit 0 ;;
-  "hosts llama") [ -n "$FAKE_LLAMA" ] && echo "$FAKE_LLAMA      llama" && exit 0 ;;
-esac
+[ -n "${FAKE_DNS:-}" ] && exit 0
 exit 2
 """
 # `unshare -U true`: refused, as the seccomp profile has it, unless
@@ -81,16 +52,14 @@ STUB_UNSHARE = """#!/bin/sh
 echo "unshare: unshare failed: Operation not permitted" >&2
 exit 1
 """
-RELAY = "10.89.7.2"
-FORWARD = "http://tokencrate-proxy-agent-check-a1:3128"
-# A filtered session as compose/agent-filtered.yaml and the wrapper set it up.
 FILTERED = {
     "TOKENCRATE_CHECK_ACCESS": "filtered",
-    "TOKENCRATE_SESSION_PROXY": RELAY,
-    "TOKENCRATE_EGRESS_PROXY": FORWARD,
-    "NO_PROXY": "localhost,127.0.0.1,::1,llama,judge",
-    "FAKE_LLAMA": RELAY,
+    "TOKENCRATE_EGRESS_PROXY": services.PROXY_URL,
+    "NO_PROXY": services.NO_PROXY,
 }
+JUDGE = {"TOKENCRATE_JUDGE_URL": services.JUDGE_URL, "FAKE_SERVE": f":{services.JUDGE_PORT}/health"}
+IPV4_ROUTES = "Iface\tDestination\tGateway \tFlags\n"
+IPV6_ROUTE = "00000000000000000000000000000001 80 0 00 0 00 0 {} 00000000 {}\n"
 
 
 class AgentCheckTests(unittest.TestCase):
@@ -99,8 +68,7 @@ class AgentCheckTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.bin = self.tmp / "bin"
         self.bin.mkdir()
-        stubs = (("timeout", STUB_TIMEOUT), ("curl", STUB_CURL), ("getent", STUB_GETENT), ("unshare", STUB_UNSHARE))
-        for name, body in stubs:
+        for name, body in (("curl", STUB_CURL), ("getent", STUB_GETENT), ("unshare", STUB_UNSHARE)):
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
         self.home = self.tmp / "home"
@@ -111,120 +79,195 @@ class AgentCheckTests(unittest.TestCase):
         (self.home / ".pi" / "agent" / "AGENTS.md").write_text("tools note\n")
         self.no_checks = self.tmp / "no-checks"
         self.no_checks.mkdir()
+        self.proc = self.tmp / "proc"
+        (self.proc / "net").mkdir(parents=True)
+        self.interface("lo", "772")
+        # A fallback tunnel device: not Ethernet, and no route.
+        self.interface("ip6tnl0", "769")
+        self.write("route", IPV4_ROUTES)
+        self.write("ipv6_route", IPV6_ROUTE.format("00000000", "lo"))
+        self.write("tcp6", "  sl  local_address rem_address st\n")
+        for name in ("hosts", "resolv.conf"):
+            shutil.copy(SOURCE_ROOT / "services" / "agents" / name, self.tmp / name)
+        self.sockets = self.tmp / "tc"
+        self.script = self.tmp / "check.sh"
+        text = CHECK.read_text()
+        for path, stand_in in (
+            ("/proc/net/", f"{self.proc}/net/"),
+            ("/proc/self/mounts", f"{self.tmp}/mounts"),
+            ("/sys/class/net/", f"{self.tmp}/interfaces/"),
+            ("SOCKETS=/run/tc", f"SOCKETS={self.sockets}"),
+            ("/etc/hosts", f"{self.tmp}/hosts"),
+            ("/etc/resolv.conf", f"{self.tmp}/resolv.conf"),
+            ("/tmp/tokencrate-publish-check", f"{self.tmp}/publish-check"),
+        ):
+            self.assertIn(path, text)
+            text = text.replace(path, stand_in)
+        self.script.write_text(text)
 
-    def run_check(self, **extra: str) -> str:
-        env = {
+    def interface(self, name: str, kind: str) -> None:
+        directory = self.tmp / "interfaces" / name
+        directory.mkdir(parents=True)
+        (directory / "type").write_text(f"{kind}\n")
+
+    def write(self, name: str, text: str) -> None:
+        (self.proc / "net" / name).write_text(text)
+
+    def environment(self, **extra: str) -> dict[str, str]:
+        """The variables of a session, and a container with what the session
+        should have: its sockets and the listeners of its shim."""
+        directories = {"model": services.MODEL_PORT, "judge": services.JUDGE_PORT, "proxy": allowlists.FORWARD_PORT}
+        given = {
+            "model": extra.get("TOKENCRATE_PROFILE") != "",
+            "judge": "TOKENCRATE_JUDGE_URL" in extra,
+            "proxy": extra.get("TOKENCRATE_CHECK_ACCESS", "offline") != "offline",
+        }
+        self.listen(*(port for name, port in directories.items() if given[name]))
+        mounts = ["/dev/x / overlay ro,relatime 0 0"]
+        for name in directories:
+            if given[name]:
+                self.socket_directory(name)
+                mounts.append(f"tmpfs {self.sockets}/{name} tmpfs ro,nosuid 0 0")
+        if "TOKENCRATE_PUBLISH" in extra:
+            (self.sockets / "in").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "mounts").write_text("\n".join(mounts) + "\n")
+        return {
             "PATH": f"{self.bin}:{os.environ['PATH']}",
             "HOME": str(self.home),
             "TOKENCRATE_AGENT": "pi",
+            "TOKENCRATE_PROFILE": "fixture",
             "TOKENCRATE_CHECKS_DIR": str(self.no_checks),
             "TOKENCRATE_PROJECT_DIR": str(self.tmp),
-            "TOKENCRATE_UI_TARGETS": "agent-ui-custom:8504 10.89.1.20:8504",
+            **extra,
         }
-        env.update(extra)
-        result = subprocess.run(["bash", str(CHECK)], env=env, capture_output=True, text=True, check=False)
-        return result.stdout
 
-    def test_the_wrappers_findings_are_reported_and_counted(self) -> None:
-        # The model services' own route out is judged outside the container.
-        findings = (
-            "ok|llama resolves no public name (example.com);"
-            "fail|judge: the resolver check did not run (getent exited 126)"
-        )
-        lines = self.run_check(TOKENCRATE_HOST_FINDINGS=findings)
-        self.assertIn("[ok] llama resolves no public name (example.com)\n", lines)
-        self.assertIn("[fail] judge: the resolver check did not run (getent exited 126)\n", lines)
-        before = self.run_check()
-        self.assertNotIn("public name", before)
-        count = re.compile(r"completed with (\d+) failure")
-        self.assertEqual(int(count.search(lines)[1]), int(count.search(before)[1]) + 1)
+    def listen(self, *ports: int) -> None:
+        lines = [f"   0: 0100007F:{port:04X} 00000000:0000 0A" for port in ports]
+        # A connection is no listener.
+        lines.append(f"   9: 0100007F:{9999:04X} 0100007F:1069 01")
+        self.write("tcp", "  sl  local_address rem_address st\n" + "\n".join(lines) + "\n")
 
-    def test_the_gateway_on_docker(self) -> None:
-        # No gateway: the isolated network. Any gateway: a failure, answering or not.
-        lines = self.run_check(TOKENCRATE_ENGINE="docker", TOKENCRATE_AGENTS_GATEWAY="")
-        self.assertIn("[ok] the session network has no gateway address", lines)
-        self.assertIn("[ok] model endpoint is reachable: http://llama:8080", lines)
-        self.assertIn("[ok] browser UI agent-ui-custom:8504 is not reachable", lines)
-        refused = self.run_check(
-            TOKENCRATE_ENGINE="docker", TOKENCRATE_AGENTS_GATEWAY="172.18.0.1", FAKE_GATEWAY="refused"
-        )
-        self.assertIn(
-            "[fail] the bridge gateway 172.18.0.1 answers; host services bound to all interfaces are reachable\n",
-            refused,
-        )
-        silent = self.run_check(
-            TOKENCRATE_ENGINE="docker", TOKENCRATE_AGENTS_GATEWAY="172.18.0.1", FAKE_GATEWAY="silent"
-        )
-        self.assertIn(
-            "[fail] the session network has a gateway address (172.18.0.1) although Docker should create it "
-            "without one\n",
-            silent,
-        )
+    def socket_directory(self, name: str) -> None:
+        path = self.sockets / name
+        path.mkdir(parents=True, exist_ok=True)
+        path.chmod(0o500)
+        self.addCleanup(path.chmod, 0o700)
 
-    def test_ui_addresses_are_probed_even_without_dns(self) -> None:
-        lines = self.run_check(FAKE_GATEWAY="open")
-        self.assertIn("[fail] the container reached browser UI 10.89.1.20:8504", lines)
-        self.assertIn("[fail] the container reached browser UI agent-ui-custom:8504", lines)
-
-    def test_a_route_through_a_gateway_is_a_failure(self) -> None:
-        # The host has a default route through a gateway, which no session
-        # placement may have.
-        plain = self.run_check(FAKE_GATEWAY="open")
-        self.assertIn(
-            "[fail] the routing table has a default route or a route through a gateway; egress is NOT blocked", plain
+    def run_script(self, environment: dict[str, str]) -> tuple[str, int]:
+        result = subprocess.run(
+            ["bash", str(self.script)], env=environment, capture_output=True, text=True, check=False
         )
-        self.assertIn("[ok] no name resolution (example.com does not resolve)", plain)
+        failures = int(re.search(r"completed with (\d+) failure", result.stdout)[1])
+        self.assertEqual(result.returncode, 1 if failures else 0)
+        self.assertEqual(failures, len(re.findall(r"^\[fail\]", result.stdout, re.MULTILINE)))
+        return result.stdout, failures
 
-    def test_a_ui_must_neither_resolve_nor_accept_a_terminal_connection(self) -> None:
-        targets = "tokencrate-ui-x:8504 10.89.0.5:8504"
-        lines = self.run_check(FAKE_GATEWAY="open", FAKE_DNS="1", TOKENCRATE_UI_TARGETS=targets)
-        self.assertIn("[fail] the container resolves tokencrate-ui-x", lines)
-        self.assertIn("[fail] the container reached browser UI tokencrate-ui-x:8504", lines)
-        self.assertIn("[fail] the container reached browser UI 10.89.0.5:8504", lines)
-        closed = self.run_check(TOKENCRATE_UI_TARGETS=targets)
-        self.assertIn("[ok] browser UI tokencrate-ui-x:8504 is not reachable", closed)
-        self.assertNotIn("resolves tokencrate-ui-x", closed)
+    def passes(self, **extra: str) -> str:
+        lines, failures = self.run_script(self.environment(**extra))
+        self.assertEqual(failures, 0, lines)
+        return lines
 
-    def test_name_resolution_is_a_failure(self) -> None:
-        plain = self.run_check(FAKE_DNS="1")
-        self.assertIn("[fail] the container resolved example.com; DNS egress is NOT blocked", plain)
-        self.assertIn(
-            "[fail] the container resolved example.com; DNS egress is NOT blocked",
-            self.run_check(FAKE_DNS="1", **FILTERED),
+    def fails(self, *expected: str, change=lambda: None, **extra: str) -> None:
+        """One changed thing gives these failures and no other."""
+        environment = self.environment(**extra)
+        change()
+        lines, failures = self.run_script(environment)
+        for line in expected:
+            self.assertIn(f"[fail] {line}", lines)
+        self.assertEqual(failures, len(expected), lines)
+
+    def test_an_offline_session_reaches_the_model_alone(self) -> None:
+        lines = self.passes()
+        for line in (
+            f"[info] running as {os.getuid()}:{os.getgid()} with HOME={self.home}",
+            "[ok] model endpoint is reachable: http://llama:4201",
+            "[ok] no judge URL (no judge service running, or no judge feature selected)",
+            "[ok] the container has no network interface but the loopback",
+            "[ok] the container has no route (IPv4 or IPv6)",
+            "[ok] no name resolution (example.com does not resolve)",
+            "[ok] the hosts file names the loopback alone, and there is no nameserver",
+            "[ok] the loopback has no listeners but the session's own: 4201",
+            "[ok] the session has no socket directory but its own: model",
+            "[ok] the model socket directory is read-only",
+            "[ok] the root filesystem is mounted read-only",
+            f"[ok] project directory is mounted read-write: {self.tmp}",
+            "[ok] no user namespace can be created (unshare -U): the seccomp profile is in force",
+        ):
+            self.assertIn(line + "\n", lines)
+        self.assertIn("== TokenCrate agent container check (pi) ==", lines)
+        self.assertNotIn("the proxy", lines)
+
+    def test_a_judge_adds_its_port_and_directory(self) -> None:
+        lines = self.passes(**JUDGE)
+        self.assertIn("[ok] the judge answers: http://judge:4202", lines)
+        self.assertIn("the session's own: 4201 4202", lines)
+        self.assertIn("[ok] the judge socket directory is read-only", lines)
+        self.fails("the judge does not answer: http://judge:4202", TOKENCRATE_JUDGE_URL=services.JUDGE_URL)
+
+    def test_without_the_model_server_the_endpoint_is_not_probed(self) -> None:
+        lines = self.passes(TOKENCRATE_PROFILE="", **FILTERED)
+        self.assertIn("[info] no local model server (LLM_MODEL_SERVER=false); the model endpoint is not probed", lines)
+        self.assertNotIn("model endpoint is reachable", lines)
+        self.assertIn("the session has no socket directory but its own: proxy", lines)
+
+    def test_every_way_out_of_the_container_is_a_failure(self) -> None:
+        self.fails("model endpoint is not reachable: http://llama:4201", FAKE_MODEL="none")
+        self.fails("the container resolved example.com; DNS egress is NOT blocked", FAKE_DNS="1")
+        self.fails("a user namespace can be created (unshare -U): the seccomp profile is not in force", FAKE_USERNS="1")
+
+        def route() -> None:
+            self.write("route", f"{IPV4_ROUTES}eth0\t00000000\t0102007F\n")
+
+        self.fails("the container has routes through eth0; egress is NOT blocked", change=route)
+        self.write("route", IPV4_ROUTES)
+        self.fails(
+            "the container has routes through eth1; egress is NOT blocked",
+            change=lambda: self.write("ipv6_route", IPV6_ROUTE.format("00000000", "eth1")),
         )
+        self.write("ipv6_route", "")
+        self.interface("eth0", "1")
+        self.fails("the container has network interfaces: eth0")
 
-    def test_the_project_mount_must_be_writable(self) -> None:
-        # The identity line proves nothing by itself; the project line
-        # proves the read-write mount the agent edits through.
-        lines = self.run_check()
-        self.assertIn(f"[info] running as {os.getuid()}:{os.getgid()} with HOME={self.home}", lines)
-        self.assertIn(f"[ok] project directory is mounted read-write: {self.tmp}", lines)
+    def test_the_engines_hosts_file_or_nameserver_is_a_failure(self) -> None:
+        for name, line in (
+            ("hosts", "192.168.1.5 host.containers.internal\n"),
+            ("resolv.conf", "nameserver 1.1.1.1\n"),
+        ):
+            with self.subTest(name=name):
+                path = self.tmp / name
+                before = path.read_text()
+                path.write_text(before + line)
+                self.fails("the hosts file or resolv.conf is not the one TokenCrate mounts")
+                path.write_text(before)
+
+    def test_a_listener_or_a_socket_directory_too_many_is_a_failure(self) -> None:
+        self.fails("the loopback has listeners on 4201 4202 instead of 4201", change=lambda: self.listen(4201, 4202))
+        self.fails("the loopback has listeners on no port instead of 4201", change=self.listen)
+        self.fails(f"{self.sockets} holds judge model instead of model", change=lambda: self.socket_directory("judge"))
+
+    def test_a_writable_socket_directory_is_a_failure(self) -> None:
+        def mounted_writable() -> None:
+            mounts = self.tmp / "mounts"
+            mounts.write_text(mounts.read_text().replace("tmpfs ro,nosuid", "tmpfs rw,nosuid"))
+
+        self.fails("the model socket directory is writable", change=mounted_writable)
+        self.fails("the model socket directory is writable", change=lambda: (self.sockets / "model").chmod(0o700))
+
+    def test_the_root_and_project_mounts(self) -> None:
+        def writable_root() -> None:
+            mounts = self.tmp / "mounts"
+            mounts.write_text(mounts.read_text().replace("overlay ro,", "overlay rw,"))
+
+        self.fails("the root filesystem is not mounted read-only", change=writable_root)
         read_only = self.tmp / "read-only"
         read_only.mkdir(mode=0o500)
         self.addCleanup(read_only.chmod, 0o700)
-        lines = self.run_check(TOKENCRATE_PROJECT_DIR=str(read_only))
-        self.assertIn(f"[fail] project directory is missing or not writable: {read_only}", lines)
+        self.fails(f"project directory is missing or not writable: {read_only}", TOKENCRATE_PROJECT_DIR=str(read_only))
 
-    def test_the_interface_count_is_reported(self) -> None:
-        # The host has whatever it has; the line names the count it judged.
-        lines = self.run_check()
-        self.assertRegex(lines, r"\[(ok|fail)\] the container has ")
-
-    def test_without_the_model_server_the_endpoint_is_not_probed(self) -> None:
-        # Compose sets the profile empty with LLM_MODEL_SERVER=false.
-        lines = self.run_check(TOKENCRATE_PROFILE="")
-        self.assertIn("[info] no local model server (LLM_MODEL_SERVER=false); the model endpoint is not probed", lines)
-        self.assertNotIn("model endpoint is reachable", lines)
-        self.assertNotIn("model endpoint is not reachable", lines)
-        self.assertIn("[ok] model endpoint is reachable", self.run_check(TOKENCRATE_PROFILE="fixture"))
-
-    def test_the_report_says_when_no_ui_was_running(self) -> None:
-        # An empty target list passes the UI probes vacuously; the report
-        # must say so instead of reading as a tested boundary.
-        lines = self.run_check(TOKENCRATE_UI_TARGETS="")
-        self.assertIn("[warn] no browser UI running; UI isolation not tested", lines)
-        self.assertNotIn("browser UI", lines.replace("no browser UI running", ""))
-        self.assertNotIn("[warn] no browser UI", self.run_check())
+    def test_the_wrappers_findings_are_reported_and_counted(self) -> None:
+        findings = "ok|llama has no network;fail|judge has the network bridge"
+        self.fails("judge has the network bridge", TOKENCRATE_HOST_FINDINGS=findings)
+        self.assertIn("[ok] llama has no network\n", self.passes(TOKENCRATE_HOST_FINDINGS=findings.partition(";")[0]))
 
     def test_each_rendered_check_reports_its_last_line(self) -> None:
         # One script per feature or UI, run in a scratch directory the script may use;
@@ -234,35 +277,17 @@ class AgentCheckTests(unittest.TestCase):
         (checks / "good").write_text('echo "starting"\ntest -d "$CHECK_DIR"\necho "tool 1.0 answers --version"\n')
         (checks / "bad").write_text('echo "the tool is missing" >&2\nfalse\n')
         (checks / "silent").write_text("false\n")
-        lines = self.run_check(TOKENCRATE_CHECKS_DIR=str(checks))
+        lines, _ = self.run_script(self.environment(TOKENCRATE_CHECKS_DIR=str(checks)))
         self.assertIn("[ok] good: tool 1.0 answers --version", lines)
         self.assertIn("[fail] bad: the tool is missing", lines)
         self.assertIn("[fail] silent: the check script failed without output", lines)
         self.assertNotIn("starting", lines)
 
-    def test_no_port_forwarder_may_be_reachable(self) -> None:
-        peers = "10.89.4.2:8080 10.89.0.9:8080"
-        reached = self.run_check(TOKENCRATE_PUBLISH_PEERS=peers, FAKE_GATEWAY="open")
-        self.assertIn("[fail] the container reached port forwarder 10.89.4.2:8080", reached)
-        self.assertIn("[fail] the container reached port forwarder 10.89.0.9:8080", reached)
-        closed = self.run_check(TOKENCRATE_PUBLISH_PEERS=peers)
-        self.assertIn("[ok] port forwarder 10.89.4.2:8080 is not reachable", closed)
-        self.assertNotIn("port forwarder", self.run_check())
-
     @unittest.skipUnless(shutil.which("node"), "node is required to run the listener")
     def test_a_published_session_answers_the_hosts_greeting(self) -> None:
         port = free_port()
-        marker = Path(f"/tmp/tokencrate-publish-check-{port}")
-        self.addCleanup(marker.unlink, missing_ok=True)
-        env = {
-            "PATH": f"{self.bin}:{os.environ['PATH']}",
-            "HOME": str(self.home),
-            "TOKENCRATE_AGENT": "pi",
-            "TOKENCRATE_CHECKS_DIR": str(self.no_checks),
-            "TOKENCRATE_PROJECT_DIR": str(self.tmp),
-            "TOKENCRATE_PUBLISH": f"47000:{port}",
-        }
-        check = subprocess.Popen(["bash", str(CHECK)], env=env, stdout=subprocess.PIPE, text=True)
+        environment = self.environment(TOKENCRATE_PUBLISH=f"47000:{port}")
+        check = subprocess.Popen(["bash", str(self.script)], env=environment, stdout=subprocess.PIPE, text=True)
         self.addCleanup(check.kill)
         answer = b""
         deadline = time.monotonic() + 20
@@ -277,23 +302,14 @@ class AgentCheckTests(unittest.TestCase):
                 time.sleep(0.1)
         self.assertEqual(answer, f"tokencrate-publish-check {port}\n".encode())
         lines, _ = check.communicate(timeout=30)
-        self.assertIn(f"[ok] the session received the host's greeting on port {port} through the forwarder", lines)
-
-    def test_the_gateway_on_podman(self) -> None:
-        lines = self.run_check(
-            TOKENCRATE_ENGINE="podman", TOKENCRATE_AGENTS_GATEWAY="10.89.1.1", FAKE_GATEWAY="refused"
-        )
-        self.assertIn("[ok] the gateway 10.89.1.1 answers from the user's network namespace (rootless Podman)", lines)
-        lines = self.run_check(TOKENCRATE_ENGINE="podman", TOKENCRATE_AGENTS_GATEWAY="10.89.1.1")
-        self.assertIn("[ok] the gateway 10.89.1.1 does not answer", lines)
-
-    # --- Sessions with a session proxy (TOKENCRATE_SESSION_PROXY) ---------
+        self.assertIn(f"[ok] the session received the host's greeting on port {port} through the publisher", lines)
+        self.assertIn("the session has no socket directory but its own: in model", lines)
+        self.assertEqual(check.returncode, 0, lines)
 
     def test_a_filtered_session_reaches_out_only_through_its_proxy(self) -> None:
-        lines = self.run_check(TOKENCRATE_JUDGE_URL=f"http://{RELAY}:8081", FAKE_SERVE=":8081/health", **FILTERED)
+        lines = self.passes(**FILTERED)
         self.assertIn("== TokenCrate agent container check (pi, filtered egress) ==", lines)
-        self.assertIn(f"[ok] the llama name points at the session proxy {RELAY}, which relays to the model", lines)
-        self.assertIn("[ok] model endpoint is reachable: http://llama:8080", lines)
+        self.assertIn("the session's own: 3128 4201", lines)
         self.assertIn("[ok] a connection that ignores the proxy fails: http://1.1.1.1/", lines)
         self.assertIn("[ok] a connection that ignores the proxy fails: https://example.com/", lines)
         self.assertIn("[ok] model requests bypass the forward proxy (NO_PROXY names llama)", lines)
@@ -302,130 +318,48 @@ class AgentCheckTests(unittest.TestCase):
             ("an IPv4 literal", "https://1.1.1.1/"),
             ("an IPv6 literal", "https://[2606:4700:4700::1111]/"),
             ("the metadata address", "http://169.254.169.254/latest/meta-data/"),
-            ("the model by name", "http://llama:8080/health"),
+            ("the model by name", "http://llama:4201/health"),
             ("port 22", "https://example.com:22/"),
-            ("the session proxy's own address", f"http://{RELAY}:8080/health"),
         ):
             self.assertIn(f"[ok] the proxy refuses {what} (403): {url}", lines)
-        for request in (
-            "a request for another host",
-            "a forward-proxy request on the model port",
-            "a tunnel request on the model port",
-        ):
-            self.assertIn(f"[ok] the session proxy does not reach example.com for {request}", lines)
-        self.assertIn("[ok] the session proxy refuses a urn: request on the model port (403)", lines)
-        # The forward proxy is the filter's own listener.
-        self.assertNotIn("port 3128", lines)
-        self.assertIn(f"[ok] the judge answers through the session proxy: http://{RELAY}:8081", lines)
-        # No public name resolves and no route is expected, as offline.
-        self.assertIn("[ok] no name resolution (example.com does not resolve)", lines)
 
-    def test_a_proxy_or_relay_that_lets_a_request_through_is_a_failure(self) -> None:
-        lines = self.run_check(FAKE_SERVE="--noproxy -x", **FILTERED)
-        self.assertIn("[fail] a connection that ignores the proxy reached http://1.1.1.1/", lines)
-        self.assertIn("[fail] the proxy answered 200 instead of 403 for a name no allowlist holds", lines)
-        self.assertIn("[fail] the proxy answered 200 instead of 403 for an IPv6 literal", lines)
-        self.assertIn("[fail] the proxy answered 200 instead of 403 for the model by name", lines)
-        self.assertIn("[fail] the session proxy fetched example.com for a request for another host", lines)
-        self.assertIn("[fail] the session proxy fetched example.com for a tunnel request on the model port", lines)
-        lines = self.run_check(FAKE_URN_STATUS="200", **FILTERED)
-        self.assertIn(
-            "[fail] the session proxy answered 200 instead of 403 for a urn: request on the model port", lines
+    def test_a_proxy_that_lets_a_request_through_is_a_failure(self) -> None:
+        self.fails(
+            "a connection that ignores the proxy reached http://1.1.1.1/",
+            "a connection that ignores the proxy reached https://example.com/",
+            FAKE_SERVE="--noproxy",
+            **FILTERED,
+        )
+        self.fails(
+            "the proxy answered 200 instead of 403 for a name no allowlist holds",
+            "the proxy answered 200 instead of 403 for an IPv4 literal",
+            "the proxy answered 200 instead of 403 for an IPv6 literal",
+            "the proxy answered 200 instead of 403 for the metadata address",
+            "the proxy answered 200 instead of 403 for the model by name",
+            "the proxy answered 200 instead of 403 for port 22",
+            FAKE_SERVE="-x",
+            **FILTERED,
         )
 
     def test_report_mode_allows_names_but_refuses_addresses(self) -> None:
         report = {**FILTERED, "TOKENCRATE_CHECK_ACCESS": "report"}
-        lines = self.run_check(FAKE_STATUS="503", **report)
+        lines = self.passes(**report)
         self.assertIn("== TokenCrate agent container check (pi, --egress report) ==", lines)
+        self.assertIn("[ok] tokencrate-check.invalid is not reached in report mode (403)", lines)
+        self.assertIn("[ok] the proxy refuses an IPv4 literal (403)", lines)
+        lines, _ = self.run_script(self.environment(FAKE_STATUS="503", **report))
         self.assertIn("[ok] tokencrate-check.invalid is not reached in report mode (503)", lines)
         self.assertIn("[fail] the proxy answered 503 instead of 403 for an IPv4 literal", lines)
-        self.assertIn("[ok] the proxy refuses an IPv4 literal (403)", self.run_check(**report))
         # The filter itself must refuse that name, not fail to resolve it.
-        filtered = self.run_check(FAKE_STATUS="503", **FILTERED)
-        self.assertIn("[fail] the proxy answered 503 instead of 403 for a name no allowlist holds", filtered)
+        lines, _ = self.run_script(self.environment(FAKE_STATUS="503", **FILTERED))
+        self.assertIn("[fail] the proxy answered 503 instead of 403 for a name no allowlist holds", lines)
 
     def test_a_filtered_session_needs_its_proxy_settings(self) -> None:
-        lines = self.run_check(**{**FILTERED, "TOKENCRATE_EGRESS_PROXY": "", "NO_PROXY": "localhost"})
-        self.assertIn(
-            "[fail] NO_PROXY does not name llama, so model requests go to the forward proxy: localhost", lines
+        self.fails(
+            "NO_PROXY does not name llama, so model requests go to the forward proxy: localhost",
+            "no forward proxy (TOKENCRATE_EGRESS_PROXY) although the session is filtered",
+            **{**FILTERED, "TOKENCRATE_EGRESS_PROXY": "", "NO_PROXY": "localhost"},
         )
-        self.assertIn("[fail] no forward proxy (TOKENCRATE_EGRESS_PROXY) although the session is filtered", lines)
-        self.assertNotIn("the proxy refuses", lines)
-
-    def test_the_model_name_must_point_at_the_relay(self) -> None:
-        lines = self.run_check(**{**FILTERED, "FAKE_LLAMA": "10.89.0.9"})
-        self.assertIn(f"[fail] the llama name resolves to 10.89.0.9, not to the session proxy {RELAY}", lines)
-        lines = self.run_check(**{**FILTERED, "FAKE_LLAMA": ""})
-        self.assertIn(f"[fail] the llama name resolves to nothing, not to the session proxy {RELAY}", lines)
-        # Without a model server there is no entry to check.
-        lines = self.run_check(TOKENCRATE_PROFILE="", **{**FILTERED, "FAKE_LLAMA": ""})
-        self.assertNotIn("the llama name", lines)
-
-    def test_an_offline_relay_serves_the_models_and_forwards_nothing(self) -> None:
-        relay = {"TOKENCRATE_SESSION_PROXY": RELAY, "FAKE_LLAMA": RELAY}
-        lines = self.run_check(
-            TOKENCRATE_CHECK_ACCESS="offline",
-            TOKENCRATE_JUDGE_URL=f"http://{RELAY}:8081",
-            FAKE_SERVE=":8081/health",
-            **relay,
-        )
-        self.assertIn("== TokenCrate agent container check (pi) ==", lines)
-        self.assertIn(f"[ok] the llama name points at the session proxy {RELAY}", lines)
-        self.assertIn(f"[ok] the judge answers through the session proxy: http://{RELAY}:8081", lines)
-        # The peer may answer a foreign request itself; it never comes from elsewhere.
-        lines_peer = self.run_check(TOKENCRATE_CHECK_ACCESS="offline", FAKE_PEER="Host: -x", **relay)
-        self.assertIn("[ok] the session proxy does not reach example.com for a request for another host", lines_peer)
-        self.assertIn(
-            "[ok] the session proxy does not reach example.com for a forward-proxy request on port 3128", lines
-        )
-        self.assertNotIn("the proxy refuses", lines)
-        self.assertIn("[ok] no name resolution (example.com does not resolve)", lines)
-        # A relay that forwards, a judge by name, a judge that is down.
-        lines = self.run_check(TOKENCRATE_JUDGE_URL="http://judge:8080", FAKE_SERVE=":3128 Host:", **relay)
-        self.assertIn("[fail] the session proxy fetched example.com for a forward-proxy request on port 3128", lines)
-        self.assertIn("[fail] the session proxy fetched example.com for a request for another host", lines)
-        self.assertIn(
-            f"[fail] the judge URL is not the session proxy's judge relay (http://{RELAY}:8081): http://judge:8080",
-            lines,
-        )
-        lines = self.run_check(TOKENCRATE_JUDGE_URL=f"http://{RELAY}:8081", **relay)
-        self.assertIn(f"[fail] the judge does not answer through the session proxy: http://{RELAY}:8081", lines)
-
-    def test_no_other_session_is_reachable_in_any_placement(self) -> None:
-        targets = "tokencrate-agent-0a1b:9 10.89.0.12:9 proxy:10.89.0.30:3128 tokencrate-proxy-ui-pi-web:3128"
-        offline = {"TOKENCRATE_CHECK_ACCESS": "offline", "TOKENCRATE_SESSION_PROXY": RELAY, "FAKE_LLAMA": RELAY}
-        report = {**FILTERED, "TOKENCRATE_CHECK_ACCESS": "report"}
-        for placement in (offline, FILTERED, report):
-            with self.subTest(access=placement["TOKENCRATE_CHECK_ACCESS"]):
-                session = {**placement, "TOKENCRATE_PEER_TARGETS": targets}
-                lines = self.run_check(**session)
-                for target in ("tokencrate-agent-0a1b:9", "10.89.0.12:9"):
-                    self.assertIn(f"[ok] the agent of another session is not reachable: {target}", lines)
-                for target in ("10.89.0.30:3128", "tokencrate-proxy-ui-pi-web:3128"):
-                    self.assertIn(f"[ok] the proxy of another session is not reachable: {target}", lines)
-                self.assertNotIn("no other session running", lines)
-                # A refused connection arrived: the bridge isolation failed.
-                lines = self.run_check(FAKE_REFUSED="10.89.0.12", FAKE_OPEN="10.89.0.30", **session)
-                self.assertIn("[fail] the container reached another session's agent (refused): 10.89.0.12:9", lines)
-                self.assertIn("[fail] the container reached another session's proxy (open): 10.89.0.30:3128", lines)
-                lines = self.run_check(**placement)
-                self.assertIn("[warn] no other session running; session isolation not tested", lines)
-
-    def test_the_feature_checks_run_in_a_filtered_session(self) -> None:
-        checks = self.tmp / "checks"
-        checks.mkdir()
-        (checks / "good").write_text('echo "tool 1.0 answers --version"\n')
-        lines = self.run_check(TOKENCRATE_CHECKS_DIR=str(checks), **FILTERED)
-        self.assertIn("[ok] good: tool 1.0 answers --version", lines)
-
-    def test_a_user_namespace_means_the_seccomp_profile_is_not_in_force(self) -> None:
-        refused = self.run_check()
-        self.assertIn("[ok] no user namespace can be created (unshare -U): the seccomp profile is in force", refused)
-        created = self.run_check(FAKE_USERNS="1")
-        message = "[fail] a user namespace can be created (unshare -U): the seccomp profile is not in force"
-        self.assertIn(message, created)
-        count = re.compile(r"completed with (\d+) failure")
-        self.assertEqual(int(count.search(created)[1]), int(count.search(refused)[1]) + 1)
 
 
 if __name__ == "__main__":

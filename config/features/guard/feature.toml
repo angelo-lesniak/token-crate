@@ -14,10 +14,8 @@ pi_packages = ["node_modules/pi-warden", "loop"]
 # tool results, where they would duplicate the loop guard, and its
 # context masking is off, because each sweep rewrites the prompt prefix
 # and llama.cpp then processes the conversation again. Its taint holds
-# trust the names llama and judge as they trust loopback, in a
-# session with no route out only: with one, the entrypoint empties the
-# list, because a name that is no Compose peer there goes to the host's
-# resolver. pi-warden declares its three tools whatever the settings say.
+# trust the names llama and judge as they trust loopback, which both
+# names are in every session (services/agents/hosts). pi-warden declares its three tools whatever the settings say.
 build = [
   "install -D -m 0644 pi-warden.json /opt/tokencrate/home-seed/.pi/agent/pi-warden/config.json",
 ]

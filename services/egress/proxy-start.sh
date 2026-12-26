@@ -49,15 +49,19 @@ wait_for() {
   done
 }
 
+# Whether a server listens on 127.0.0.1:$PORT. Read from the kernel's table,
+# as Squid would log a connection that asks nothing.
 # shellcheck disable=SC2329
-accepts() {
-  (exec 3<>"/dev/tcp/127.0.0.1/$PORT")
+listens() {
+  local entry
+  printf -v entry ': 0100007F:%04X 00000000:0000 0A ' "$PORT"
+  [[ "$(< /proc/net/tcp)" == *"$entry"* ]]
 }
 
 squid -N -f "$PREFIX/etc/tokencrate/egress/squid.conf" &
 squid=$!
 pids+=("$squid")
-wait_for Squid "$squid" accepts
+wait_for Squid "$squid" listens
 
 # A socket file left by an earlier shim would pass for the new one.
 rm -f -- "$SOCKET"

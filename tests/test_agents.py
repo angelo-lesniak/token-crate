@@ -1,5 +1,5 @@
-"""Project-directory rules, the keys file, the one pre-flight and its
-launches, session readiness, and the per-project agent home."""
+"""Project-directory rules, the keys file, the one pre-flight and the
+sessions it starts, session readiness, and the per-project agent home."""
 
 from __future__ import annotations
 
@@ -9,54 +9,31 @@ import io
 import json
 import os
 import pty
-import re
 import shutil
 import signal
 import stat
 import sys
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import SOURCE_ROOT, Scratch, tool_path
-from tokencrate import TokenCrateError, agenthome, agents, env, keyfiles, profiles, publish, runtime, session
+from tests.fake_engine import FakeEngine, binds, environment
+from tests.support import SOURCE_ROOT, Scratch, free_port, tool_path
+from tokencrate import (
+    TokenCrateError,
+    agenthome,
+    agents,
+    env,
+    features,
+    images,
+    keyfiles,
+    profiles,
+    publish,
+    runtime,
+    services,
+    session,
+)
 from tokencrate.features import Feature
-
-LLAMA_ADDRESS = "10.89.0.3"
-# The session of a proxied start, as `Launch.session` yields it.
-PROXY = session.SessionProxy("tokencrate-proxy-agent-x", "tokencrate_session-agent-x", "10.90.0.2", "10.90.0.1")
-# What `session.prepare` returns for a start, where a test mocks it.
-PREPARED = {"TOKENCRATE_PROFILE": "p", "TOKENCRATE_FEATURES_TAG": "0123456789ab"}
-
-
-def built_names(building: mock.Mock) -> list[str]:
-    """The images a mocked `images.build` was asked for, without their tags."""
-    return [call.args[1].name.removeprefix("tokencrate/").partition(":")[0] for call in building.call_args_list]
-
-
-def llama_on_default_network(engine: mock.MagicMock) -> None:
-    """The mocked engine's running llama container answers LLAMA_ADDRESS on
-    the default network, at its forwarder's address (llama-forward), and an
-    address of its own on `agents`, where an offline session's relay sits;
-    every other service and container keeps the return value a test gives
-    container_ids and network_address."""
-    engine.running_llama_id.return_value = "llama-id"
-    engine.container_ids.side_effect = lambda service, **_: (
-        [f"{service}-id"] if service in ("llama", "llama-forward") else mock.DEFAULT
-    )
-    found = {("llama-forward-id", "default"): LLAMA_ADDRESS, ("llama-id", "agents"): "10.89.1.3"}
-    engine.network_address.side_effect = lambda cid, network: found.get((cid, network), mock.DEFAULT)
-
-
-def other_addresses(engine: mock.MagicMock) -> list:
-    """The network_address calls besides the one for llama's address."""
-    return [call for call in engine.network_address.call_args_list if call.args[0] != "llama-forward-id"]
-
-
-def judge_lookups(engine: mock.MagicMock) -> list:
-    """The container_ids calls for the judge and its forwarder."""
-    return [call for call in engine.container_ids.call_args_list if call.args[0].startswith("judge")]
 
 
 class ProjectDirectoryTests(unittest.TestCase):
@@ -117,17 +94,16 @@ class ProjectDirectoryTests(unittest.TestCase):
         # A directory next to the file does not carry it.
         self.assertEqual(session.resolve_project_directory(settings, str(secrets / "sibling")), secrets / "sibling")
 
-    def test_unsafe_characters_are_refused(self) -> None:
-        odd = self.scratch.home / "with space"
+    def test_a_path_that_cannot_be_printed_is_refused(self) -> None:
+        # `--mount` is quoted, so no other character has a meaning there.
+        odd = self.scratch.home / "with space, comma: and é"
         odd.mkdir()
-        with self.assertRaisesRegex(TokenCrateError, "cannot express safely"):
-            session.resolve_project_directory(self.settings(), str(odd))
-        # A path the filesystem holds as bytes that are not UTF-8 reaches the
-        # wrapper surrogate-escaped; the home digest could not encode it.
-        undecodable = self.scratch.home / b"caf\xe9".decode("utf-8", "surrogateescape")
-        undecodable.mkdir()
-        with self.assertRaisesRegex(TokenCrateError, r"not valid UTF-8: .*caf\\udce9"):
-            session.resolve_project_directory(self.settings(), str(undecodable))
+        self.assertEqual(session.resolve_project_directory(self.settings(), str(odd)), odd.resolve())
+        for name, shown in ((b"caf\xe9".decode("utf-8", "surrogateescape"), r"caf\\udce9"), ("a\nb", r"a\\nb")):
+            with self.subTest(shown=shown):
+                (self.scratch.home / name).mkdir()
+                with self.assertRaisesRegex(TokenCrateError, f"cannot be printed: .*{shown}"):
+                    session.resolve_project_directory(self.settings(), str(self.scratch.home / name))
 
     def test_a_project_root_is_not_a_project(self) -> None:
         # A root is where projects live; one nested below another root (here
@@ -272,7 +248,7 @@ class CloudKeysFileTests(unittest.TestCase):
     def settings(self, **overrides: str) -> env.Settings:
         return env.load(self.scratch.root, self.scratch.environment(**overrides))
 
-    def test_the_file_must_exist_be_regular_and_carry_a_mountable_path(self) -> None:
+    def test_the_file_must_exist_and_be_regular(self) -> None:
         settings = self.settings()
         with self.assertRaisesRegex(TokenCrateError, "no cloud keys file at .*local/cloud-keys.env; write one"):
             session.cloud_keys_file(settings, self.scratch.project)
@@ -284,11 +260,6 @@ class CloudKeysFileTests(unittest.TestCase):
         settings.cloud_keys_file.write_text("OPENAI_API_KEY=sk\n")
         settings.cloud_keys_file.chmod(0o600)
         self.assertEqual(session.cloud_keys_file(settings, self.scratch.project), settings.cloud_keys_file)
-        odd = self.scratch.tmp / "a:b.env"
-        odd.write_text("")
-        odd.chmod(0o600)
-        with self.assertRaisesRegex(TokenCrateError, "contains ':' or ','"):
-            session.cloud_keys_file(self.settings(LLM_CLOUD_KEYS_FILE=str(odd)), self.scratch.project)
 
     def test_a_file_that_group_or_others_may_open_is_refused(self) -> None:
         # B-010: read or write by group or others; one line naming chmod 600.
@@ -356,11 +327,6 @@ class CloudKeysFileTests(unittest.TestCase):
         path.write_text("GIT_TOKEN_GITHUB_COM=dummy\n")
         path.chmod(0o600)
         self.assertEqual(session.git_tokens_file(settings, self.scratch.project), path)
-        odd = self.scratch.tmp / "a,b.env"
-        odd.write_text("")
-        odd.chmod(0o600)
-        with self.assertRaisesRegex(TokenCrateError, "the Git tokens file path contains ':' or ','"):
-            session.git_tokens_file(self.settings(LLM_GIT_TOKENS_FILE=str(odd)), self.scratch.project)
         for label, directory in (
             ("the project", self.scratch.project),
             ("the agents directory", self.scratch.storage / "agents"),
@@ -384,96 +350,384 @@ class CloudKeysFileTests(unittest.TestCase):
             )
 
 
-class LaunchTests(unittest.TestCase):
-    """The one pre-flight and the runs it allows, against a mocked engine;
-    `prepare` is the pre-flight proper and has its own tests."""
+class SessionTestCase(unittest.TestCase):
+    """A session planned and driven in this process, on a fake engine with a
+    running model server."""
+
+    PROFILE = "qwen3.8-27b-q4-mtp-2x128k"
+    NAME = "tokencrate-agent-x"
 
     def setUp(self) -> None:
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
-        self.settings = env.load(
-            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
-        )
-        self.engine = mock.MagicMock()
-        self.engine.name = "docker"
-        self.engine.settings = self.settings
-        self.engine.command.return_value.returncode = 0
-        llama_on_default_network(self.engine)
-        self.prepared = mock.patch("tokencrate.session.prepare", return_value=dict(PREPARED))
-        self.prepared.start()
-        self.addCleanup(self.prepared.stop)
+        self.scratch.render_fixture(self.PROFILE)
+        self.fake = FakeEngine(self.scratch)
+        self.configure()
         # Whether an image needs a build is tests/test_images.py's.
         building = mock.patch("tokencrate.images.build")
         self.building = building.start()
         self.addCleanup(building.stop)
-        # The sweep before each start has tests of its own (tests/test_stale.py),
-        # and so do the model services' findings (SessionProxyTests).
-        for patched in (mock.patch("tokencrate.stale.sweep"), mock.patch("tokencrate.agents.model_findings")):
-            patched.start()
-            self.addCleanup(patched.stop)
 
-    def run_arguments(self, index: int) -> tuple[str, ...]:
-        return self.engine.compose.call_args_list[index].args
+    def configure(self, **overrides: str) -> None:
+        values = {"LLM_DEFAULT_PROFILE": self.PROFILE, "FAKE_ENGINE_LLAMA_RUNNING": "true", **overrides}
+        self.engine = self.fake.engine(**values)
+        self.settings = self.engine.settings
+        self.configuration = profiles.load(self.settings.config_dir, 999999)
+        self.sessions = self.settings.build_dir / "sessions"
 
-    def in_session(self):
-        """The session network and proxy of every terminal start, which
-        SessionProxyTests take apart, as `Launch.session` yields them."""
-        return mock.patch.object(session.Launch, "session", return_value=contextlib.nullcontext(PROXY))
+    def plan(self, **options) -> tuple[session.Launch, str, str]:
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            launch = session.plan(
+                self.settings, self.engine, self.configuration, self.NAME, "", self.scratch.project, **options
+            )
+        return launch, out.getvalue(), err.getvalue()
 
-    def test_a_stopped_container_is_tried_again_while_the_provider_creates_it(self) -> None:
-        # The Compose client dies with the wrapper's exception; the container
-        # it started is stopped by name, tried again while the provider may
-        # still be creating it.
-        self.engine.command.side_effect = [mock.Mock(returncode=1), mock.Mock(returncode=0)]
-        with mock.patch("tokencrate.session.time.sleep") as sleep:
-            session.stop_container(self.engine, "tokencrate-agent-abc")
-        self.assertEqual(
-            [call.args for call in self.engine.command.call_args_list],
-            [("stop", "--time", "5", "tokencrate-agent-abc")] * 2,
-        )
-        sleep.assert_called_once()
+    @contextlib.contextmanager
+    def quiet(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            yield out, err
 
-    def test_an_interrupted_session_stops_its_named_container(self) -> None:
-        self.engine.compose.side_effect = KeyboardInterrupt()
-        with (
-            self.assertRaises(KeyboardInterrupt),
-            mock.patch.object(agents, "terminal_is_ours", return_value=True),
-            self.in_session(),
+    def write_keys(self, text: str, name: str = "keys.env") -> Path:
+        path = self.scratch.tmp / name
+        path.write_text(text)
+        path.chmod(0o600)
+        return path
+
+    def assert_ended(self) -> None:
+        """Nothing of a session is left; the model's server is untouched."""
+        self.assertEqual(set(self.fake.containers()), {"tokencrate-llama", "tokencrate-llama-publish"})
+        self.assertEqual(set(self.fake.volumes()), {"tokencrate-model"})
+        self.assertEqual(list(self.sessions.iterdir()) if self.sessions.exists() else [], [])
+
+
+class PlanTests(SessionTestCase):
+    def test_all_is_retired_for_every_start(self) -> None:
+        for egress in ("all", "all,pypi", "report,all"):
+            with self.subTest(egress=egress), self.assertRaisesRegex(TokenCrateError, "report is the widest mode"):
+                self.plan(egress=egress)
+
+    def test_only_a_start_with_a_route_out_has_a_proxy_log(self) -> None:
+        launch, _, _ = self.plan()
+        self.assertEqual((launch.session.access, launch.session.log), ("offline", None))
+        launch, _, _ = self.plan(egress="report")
+        home = agenthome.agent_home_name(self.scratch.project)
+        self.assertEqual(launch.session.log, self.settings.agents_dir / "egress" / home / "agent-x.jsonl")
+
+    def test_the_judge_belongs_to_a_session_that_asks_for_it_while_it_runs(self) -> None:
+        def judge(server: str = "true", features: str = "judge", **options) -> bool:
+            self.configure(LLM_JUDGE_SERVER=server)
+            return self.plan(feature_names=features, **options)[0].session.judge
+
+        self.assertFalse(judge(), "no judge container")
+        self.fake.add_role("judge")
+        self.assertTrue(judge())
+        self.assertTrue(judge(egress="pypi"))
+        self.assertFalse(judge(server="false"))
+        self.assertFalse(judge(features="coding"))
+        self.fake.end("tokencrate-judge")
+        self.assertFalse(judge(), "a judge container that ended")
+
+    def test_an_offline_session_needs_the_model_server(self) -> None:
+        # Without it a terminal session would reach nothing, so the refusal
+        # names the cloud provider's list.
+        self.configure(LLM_MODEL_SERVER="false")
+        refusal = "^an offline session reaches only the local model, .*--cloud <allowlist>"
+        with self.assertRaisesRegex(TokenCrateError, refusal):
+            self.plan()
+        with self.quiet(), self.assertRaisesRegex(TokenCrateError, refusal):
+            agents.agent_check(self.settings, self.engine, self.configuration, "")
+        self.assertEqual(self.fake.calls("run"), [])
+        launch, _, _ = self.plan(egress="anthropic")
+        self.assertEqual((launch.session.profile, launch.session.access), ("", "filtered"))
+        # A browser UI is a page even without a model.
+        launch, _, _ = self.plan(ui=features.load_ui(self.settings.root, "pi-web"))
+        self.assertEqual(launch.session.access, "offline")
+
+    def test_a_start_builds_the_images_it_runs(self) -> None:
+        ui = features.load_ui(self.settings.root, "pi-web")
+        node = images.node(self.settings)
+        for options, built, pulled in (
+            ({}, ["agent-pi"], False),
+            ({"egress": "pypi"}, ["agent-pi", "session-proxy"], False),
+            ({"egress": "report"}, ["agent-pi", "session-proxy"], False),
+            ({"ports": (publish.Port(5000, 5000),)}, ["agent-pi"], True),
+            ({"ui": ui}, ["agent-pi"], True),
         ):
-            agents.run_agent(
+            with self.subTest(options=options):
+                self.building.reset_mock()
+                launch, _, _ = self.plan(**options)
+                with mock.patch.object(self.engine, "pull") as pull:
+                    launch.build(self.engine)
+                names = [call.args[1].name for call in self.building.call_args_list]
+                self.assertEqual([name.removeprefix("tokencrate/").partition(":")[0] for name in names], built)
+                self.assertEqual(pull.call_args_list, [mock.call(node)] if pulled else [])
+
+    def test_cloud_needs_an_allowlist_and_names_the_lines_its_copy_holds(self) -> None:
+        dummy = "sk-dummy-not-a-key-51e0"
+        keys = self.write_keys(f"A_API_KEY=x\nANTHROPIC_API_KEY='{dummy}'\nOPENAI_API_KEY={dummy}\n")
+        self.configure(LLM_CLOUD_KEYS_FILE=str(keys))
+        with mock.patch.object(session, "cloud_keys_file") as checked:
+            with self.assertRaisesRegex(TokenCrateError, "^--cloud needs a route out: .*--cloud anthropic"):
+                self.plan(cloud=True)
+            checked.assert_not_called()
+
+        def names(egress: str) -> list[tuple[str, ...]]:
+            return [copy.names for copy in self.plan(cloud=True, egress=egress)[0].session.copies]
+
+        launch, out, err = self.plan(cloud=True, egress="anthropic")
+        self.assertEqual([copy.names for copy in launch.session.copies], [("ANTHROPIC_API_KEY",)])
+        self.assertIn(f"this session gets the lines ANTHROPIC_API_KEY of {keys}: prompts", err)
+        self.assertIn("every process in the session can read those keys.", err)
+        self.assertNotIn(dummy, out + err + str(launch))
+        # A feature brings its list's keys, as a list named itself does.
+        self.assertEqual(names("search,openai"), [("OPENAI_API_KEY",)])
+        # With every host reachable, every line.
+        self.assertEqual(names("report"), [("A_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")])
+        _, _, err = self.plan(cloud=True, egress="report")
+        self.assertIn(f"this session gets every line of {keys}", err)
+        self.assertNotIn("allowlist", err)
+        # A line the entrypoint could not read refuses the start before it,
+        # naming the line, never the value.
+        keys.write_text(f"ANTHROPIC_API_KEY={dummy}\r\n")
+        with self.assertRaises(TokenCrateError) as caught:
+            self.plan(cloud=True, egress="anthropic")
+        self.assertEqual(str(caught.exception), "the cloud keys file line 1 has a carriage return; use LF line endings")
+
+    def test_a_start_gets_the_git_tokens_of_the_hosts_it_reaches(self) -> None:
+        tokens = self.settings.git_tokens_file
+        tokens.parent.mkdir(parents=True, exist_ok=True)
+        tokens.write_text("GIT_TOKEN_GITHUB_COM=dummy\nGIT_TOKEN_GITLAB_COM=dummy\n")
+        tokens.chmod(0o600)
+        launch, _, err = self.plan(egress="github,pypi")
+        self.assertEqual([copy.names for copy in launch.session.copies], [("GIT_TOKEN_GITHUB_COM",)])
+        self.assertIn("this session gets the Git tokens GIT_TOKEN_GITHUB_COM for Git over HTTPS", err)
+        # No host with a line, or report mode: no copy.
+        for egress in ("pypi", "report,github"):
+            with self.subTest(egress=egress):
+                launch, _, err = self.plan(egress=egress)
+                self.assertEqual(launch.session.copies, ())
+                self.assertNotIn("Git tokens", err)
+        # A start that gets no token does not read the file.
+        tokens.write_text("not a token line\n")
+        self.assertEqual(self.plan(egress="report")[0].session.copies, ())
+        with self.assertRaisesRegex(TokenCrateError, "the Git tokens file line 1 is not NAME=value"):
+            self.plan(egress="github")
+        tokens.unlink()
+        self.assertEqual(self.plan(egress="github")[0].session.copies, ())
+
+
+class HelperTests(SessionTestCase):
+    """What a start creates beside the session's container, and that all of
+    it goes with the session, however it ends."""
+
+    def test_a_filtered_session_has_its_proxy_and_ports_while_it_runs(self) -> None:
+        dummy = "dummy-not-a-token-9c2a"
+        keys = self.write_keys(f"ANTHROPIC_API_KEY='{dummy}'\nOPENAI_API_KEY=other\n")
+        self.configure(LLM_CLOUD_KEYS_FILE=str(keys))
+        launch, _, _ = self.plan(egress="anthropic,pypi", cloud=True, ports=(publish.Port(5001, 5000),))
+        directory, private = self.sessions / "agent-x", self.sessions / "agent-x.private"
+        log = launch.session.log
+        with self.quiet() as (out, _), launch.helpers(self.engine):
+            self.assertEqual(
+                {name for name in self.fake.containers() if "agent-x" in name},
+                {"tokencrate-proxy-agent-x", "tokencrate-publish-agent-x"},
+            )
+            self.assertLessEqual(
+                {"tokencrate-agent-x-proxy", "tokencrate-agent-x-in"},
+                set(self.fake.volumes()),
+            )
+            self.assertIn("pypi.org files.pythonhosted.org", (directory / "session.conf").read_text())
+            # The copy holds the line with its quotes removed, as the
+            # entrypoint reads it, and nobody else may open it.
+            copy = private / "cloud-keys"
+            self.assertEqual(copy.read_text(), f"ANTHROPIC_API_KEY={dummy}\n")
+            for path, mode in ((copy, 0o600), (private, 0o700), (log, 0o600), (log.parent, 0o700)):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
+            self.assertEqual(stat.S_IMODE(log.parent.parent.stat().st_mode), 0o700)
+        self.assertIn(f"Egress allowlist (the proxy logs each request's host to {log}):", out.getvalue())
+        self.assertIn("  pypi: pypi.org, files.pythonhosted.org - downloads only", out.getvalue())
+        self.assertNotIn(dummy, out.getvalue() + str(self.fake.calls()))
+        self.assert_ended()
+        self.assertTrue(log.is_file(), "the log outlives its session")
+
+    def test_a_report_session_is_told_that_every_host_is_reachable(self) -> None:
+        launch, _, _ = self.plan(egress="report,pypi")
+        self.assertEqual((launch.session.access, launch.policy.grants), ("report", ()))
+        with self.quiet() as (_, err), launch.helpers(self.engine):
+            pass
+        self.assertIn("report mode: this session reaches every public host name through its proxy", err.getvalue())
+
+    def test_a_plain_offline_session_creates_nothing_and_takes_no_lock(self) -> None:
+        launch, _, _ = self.plan()
+        self.fake.forget_calls()
+        with mock.patch.object(self.engine, "lock") as lock, launch.helpers(self.engine):
+            self.assertEqual(self.fake.calls(), [])
+        lock.assert_not_called()
+        self.assert_ended()
+
+    def test_a_volume_marks_the_session_before_a_key_is_copied(self) -> None:
+        # A wrapper killed before the volume leaves no copy, and one killed
+        # after it a volume that the sweep finds.
+        keys = self.write_keys("ANTHROPIC_API_KEY=x\n")
+        self.configure(LLM_CLOUD_KEYS_FILE=str(keys))
+        launch, _, _ = self.plan(egress="anthropic", cloud=True)
+        private = self.sessions / "agent-x.private"
+        seen = []
+
+        def ensure(volume) -> None:
+            seen.append((volume.name, private.exists()))
+            raise KeyboardInterrupt
+
+        with (
+            mock.patch.object(self.engine, "ensure_volume", side_effect=ensure),
+            self.assertRaises(KeyboardInterrupt),
+            launch.helpers(self.engine),
+        ):
+            self.fail("the block ran")
+        self.assertEqual(seen, [("tokencrate-agent-x-proxy", False)])
+
+    def test_a_helper_that_does_not_start_ends_the_session(self) -> None:
+        for change, message in (
+            ({"FAKE_ENGINE_FAIL": "run .*--name tokencrate-proxy-"}, "docker run failed: .*the test makes this call"),
+            (
+                {"FAKE_ENGINE_STATE": "exited", "FAKE_ENGINE_LOGS": "no such file"},
+                "the container tokencrate-proxy-agent-x is exited before it was ready. .*:\nno such file",
+            ),
+        ):
+            with self.subTest(change=change):
+                launch, _, _ = self.plan(egress="pypi")
+                self.settings.environ.update(change)
+                with (
+                    self.quiet(),
+                    self.assertRaisesRegex(TokenCrateError, message),
+                    launch.helpers(self.engine),
+                ):
+                    self.fail("the block ran")
+                for name in change:
+                    del self.settings.environ[name]
+                self.assert_ended()
+
+    def test_a_helper_that_ended_during_the_session_is_reported(self) -> None:
+        launch, _, _ = self.plan(egress="pypi")
+        with self.quiet() as (_, err), launch.helpers(self.engine):
+            pass
+        self.assertEqual(err.getvalue(), "")
+        self.settings.environ["FAKE_ENGINE_LOGS"] = "TokenCrate proxy: ready\nSquid is gone"
+        with self.quiet() as (_, err), launch.helpers(self.engine):
+            self.fake.end("tokencrate-proxy-agent-x")
+        self.assertIn("tokencrate-proxy-agent-x ended while the session ran: ", err.getvalue())
+        self.assertIn("Squid is gone", err.getvalue())
+        self.assert_ended()
+
+    def test_the_agent_goes_before_its_proxy(self) -> None:
+        # The proxy then logs the tunnels the agent still had open.
+        launch, _, _ = self.plan(egress="pypi", ports=(publish.Port(5001, 5000),))
+        with self.quiet(), self.engine.lock():
+            launch.start_helpers(self.engine)
+        labels = {f"io.tokencrate.{key}": value for key, value in (("project", "tokencrate"), ("role", "agent"))}
+        self.fake.add_container(self.NAME, {**labels, "io.tokencrate.session": "agent-x"})
+        self.fake.forget_calls()
+        session.end_session(self.engine, "agent-x")
+        removed = [call[-1] for call in self.fake.calls("rm")]
+        self.assertEqual(removed[0], f"id-{self.NAME}")
+        self.assertEqual(set(removed[1:]), {"id-tokencrate-proxy-agent-x", "id-tokencrate-publish-agent-x"})
+        self.assert_ended()
+
+    def test_every_step_of_the_end_runs_and_the_first_failure_is_raised(self) -> None:
+        launch, _, _ = self.plan(egress="pypi", ports=(publish.Port(5001, 5000),))
+
+        def run(block) -> None:
+            with self.quiet() as (_, err), launch.helpers(self.engine):
+                self.settings.environ["FAKE_ENGINE_FAIL"] = "^stop .*(proxy|publish)-agent-x"
+                block()
+            self.fail(err.getvalue())
+
+        with self.assertRaisesRegex(TokenCrateError, "^docker stop failed: .*; bash bin/tokencrate down removes what"):
+            run(lambda: None)
+        self.assertFalse((self.sessions / "agent-x").exists())
+        self.assertEqual(len([call for call in self.fake.calls("volume", "rm")]), 1)
+        del self.settings.environ["FAKE_ENGINE_FAIL"]
+        session.end_session(self.engine, "agent-x")
+        self.assert_ended()
+        # During an unwind, the failure that ended the session is raised.
+        with self.assertRaises(KeyboardInterrupt):
+            run(mock.Mock(side_effect=KeyboardInterrupt))
+
+    def test_a_second_interrupt_cannot_cut_the_end_short(self) -> None:
+        launch, _, _ = self.plan(egress="pypi")
+        during = []
+        command = self.engine.command
+
+        def watched(*arguments: str, **options):
+            during.append((arguments[0], signal.getsignal(signal.SIGINT)))
+            return command(*arguments, **options)
+
+        before = signal.getsignal(signal.SIGINT)
+        with self.quiet(), self.assertRaises(KeyboardInterrupt), launch.helpers(self.engine):
+            self.engine.command = watched
+            raise KeyboardInterrupt
+        self.assertIn(("stop", signal.SIG_IGN), during)
+        self.assertEqual({handler for _, handler in during}, {signal.SIG_IGN})
+        self.assertIs(signal.getsignal(signal.SIGINT), before)
+        self.assert_ended()
+
+
+class RunTests(SessionTestCase):
+    """`agent` and `smoke --agent`, whose container `Engine.attach` runs in
+    the foreground; a test puts its own function there."""
+
+    def run_agent(self, attach, *, egress: str = "", arguments: tuple[str, ...] = (), **options) -> int:
+        with mock.patch.object(self.engine, "attach", side_effect=attach) as self.attached:
+            return agents.run_agent(
                 self.settings,
                 self.engine,
-                None,
+                self.configuration,
                 "pi",
                 profile="",
                 project_dir=str(self.scratch.project),
-                egress="",
-                arguments=["-p", "hi"],
+                egress=egress,
+                arguments=list(arguments),
+                **options,
             )
-        [run] = self.engine.compose.call_args_list
-        self.assertEqual(built_names(self.building), ["agent-pi", "session-proxy"])
-        name = run.args[run.args.index("--name") + 1]
-        self.assertRegex(name, r"^tokencrate-agent-[0-9a-f]{12}$")
-        self.assertEqual(run.args, ("run", "--rm", "--name", name, "agent-pi", "pi", "-p", "hi"))
-        # Offline too, the session sits on its own network beside its relay.
-        self.assertEqual(
-            run.kwargs,
-            {
-                "compose_profiles": ("agent-pi",),
-                "overlays": ("agent-session", "agent-llama"),
-                "render_node": "",
-                "check": False,
-                "stdin": None,
-                **PREPARED,
-                "TOKENCRATE_SESSION_NETWORK": PROXY.network_name,
-                "TOKENCRATE_LLAMA_ADDRESS": PROXY.address,
-            },
-        )
-        self.engine.command.assert_called_once_with("stop", "--time", "5", name, capture=True, check=False)
-        # Neither the pre-flight nor the session holds the stack lock.
-        self.engine.lock.assert_not_called()
 
-    def test_a_session_with_a_forward_proxy_prints_its_egress_on_stderr_when_it_ends(self) -> None:
+    def test_an_offline_session_is_one_container_with_the_agents_status(self) -> None:
+        with self.quiet(), mock.patch.object(self.engine, "lock") as lock:
+            self.assertEqual(self.run_agent(lambda *_, **__: 3, arguments=("-p", "hi")), 3)
+        (container,), options = self.attached.call_args
+        self.assertRegex(container.name, "^tokencrate-agent-[0-9a-f]{12}$")
+        self.assertEqual((container.command, container.network), (("pi", "-p", "hi"), "none"))
+        self.assertEqual(options, {"tty": False})
+        self.assertEqual(self.fake.calls("run"), [])
+        lock.assert_not_called()
+
+    def test_a_session_does_not_mount_a_volume_that_is_not_this_projects(self) -> None:
+        attach = self.engine.attach
+
+        def foreign(*arguments, **options) -> int:
+            # A `down` elsewhere removed the model's, and something else made
+            # one of the same name.
+            self.fake.add_volume("tokencrate-model")
+            return attach(*arguments, **options)
+
+        with self.quiet(), self.assertRaisesRegex(TokenCrateError, "the volume tokencrate-model is gone; run: .* up$"):
+            self.run_agent(foreign)
+        self.assertEqual(self.fake.calls("run"), [])
+
+    def test_a_terminal_reaches_the_container_only_when_it_is_ours(self) -> None:
+        for ours in (True, False):
+            with self.quiet(), mock.patch.object(agents, "terminal_is_ours", return_value=ours):
+                self.run_agent(lambda *_, **__: 0)
+            self.assertEqual(self.attached.call_args.kwargs, {"tty": ours})
+
+    def test_an_older_stack_is_refused_before_anything_starts(self) -> None:
+        self.fake.add_container("tokencrate-llama-1", {"com.docker.compose.project": "tokencrate"})
+        with self.assertRaisesRegex(TokenCrateError, "older TokenCrate version are present; run: .* up$"):
+            self.run_agent(lambda *_, **__: 0)
+        with self.assertRaisesRegex(TokenCrateError, "older TokenCrate version are present; run: .* up$"):
+            agents.agent_check(self.settings, self.engine, self.configuration, "")
+        self.assertEqual(self.fake.calls("run"), [])
+
+    def test_a_session_with_a_route_out_prints_its_egress_on_stderr_when_it_ends(self) -> None:
         project = session.resolve_project_directory(self.settings, str(self.scratch.project))
         log = self.settings.agents_dir / "egress" / agenthome.agent_home_name(project) / "agent-000000000000.jsonl"
         log.parent.mkdir(parents=True)
@@ -486,63 +740,27 @@ class LaunchTests(unittest.TestCase):
         # A start of the same name appends: its earlier lines are not this session's.
         log.write_text(request("earlier.example", "TCP_TUNNEL"), encoding="utf-8")
 
-        def compose(*args: str, **_kwargs: object) -> mock.Mock:
-            if args[0] == "run":
-                with log.open("a", encoding="utf-8") as handle:
-                    handle.write(request("example.com", "TCP_TUNNEL") + request("localtest.me", "TCP_DENIED"))
-            return mock.Mock(returncode=3)
+        def attach(*_args, **_options) -> int:
+            with log.open("a", encoding="utf-8") as handle:
+                handle.write(request("example.com", "TCP_TUNNEL") + request("localtest.me", "TCP_DENIED"))
+            return 3
 
-        self.engine.compose.side_effect = compose
-        with (
-            contextlib.redirect_stdout(io.StringIO()) as stdout,
-            contextlib.redirect_stderr(io.StringIO()) as stderr,
-            mock.patch.object(agents.secrets, "token_hex", return_value="000000000000"),
-            mock.patch.object(agents, "terminal_is_ours", return_value=False),
-            self.in_session(),
-        ):
-            status = agents.run_agent(
-                self.settings,
-                self.engine,
-                None,
-                "pi",
-                profile="",
-                project_dir=str(self.scratch.project),
-                egress="report",
-                arguments=["--mode", "rpc"],
-            )
-        # The agent's status, and its stdout untouched.
-        self.assertEqual((status, stdout.getvalue()), (3, ""))
-        text = stderr.getvalue()
+        with self.quiet() as (_, err), mock.patch.object(agents.secrets, "token_hex", return_value="000000000000"):
+            status = self.run_agent(attach, egress="report")
+        self.assertEqual(status, 3)
         self.assertIn(
             "TokenCrate: this session's egress through its proxy, 3.0 kB sent and 5.0 kB received:\n"
             "  reached 1 host:\n    example.com  4.0 kB\n"
             f"  refused 1 host, 1 request:\n    localtest.me  1 request\n  log: {log}\n",
-            text,
+            err.getvalue(),
         )
-        self.assertNotIn("earlier.example", text)
+        self.assertNotIn("earlier.example", err.getvalue())
         # A log that went away is one line naming it, and the status stays.
-        log.unlink()
-        with (
-            contextlib.redirect_stderr(io.StringIO()) as stderr,
-            mock.patch.object(agents.secrets, "token_hex", return_value="000000000000"),
-            mock.patch.object(agents, "terminal_is_ours", return_value=False),
-            mock.patch.object(agents, "log_size", return_value=0),
-            mock.patch.object(session.Launch, "session", return_value=contextlib.nullcontext(PROXY)),
-        ):
-            self.engine.compose.side_effect = lambda *args, **_: mock.Mock(returncode=0)
-            status = agents.run_agent(
-                self.settings,
-                self.engine,
-                None,
-                "pi",
-                profile="",
-                project_dir=str(self.scratch.project),
-                egress="report",
-                arguments=[],
-            )
+        with self.quiet() as (_, err), mock.patch.object(agents.secrets, "token_hex", return_value="000000000000"):
+            status = self.run_agent(lambda *_, **__: log.unlink() or 0, egress="report")
         self.assertEqual(status, 0)
         self.assertEqual(
-            stderr.getvalue().splitlines()[-1], f"TokenCrate: this session's proxy log could not be read: {log}"
+            err.getvalue().splitlines()[-1], f"TokenCrate: this session's proxy log could not be read: {log}"
         )
 
     def test_a_replaced_log_is_read_whole_and_a_second_interrupt_keeps_the_status(self) -> None:
@@ -561,128 +779,74 @@ class LaunchTests(unittest.TestCase):
         ):
             agents.egress_summary(self.settings, log, 0)
 
-    def test_only_a_start_with_a_forward_proxy_has_a_proxy_log(self) -> None:
-        with contextlib.redirect_stderr(io.StringIO()):
-            offline = session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project)
-            report = session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project, egress="report")
-        self.assertIsNone(offline.log("tokencrate-agent-000000000000"))
-        self.assertEqual(report.log("tokencrate-agent-000000000000"), report.logs / "agent-000000000000.jsonl")
-
     def test_a_session_whose_proxy_did_not_start_prints_no_egress(self) -> None:
-        failed = mock.MagicMock()
-        failed.__enter__.side_effect = TokenCrateError("the session proxy did not listen")
-        with (
-            contextlib.redirect_stderr(io.StringIO()) as stderr,
-            mock.patch.object(session.Launch, "session", return_value=failed),
-            self.assertRaisesRegex(TokenCrateError, "did not listen"),
-        ):
-            agents.run_agent(
-                self.settings,
-                self.engine,
-                None,
-                "pi",
-                profile="",
-                project_dir=str(self.scratch.project),
-                egress="report",
-                arguments=[],
-            )
-        self.assertNotIn("egress", stderr.getvalue())
+        self.settings.environ["FAKE_ENGINE_FAIL"] = "--name tokencrate-proxy-"
+        with self.quiet() as (_, err), self.assertRaisesRegex(TokenCrateError, "docker run failed"):
+            self.run_agent(lambda *_, **__: 0, egress="report")
+        self.assertNotIn("this session's egress", err.getvalue())
 
-    def test_the_check_names_its_container_and_removes_its_scratch_after_the_stop(self) -> None:
-        order: list[str] = []
-        self.engine.compose.side_effect = KeyboardInterrupt()
-        self.engine.command.side_effect = lambda *args, **kwargs: order.append(args[0]) or mock.Mock(returncode=0)
-        with (
-            mock.patch.object(agents.shutil, "rmtree", side_effect=lambda *a, **k: order.append("rmtree")) as rmtree,
-            self.assertRaises(KeyboardInterrupt),
-            self.in_session(),
-        ):
-            agents.agent_check(self.settings, self.engine, None, "pi", "", ui_targets="tokencrate-ui-x:8504")
-        # The scratch project, then a session proxy's log of it.
-        self.assertEqual(order, ["stop", "rmtree", "rmtree"])
-        scratch = Path(rmtree.call_args_list[0].args[0])
-        self.assertTrue(str(scratch.name).startswith("tokencrate-agent-check-"))
-        self.assertEqual(rmtree.call_args_list[1].args[0].parent, self.settings.agents_dir / "egress")
-        shutil.rmtree(scratch, ignore_errors=True)
-        [run] = self.engine.compose.call_args_list
-        name = run.args[run.args.index("--name") + 1]
-        self.assertRegex(name, r"^tokencrate-agent-check-[0-9a-f]{12}$")
-        self.assertEqual(run.args[:4], ("run", "--rm", "--no-deps", "-T"))
-        self.assertIn("TOKENCRATE_UI_TARGETS=tokencrate-ui-x:8504", run.args)
-        self.assertIn(f"TOKENCRATE_AGENTS_GATEWAY={PROXY.gateway}", run.args)
-        self.assertEqual(run.args[-2:], ("agent-pi", "/usr/local/bin/tokencrate-agent-check"))
-        self.assertEqual(run.kwargs["check"], False)
-        self.engine.lock.assert_called_once_with("smoke --agent")
+    def check(self, attach, **options) -> int:
+        with mock.patch.object(self.engine, "attach", side_effect=attach) as self.attached:
+            return agents.agent_check(self.settings, self.engine, self.configuration, "", **options)
 
-    def test_cloud_mounts_the_keys_on_every_run(self) -> None:
-        keys = self.scratch.tmp / "keys.env"
-        keys.write_text("A_API_KEY=x\n")
-        keys.chmod(0o600)
-        settings = env.load(
-            self.scratch.root,
-            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_CLOUD_KEYS_FILE=str(keys)),
-        )
-        with contextlib.redirect_stderr(io.StringIO()) as stderr:
-            launch = session.plan(
-                settings, self.engine, None, "pi", "", self.scratch.project, egress="report", cloud=True
-            )
-        self.assertEqual(launch.access, "report")
-        self.assertEqual(launch.keys, keys)
-        self.assertEqual([(copy.filename, copy.names) for copy in launch.copies], [("cloud-keys", ("A_API_KEY",))])
-        self.assertIn(f"this session gets every line of {keys}", stderr.getvalue())
-        launch.run(self.engine, "tokencrate-agent-000000000000", "-e", "X=1", detach=True, proxy=PROXY)
-        private = keyfiles.private_directory(
-            session.session_names(settings.build_dir, "tokencrate-agent-000000000000").directory
-        )
+    def test_the_check_runs_its_script_and_removes_its_scratch_after_the_container(self) -> None:
+        seen = []
+
+        def attach(container, **_options) -> int:
+            seen.append(container)
+            self.assertTrue(Path(container.workdir).is_dir())
+            raise KeyboardInterrupt
+
+        with self.quiet(), self.assertRaises(KeyboardInterrupt):
+            self.check(attach, egress="pypi")
+        [container] = seen
+        self.assertRegex(container.name, "^tokencrate-agent-check-[0-9a-f]{12}$")
+        self.assertEqual(container.command, ("/usr/local/bin/tokencrate-agent-check",))
+        environment = dict(container.environment)
+        self.assertEqual(environment["TOKENCRATE_CHECK_ACCESS"], "filtered")
+        self.assertIn("ok|llama has no network", environment["TOKENCRATE_HOST_FINDINGS"])
+        self.assertRegex(container.workdir, "/tokencrate-agent-check-[^/]+/project$")
+        self.assertFalse(Path(container.workdir).parent.exists())
+        # The proxy's log is of the scratch project, and goes with it.
+        self.assertEqual(list((self.settings.agents_dir / "egress").iterdir()), [])
+        self.assert_ended()
+
+    def test_a_port_the_host_did_not_reach_fails_the_check(self) -> None:
+        port = publish.Port(free_port(), 5000)
+        with self.quiet() as (out, _):
+            self.assertEqual(self.check(lambda *_, **__: 0, ports=(port,)), 1)
+        self.assertIn(f"[fail] the host did not reach session port 5000 at 127.0.0.1:{port.host}", out.getvalue())
+        self.assertIn(f"[ok] the engine publishes host port {port.host} on 127.0.0.1 alone", out.getvalue())
+        with self.quiet():
+            self.assertEqual(self.check(lambda *_, **__: 4, ports=(port,)), 4)
+
+    def test_the_check_judges_whether_the_model_services_can_download(self) -> None:
+        # llama-server downloads a request's image URLs itself. Only no
+        # network and getent's "not found" (2) pass; a probe that could not
+        # run fails.
+        self.fake.add_role("judge")
         self.assertEqual(
-            self.run_arguments(0),
-            (
-                "run",
-                "--detach",
-                "-T",
-                "-e",
-                "X=1",
-                "--name",
-                "tokencrate-agent-000000000000",
-                "-e",
-                "TOKENCRATE_CLOUD=1",
-                "-e",
-                "TOKENCRATE_EGRESS_REPORT=1",
-                "-v",
-                f"{private}/cloud-keys:{session.KEYS_MOUNT_TARGET}:ro",
-                "agent-pi",
-            ),
+            agents.model_findings(self.engine).split(";"),
+            [
+                "ok|llama has no network",
+                "ok|llama resolves no public name (example.com)",
+                "ok|judge has no network",
+                "ok|judge resolves no public name (example.com)",
+            ],
         )
-        self.assertEqual(
-            self.engine.compose.call_args.kwargs["overlays"],
-            ("agent-session", "agent-filtered", "agent-llama"),
-        )
-        self.assertEqual(self.engine.compose.call_args.kwargs["check"], True)
-
-    def test_all_is_retired_for_every_start(self) -> None:
-        for egress in ("all", "all,pypi", "report,all"):
-            with self.subTest(egress=egress), self.assertRaisesRegex(TokenCrateError, "report is the widest mode"):
-                session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project, egress=egress)
-
-    def test_a_route_out_without_an_address_for_the_model_server_is_refused(self) -> None:
-        for address in ("", "llama", "fe80::1"):
-            with self.subTest(address=address):
-                self.engine.network_address.side_effect = None
-                self.engine.network_address.return_value = address
-                with (
-                    contextlib.redirect_stderr(io.StringIO()),
-                    self.assertRaisesRegex(TokenCrateError, "llama service has no IPv4 address on the default"),
-                ):
-                    session.plan(self.settings, self.engine, None, "pi", "", self.scratch.project, egress="report")
-
-    def test_without_a_model_server_a_relay_asks_for_no_llama_address(self) -> None:
-        settings = env.load(self.scratch.root, self.scratch.environment(LLM_MODEL_SERVER="false"))
-        with contextlib.redirect_stderr(io.StringIO()):
-            launch = session.plan(settings, self.engine, None, "pi", "", self.scratch.project, egress="report")
-        launch.run(self.engine, "tokencrate-agent-000000000000", proxy=PROXY)
-        self.engine.running_llama_id.assert_not_called()
-        self.assertEqual(launch.relays, ())
-        self.assertEqual(self.engine.compose.call_args.kwargs["overlays"], ("agent-session", "agent-filtered"))
+        llama = {"Id": "llama-id", "HostConfig": {"NetworkMode": "bridge"}, "State": {"Status": "running"}}
+        for status, finding in (
+            (0, "fail|llama resolves a public name (example.com), so it can download image URLs"),
+            (126, "fail|llama: the resolver check did not run (getent exited 126)"),
+        ):
+            engine = mock.Mock()
+            engine.container.side_effect = {"llama": llama}.get
+            engine.command.return_value.returncode = status
+            self.assertEqual(agents.model_findings(engine).split(";"), ["fail|llama has the network bridge", finding])
+            self.assertEqual(engine.command.call_args.args, ("exec", "llama-id", "getent", "hosts", "example.com"))
+        # Without a model service there is nothing to judge.
+        engine.container.side_effect = {}.get
+        self.assertEqual(agents.model_findings(engine), "")
 
     def test_the_terminal_is_ours_only_in_the_foreground_of_a_terminal(self) -> None:
         with mock.patch.object(sys, "stdin") as stdin, mock.patch.object(sys, "stdout") as stdout:
@@ -699,13 +863,67 @@ class LaunchTests(unittest.TestCase):
                 self.assertFalse(agents.terminal_is_ours())
 
 
-class RenderNodeTests(unittest.TestCase):
+class MemorySessionTests(SessionTestCase):
+    """`agent pi --memory`: the store and the refusals."""
+
+    def test_project_memory_is_a_store_in_the_projects_home(self) -> None:
+        launch, _, err = self.plan(memory="project", feature_names="memory")
+        store = launch.session.home / agenthome.MEMORY_DIRECTORY
+        self.assertEqual(launch.session.memory, store)
+        self.assertEqual(stat.S_IMODE(store.stat().st_mode), 0o700)
+        self.assertEqual(err, "")
+        container = services.agent(self.engine.host, self.settings, launch.session)
+        target = f"{services.HOME}/{agenthome.MEMORY_DIRECTORY}"
+        self.assertIn(services.Mount(str(store), target, read_only=False), container.mounts)
+
+    def test_global_memory_is_one_store_for_every_project(self) -> None:
+        launch, _, _ = self.plan(memory="global", feature_names="memory")
+        store = self.settings.agents_dir / "pi" / agenthome.GLOBAL_MEMORY
+        self.assertEqual(launch.session.memory, store)
+        self.assertEqual(stat.S_IMODE(store.stat().st_mode), 0o700)
+
+    def test_a_cloud_session_is_told_where_the_store_goes(self) -> None:
+        self.configure(LLM_CLOUD_KEYS_FILE=str(self.write_keys("A_API_KEY=x\n")))
+        _, _, err = self.plan(memory="global", feature_names="memory", egress="report", cloud=True)
+        self.assertIn("the notes the global memory puts in a prompt go to the cloud model", err)
+
+    def test_a_session_with_a_route_out_is_warned_about_the_global_store(self) -> None:
+        warning = "the global memory store holds every project's notes, and this session has a route out"
+        for memory, egress, expected in (
+            ("global", "report", True),
+            ("global", "", False),
+            ("project", "report", False),
+        ):
+            with self.subTest(memory=memory, egress=egress):
+                _, _, err = self.plan(memory=memory, feature_names="memory", egress=egress)
+                self.assertEqual(warning in err, expected, err)
+
+    def test_refusals_come_before_the_pre_flight(self) -> None:
+        with mock.patch.object(session, "require_session_ready") as ready:
+            with self.assertRaisesRegex(TokenCrateError, "^--memory needs the memory feature"):
+                self.plan(feature_names="coding", memory="project")
+            with self.assertRaisesRegex(TokenCrateError, "^unknown feature: hindsight"):
+                self.plan(feature_names="hindsight", memory="project")
+            ready.assert_not_called()
+        # A linked store is refused like a linked home.
+        store = session.agent_home_directory(self.settings, "pi", self.scratch.project) / agenthome.MEMORY_DIRECTORY
+        store.parent.mkdir(parents=True)
+        store.symlink_to(self.scratch.tmp)
+        with self.assertRaisesRegex(TokenCrateError, "is a symbolic link"):
+            self.plan(feature_names="memory", memory="project")
+
+    def test_the_cli_takes_a_scope(self) -> None:
+        project = str(self.scratch.project)
+        refused = self.scratch.run("agent", "pi", "--dir", project, "--memory", "everything")
+        self.assertIn("--memory requires project or global", refused.stderr)
+
+
+class RenderNodeTests(SessionTestCase):
     """The render node a feature asks for, found in a fake sysfs tree; a
     link to /dev/null (1:3) stands in for a device node."""
 
     def setUp(self) -> None:
-        self.scratch = Scratch()
-        self.addCleanup(self.scratch.close)
+        super().setUp()
         self.drm = self.scratch.tmp / "drm"
         self.dri = self.scratch.tmp / "dri"
         self.dri.mkdir()
@@ -813,232 +1031,37 @@ class RenderNodeTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, r"^igpu: .*renderD128/dev names no device number"):
             self.find(self.igpu)
 
-    def test_the_plan_refuses_before_the_pre_flight_and_runs_with_the_node(self) -> None:
-        settings = env.load(
-            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
-        )
-        engine = mock.MagicMock()
-        engine.command.return_value.returncode = 0
-        llama_on_default_network(engine)
-        with mock.patch("tokencrate.session.prepare", return_value={}) as prepare:
-            refused = TokenCrateError("igpu needs a render node")
-            with (
-                mock.patch("tokencrate.session.render_node", side_effect=refused),
-                self.assertRaises(TokenCrateError),
-            ):
-                session.plan(settings, engine, None, "pi", "", self.scratch.project, feature_names="igpu")
-            prepare.assert_not_called()
-            with (
-                mock.patch("tokencrate.session.render_node", return_value="/dev/dri/renderD128") as found,
-                contextlib.redirect_stdout(io.StringIO()) as stdout,
-                contextlib.redirect_stderr(io.StringIO()) as stderr,
-            ):
-                launch = session.plan(settings, engine, None, "pi", "", self.scratch.project, feature_names="igpu")
+    def test_the_plan_refuses_before_the_pre_flight_and_passes_the_node(self) -> None:
+        with (
+            mock.patch.object(session, "require_session_ready") as ready,
+            mock.patch.object(session, "render_node", side_effect=TokenCrateError("igpu needs a render node")),
+            self.assertRaises(TokenCrateError),
+        ):
+            self.plan(feature_names="igpu")
+        ready.assert_not_called()
+        with mock.patch.object(session, "render_node", return_value="/dev/dri/renderD128") as found:
+            launch, out, err = self.plan(feature_names="igpu")
             self.assertEqual([entry.name for entry in found.call_args.args[0]], ["display", "igpu"])
-            self.assertIn("GPU render node: /dev/dri/renderD128, passed to the agent container.", stdout.getvalue())
-            launch.run(engine, "tokencrate-agent-000000000000", proxy=PROXY)
-            self.assertEqual(engine.compose.call_args.kwargs["render_node"], "/dev/dri/renderD128")
+            self.assertIn("GPU render node: /dev/dri/renderD128, passed to the agent container.", out)
+            self.assertEqual(launch.session.render_node, "/dev/dri/renderD128")
             # A model service on the same GPU is a warning, not a refusal.
-            self.assertNotIn("shares the AMD GPU", stderr.getvalue())
-            settings = env.load(
-                self.scratch.root,
-                self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_DEVICE="amd"),
-            )
-            with (
-                mock.patch("tokencrate.session.render_node", return_value="/dev/dri/renderD128"),
-                contextlib.redirect_stdout(io.StringIO()),
-                contextlib.redirect_stderr(io.StringIO()) as stderr,
-            ):
-                session.plan(settings, engine, None, "pi", "", self.scratch.project, feature_names="igpu")
-            self.assertIn(
-                "TokenCrate: igpu shares the AMD GPU with a model service on amd: rendering and the model slow each "
-                "other, and the model's memory (GTT on an integrated GPU) leaves less for rendering.\n",
-                stderr.getvalue(),
-            )
-            # No feature selected, so nothing asks.
-            with mock.patch("tokencrate.session.render_node", return_value="") as found:
-                launch = session.plan(settings, engine, None, "pi", "", self.scratch.project, feature_names="")
-            found.assert_called_once_with([])
-            self.assertEqual(launch.render_node, "")
-
-
-class JudgeAddressTests(unittest.TestCase):
-    """A terminal start with a session proxy has the judge relayed at its
-    forwarder's address on the default network, never by name, and only
-    while the judge runs; against a mocked engine, with the pre-flight
-    proper mocked as in LaunchTests. The judge and its forwarder share one
-    mocked ID."""
-
-    def setUp(self) -> None:
-        self.scratch = Scratch()
-        self.addCleanup(self.scratch.close)
-        self.engine = mock.MagicMock()
-        self.engine.container_ids.return_value = ["judge-id"]
-        self.engine.network_address.return_value = "10.89.0.4"
-        llama_on_default_network(self.engine)
-        prepared = mock.patch("tokencrate.session.prepare", return_value={})
-        prepared.start()
-        self.addCleanup(prepared.stop)
-
-    def judge_relays(self, *, server: str = "true", features: str = "judge", **options) -> list:
-        settings = env.load(
-            self.scratch.root,
-            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_JUDGE_SERVER=server),
+            self.assertNotIn("shares the AMD GPU", err)
+            self.configure(LLM_DEVICE="amd")
+            _, _, err = self.plan(feature_names="igpu")
+        self.assertIn(
+            "TokenCrate: igpu shares the AMD GPU with a model service on amd: rendering and the model slow each "
+            "other, and the model's memory (GTT on an integrated GPU) leaves less for rendering.\n",
+            err,
         )
-        options.setdefault("egress", "report")
-        with contextlib.redirect_stderr(io.StringIO()):
-            launch = session.plan(
-                settings, self.engine, None, "pi", "", self.scratch.project, feature_names=features, **options
-            )
-        return [relay for relay in launch.relays if relay.name == "judge"]
-
-    def test_a_proxied_start_relays_the_judge_at_its_forwarders_address(self) -> None:
-        self.assertEqual(self.judge_relays(), [session.allowlists.Relay("judge", 8081, "10.89.0.4", 8080)])
-        self.assertEqual(judge_lookups(self.engine), [mock.call("judge"), mock.call("judge-forward")])
-        self.assertEqual(other_addresses(self.engine), [mock.call("judge-id", "default")])
-        # A browser UI keeps the judge by name on `ui`: no relay.
-        self.engine.reset_mock()
-        ui = mock.Mock(ui=mock.Mock(state=".ui-state"), render_node="")
-        ui.name = "pi-web"
-        self.assertEqual(self.judge_relays(ui=ui), [])
-        self.assertEqual(judge_lookups(self.engine), [])
-
-    def test_an_offline_relay_sends_to_the_judge_by_name_while_it_runs_on_agents(self) -> None:
-        # On `agents` only the engine's resolver answers the name.
-        self.assertEqual(self.judge_relays(egress=""), [session.allowlists.Relay("judge", 8081, "judge", 8080)])
-        self.assertEqual(judge_lookups(self.engine), [mock.call("judge")])
-        self.assertEqual(self.engine.network_address.call_args, mock.call("judge-id", "agents"))
-
-    def test_without_a_running_judge_no_judge_is_relayed(self) -> None:
-        for change, expected_engine_call in (
-            ({"server": "false"}, False),
-            ({"features": "coding"}, False),
-            ({}, True),
-        ):
-            with self.subTest(change=change):
-                self.engine.reset_mock()
-                if expected_engine_call:
-                    self.engine.container_ids.return_value = []
-                self.assertEqual(self.judge_relays(**change), [])
-                self.assertEqual(bool(judge_lookups(self.engine)), expected_engine_call)
-
-    def test_only_an_ipv4_address_is_relayed(self) -> None:
-        for address in ("", "judge", "judge.lan", "fe80::1", "10.89.0.4:8080", "10.89.0.256"):
-            with self.subTest(address=address):
-                self.engine.network_address.return_value = address
-                self.assertEqual(self.judge_relays(), [])
-        self.engine.container_ids.return_value = ["one", "two"]
-        self.engine.network_address.return_value = "10.89.0.4"
-        self.assertEqual(self.judge_relays(), [], "two running judges give no single address")
-
-
-class MemorySessionTests(unittest.TestCase):
-    """`agent pi --memory`: the store's bind and the refusals, against a
-    mocked engine (the pre-flight proper is mocked as in LaunchTests)."""
-
-    PROFILE = "qwen3.8-27b-q4-mtp-2x128k"
-
-    def setUp(self) -> None:
-        self.scratch = Scratch()
-        self.addCleanup(self.scratch.close)
-        self.engine = mock.MagicMock()
-        self.engine.command.return_value.returncode = 0
-        llama_on_default_network(self.engine)
-        prepared = mock.patch("tokencrate.session.prepare", return_value={})
-        prepared.start()
-        self.addCleanup(prepared.stop)
-
-    def plan(self, scope: str, features: str = "memory", **options):
-        settings = env.load(
-            self.scratch.root,
-            self.scratch.environment(LLM_DEFAULT_PROFILE=self.PROFILE, **options.pop("env", {})),
-        )
-        with contextlib.redirect_stderr(io.StringIO()) as stderr:
-            launch = session.plan(
-                settings,
-                self.engine,
-                None,
-                "pi",
-                "",
-                self.scratch.project,
-                feature_names=features,
-                memory=scope,
-                **options,
-            )
-        launch.run(self.engine, "tokencrate-agent-000000000000", proxy=PROXY if launch.proxied else None)
-        return settings, launch, self.engine.compose.call_args.args, stderr.getvalue()
-
-    def test_project_memory_binds_the_homes_store_and_nothing_else(self) -> None:
-        _settings, launch, run, stderr = self.plan("project")
-        store = launch.home / agenthome.MEMORY_DIRECTORY
-        self.assertTrue(store.is_dir())
-        self.assertEqual(stat.S_IMODE(store.stat().st_mode), 0o700)
-        self.assertEqual(
-            run[run.index("--name") + 2 : run.index("agent-pi")], ("-v", f"{store}:/home/agent/.pi/agent/memory")
-        )
-        self.assertEqual(stderr, "")
-
-    def test_global_memory_is_one_store_for_every_project(self) -> None:
-        settings, _launch, run, _stderr = self.plan("global")
-        store = settings.agents_dir / "pi" / agenthome.GLOBAL_MEMORY
-        self.assertIn(f"{store}:/home/agent/.pi/agent/memory", run)
-        self.assertEqual(stat.S_IMODE(store.stat().st_mode), 0o700)
-
-    def test_a_session_with_a_route_out_joins_no_other_network_for_its_memory(self) -> None:
-        _settings, _launch, _run, _stderr = self.plan("project", egress="report")
-        compose = self.engine.compose.call_args.kwargs
-        self.assertEqual(compose["overlays"], ("agent-session", "agent-filtered", "agent-llama"))
-
-    def test_a_cloud_session_is_told_where_the_store_goes(self) -> None:
-        keys = self.scratch.tmp / "keys.env"
-        keys.write_text("A_API_KEY=x\n")
-        keys.chmod(0o600)
-        _settings, _launch, _run, stderr = self.plan(
-            "global", "memory", egress="report", cloud=True, env={"LLM_CLOUD_KEYS_FILE": str(keys)}
-        )
-        self.assertIn("the notes the global memory puts in a prompt go to the cloud model", stderr)
-
-    def test_a_session_with_a_route_out_is_warned_about_the_global_store(self) -> None:
-        warning = "the global memory store holds every project's notes, and this session has a route out"
-        for memory, egress, expected in (
-            ("global", "report", True),
-            ("global", "", False),
-            ("project", "report", False),
-        ):
-            with self.subTest(memory=memory, egress=egress):
-                _settings, _launch, _run, stderr = self.plan(memory, "memory", egress=egress)
-                self.assertEqual(warning in stderr, expected, stderr)
-
-    def test_refusals_come_before_the_pre_flight(self) -> None:
-        settings = env.load(self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE=self.PROFILE))
-        project = self.scratch.project
-        with self.assertRaisesRegex(TokenCrateError, "^--memory needs the memory feature"):
-            session.plan(settings, self.engine, None, "pi", "", project, feature_names="coding", memory="project")
-        with self.assertRaisesRegex(TokenCrateError, "^unknown feature: hindsight"):
-            session.plan(settings, self.engine, None, "pi", "", project, feature_names="hindsight", memory="project")
-        session.prepare.assert_not_called()
-        # The store follows no profile.
-        with contextlib.redirect_stderr(io.StringIO()):
-            session.plan(
-                settings, self.engine, None, "pi", "ci-small", project, feature_names="memory", memory="project"
-            )
-        # A linked store is refused like a linked home.
-        store = session.agent_home_directory(settings, "pi", project) / agenthome.MEMORY_DIRECTORY
-        store.rmdir()
-        store.symlink_to(self.scratch.tmp)
-        with self.assertRaisesRegex(TokenCrateError, "is a symbolic link"):
-            session.plan(settings, self.engine, None, "pi", "", project, feature_names="memory", memory="project")
-
-    def test_the_cli_takes_a_scope(self) -> None:
-        project = str(self.scratch.project)
-        refused = self.scratch.run("agent", "pi", "--dir", project, "--memory", "everything")
-        self.assertIn("--memory requires project or global", refused.stderr)
+        # No feature selected, so nothing asks.
+        launch, _, _ = self.plan(feature_names="")
+        self.assertEqual(launch.session.render_node, "")
 
 
 class CloudSessionTests(unittest.TestCase):
     """What a user observes from bin/tokencrate, through the fake engine,
-    which prints the credential variables it sees and the keys file's path
-    (from the `-v` of the `run`)."""
+    which prints the names of the credential variables it sees and of those
+    in the key copies a `run` mounts."""
 
     PROFILE = "qwen3.8-27b-q4-mtp-2x128k"
 
@@ -1046,6 +1069,7 @@ class CloudSessionTests(unittest.TestCase):
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
         self.scratch.render_fixture(self.PROFILE)
+        self.fake = FakeEngine(self.scratch)
         self.project = str(self.scratch.project)
         self.keys = self.scratch.tmp / "cloud-keys.env"
         self.keys.write_text("# two providers\nANTHROPIC_API_KEY=sk-ant-test\nOPENAI_API_KEY=sk-openai-test\n")
@@ -1068,29 +1092,34 @@ class CloudSessionTests(unittest.TestCase):
     def agent(self, *flags: str) -> tuple[str, ...]:
         return ("agent", "pi", "--profile", self.PROFILE, "--dir", self.project, *flags)
 
+    def agent_run(self) -> list[str]:
+        """The arguments of the last foreground container."""
+        return [call for call in self.fake.calls("run") if "--detach" not in call][-1]
+
     def test_without_cloud_a_session_stays_local_whatever_is_configured(self) -> None:
-        for flags, overlay in (((), False), (("--egress", "report"), True)):
+        for flags, access in (((), None), (("--egress", "report"), "1")):
             with self.subTest(flags=flags):
                 output = self.succeed(*self.agent(*flags))
                 self.assertIn("env_keys= cloud_keys= ", output)
-                self.assertEqual("compose/agent-filtered.yaml" in output, overlay)
-                self.assertNotIn("TOKENCRATE_CLOUD", output)
+                variables = environment(self.agent_run())
+                self.assertEqual(variables.get("TOKENCRATE_EGRESS_REPORT"), access)
+                self.assertNotIn("TOKENCRATE_CLOUD", variables)
                 self.assertNotIn("this session gets", output)
 
     def test_cloud_mounts_a_copy_of_its_providers_lines_read_only_and_implies_egress(self) -> None:
         output = self.succeed(*self.agent("--cloud", "report"))
-        self.assertIn("compose/agent-filtered.yaml", output)
         self.assertIn(f"this session gets every line of {self.keys}", output)
         self.assertIn("every process in the session can read those keys", output)
-        # Only the `run` mounts the copy, with its own `-v`; the build before
-        # it sees none, and no key is ever in the engine's environment.
-        # Report mode reaches every host, so it gets every line.
+        # Only the agent's container mounts the copy, and no key is ever in
+        # the engine's environment or arguments. Report mode reaches every
+        # host, so it gets every line.
         self.assertIn("env_keys= cloud_keys=ANTHROPIC_API_KEY,OPENAI_API_KEY,0o600/0o700 ", output)
-        self.assertRegex(
-            output,
-            r"run --rm -T --name tokencrate-agent-([0-9a-f]{12}) -e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 "
-            rf"-v \S+/build/sessions/agent-\1\.private/cloud-keys:{session.KEYS_MOUNT_TARGET}:ro agent-pi pi",
-        )
+        run = self.agent_run()
+        variables = environment(run)
+        self.assertEqual((variables["TOKENCRATE_CLOUD"], variables["TOKENCRATE_EGRESS_REPORT"]), ("1", "1"))
+        source, writable = binds(run)[keyfiles.CLOUD_KEYS_MOUNT_TARGET]
+        self.assertRegex(source, r"/build/sessions/agent-[0-9a-f]{12}\.private/cloud-keys$")
+        self.assertFalse(writable)
         # A provider's allowlist gets its line alone; one without a line, none.
         output = self.succeed(*self.agent("--cloud", "anthropic"))
         self.assertIn("cloud_keys=ANTHROPIC_API_KEY,0o600/0o700 ", output)
@@ -1102,35 +1131,31 @@ class CloudSessionTests(unittest.TestCase):
         self.assertIn(f"this session gets no line of {self.keys}: its allowlists name no variable", output)
         output = self.succeed(*self.agent("--cloud", "--egress", "pypi,api.anthropic.com"))
         self.assertIn("cloud_keys=0o600/0o700 ", output)
-        self.assertNotIn("sk-ant-test", output)
-        self.assertNotIn("sk-openai-test", output)
+        self.assertNotIn("sk-ant-test", output + str(self.fake.calls()))
+        self.assertNotIn("sk-openai-test", output + str(self.fake.calls()))
         self.assertEqual(list((self.scratch.root / "build" / "sessions").iterdir()), [])
         # A Git token line in the file refuses the start, naming the line.
         self.keys.write_text("ANTHROPIC_API_KEY=sk-ant-test\nGIT_TOKEN_GITHUB_COM=sk-ant-test\n")
         self.expect_failure("the cloud keys file line 2 sets GIT_TOKEN_GITHUB_COM", *self.agent("--cloud", "anthropic"))
 
     def test_the_terminal_is_attached_only_when_the_session_runs_in_one(self) -> None:
-        # Under a pipe (a script, cron, CI) Compose gets -T and attaches no
-        # terminal, which would otherwise stop a background job on SIGTTOU;
-        # a session started from a terminal keeps it.
+        # Under a pipe (a script, cron, CI) the engine attaches no terminal,
+        # which would otherwise stop a background job on SIGTTOU; a session
+        # started from a terminal keeps it.
         piped = self.succeed(*self.agent(), "--", "-p", "hi")
-        session_run = r"run --rm {} --name tokencrate-agent-[0-9a-f]{{12}} agent-pi pi -p hi"
-        self.assertRegex(piped, r"compose stdin=(?!tty).*" + session_run.format("-T"))
-        on_terminal = self.on_a_terminal()
-        self.assertRegex(on_terminal, r"compose stdin=tty .*" + session_run.format("").replace("  ", " "))
+        self.assertRegex(piped, r"run stdin=(?!tty).*args=run (?!.*--tty).*--interactive .* pi -p hi")
+        self.assertRegex(self.on_a_terminal(), r"run stdin=tty .*args=run .*--tty .* pi -p hi")
 
     def test_a_terminal_the_wrapper_may_not_read_is_kept_from_the_engine(self) -> None:
         # `timeout` moves itself and the wrapper into a new process group
         # (unless it is already a group leader, which a shell's job or an
         # exec makes it; hence the `sh -c` with a second command, so the
         # shell forks): the terminal's foreground group is another one, so
-        # Compose gets -T and the engine gets /dev/null on stdin instead of
-        # the terminal it would read from and stop the job with SIGTTIN.
+        # the engine gets /dev/null on stdin instead of the terminal it
+        # would read from and stop the job with SIGTTIN.
         tool_path(Path(self.scratch.tools), "sh", "timeout")
         on_terminal = self.on_a_terminal("sh", "-c", 'timeout 60 "$@"; exit $?', "sh")
-        self.assertRegex(
-            on_terminal, r"compose stdin=devnull .*run --rm -T --name tokencrate-agent-[0-9a-f]{12} agent-pi pi -p hi"
-        )
+        self.assertRegex(on_terminal, r"run stdin=devnull .*args=run (?!.*--tty).* pi -p hi")
 
     def on_a_terminal(self, *prefix: str) -> str:
         """Run `agent pi -- -p hi` on a pseudo-terminal, optionally behind a
@@ -1168,87 +1193,60 @@ class CloudSessionTests(unittest.TestCase):
         self.expect_failure("--cloud is only valid with agent or ui", "bench", "--cloud")
         self.expect_failure("--egress is only valid with smoke --agent, agent, or ui", "bench", "--egress")
 
-    def test_a_cloud_ui_mounts_the_keys_file_into_the_ui_container_alone(self) -> None:
-        # The same run arguments as a terminal session, on the UI container's
-        # `run` and under the overlay; the forwarder's `run` gets neither.
-        common = {"FAKE_ENGINE_UI": "pi-web", "FAKE_ENGINE_UI_PORT": str(self.scratch.ui_port)}
+    def ui(self, *flags: str, **overrides: str) -> str:
         port = str(self.scratch.ui_port)
+        self.fake.add_ui("pi-web", port)
         with self.scratch.ui_listener():
-            output = self.succeed(
-                "ui",
-                "pi-web",
-                "--profile",
-                self.PROFILE,
-                "--dir",
-                self.project,
-                "--port",
-                port,
-                "--cloud",
-                "report",
-                **common,
+            return self.succeed(
+                *("ui", "pi-web", "--profile", self.PROFILE, "--dir", self.project, "--port", port, *flags), **overrides
             )
-        self.assertIn(f"this session gets every line of {self.keys}", output)
-        proxy_run, ui_run, forward_run = (line for line in output.splitlines() if " run --detach " in line)
-        self.assertIn("--file compose/agent-session.yaml --file compose/agent-filtered.yaml --profile ui", ui_run)
-        private = self.scratch.root / "build" / "sessions" / "ui-pi-web.private"
-        self.assertRegex(
-            ui_run,
-            r"run --detach --no-deps -T --name tokencrate-ui-pi-web "
-            + re.escape(
-                "-e TOKENCRATE_CLOUD=1 -e TOKENCRATE_EGRESS_REPORT=1 "
-                f"-v {private}/cloud-keys:{session.KEYS_MOUNT_TARGET}:ro agent-ui"
-            ),
-        )
-        self.assertIn("cloud_keys=ANTHROPIC_API_KEY,OPENAI_API_KEY,0o600/0o700 ", ui_run)
-        for other in (proxy_run, forward_run):
-            self.assertIn("cloud_keys= ", other)
-            self.assertNotIn("TOKENCRATE_CLOUD", other)
-        self.assertNotIn("compose/agent-filtered.yaml", forward_run)
-        self.assertNotIn("sk-ant-test", output)
 
-    def test_git_tokens_reach_the_agent_or_ui_container_alone_as_a_copy(self) -> None:
+    def mounted(self, target: str) -> list[str]:
+        """The roles of the containers that mount a key copy."""
+        return [
+            item["Config"]["Labels"]["io.tokencrate.role"]
+            for item in self.fake.containers().values()
+            if item["Arguments"] and target in binds(item["Arguments"])
+        ]
+
+    def test_only_the_ui_container_mounts_the_copies(self) -> None:
         dummy = "dummy-not-a-token-77d0"
         tokens = self.scratch.tmp / "git-tokens.env"
         tokens.write_text(f"GIT_TOKEN_GITHUB_COM={dummy}\nGIT_TOKEN_GITLAB_COM={dummy}\n")
         tokens.chmod(0o600)
-        with_tokens = {"LLM_GIT_TOKENS_FILE": str(tokens)}
-        output = self.succeed(*self.agent("--egress", "github"), **with_tokens)
-        (proxy_run,) = (line for line in output.splitlines() if " run --detach " in line)
-        (agent_run,) = (line for line in output.splitlines() if " run --rm " in line)
-        self.assertIn("git_tokens=GIT_TOKEN_GITHUB_COM,0o600/0o700 ", agent_run)
-        self.assertIn("git_tokens= ", proxy_run)
+        output = self.ui("--cloud", "anthropic,github", LLM_GIT_TOKENS_FILE=str(tokens))
+        self.assertIn(f"this session gets the lines ANTHROPIC_API_KEY of {self.keys}", output)
         self.assertIn("this session gets the Git tokens GIT_TOKEN_GITHUB_COM", output)
-        self.assertNotIn(dummy, output)
+        self.assertEqual(self.mounted(keyfiles.CLOUD_KEYS_MOUNT_TARGET), ["ui"])
+        self.assertEqual(self.mounted(keyfiles.GIT_TOKENS_MOUNT_TARGET), ["ui"])
+        private = self.scratch.root / "build" / "sessions" / "ui-pi-web.private"
+        self.assertEqual((private / "cloud-keys").read_text(), "ANTHROPIC_API_KEY=sk-ant-test\n")
+        self.assertEqual((private / "git-tokens").read_text(), f"GIT_TOKEN_GITHUB_COM={dummy}\n")
+        self.assertNotIn(dummy, output + str(self.fake.calls()))
+        self.assertNotIn("sk-ant-test", output + str(self.fake.calls()))
+        self.succeed("ui", "stop", "pi-web")
+        self.assertFalse(private.exists())
+
+    def test_a_terminal_session_gets_its_git_tokens_as_a_copy(self) -> None:
+        dummy = "dummy-not-a-token-77d0"
+        tokens = self.scratch.tmp / "git-tokens.env"
+        tokens.write_text(f"GIT_TOKEN_GITHUB_COM={dummy}\nGIT_TOKEN_GITLAB_COM={dummy}\n")
+        tokens.chmod(0o600)
+        output = self.succeed(*self.agent("--egress", "github"), LLM_GIT_TOKENS_FILE=str(tokens))
+        self.assertIn("git_tokens=GIT_TOKEN_GITHUB_COM,0o600/0o700 ", output)
+        [proxy] = [call for call in self.fake.calls("run") if "--detach" in call and "proxy" in str(call)]
+        self.assertNotIn(".private", str(proxy))
+        self.assertNotIn(dummy, output + str(self.fake.calls()))
         self.assertEqual(list((self.scratch.root / "build" / "sessions").iterdir()), [])
-        common = {"FAKE_ENGINE_UI": "pi-web", "FAKE_ENGINE_UI_PORT": str(self.scratch.ui_port), **with_tokens}
-        port = str(self.scratch.ui_port)
-        with self.scratch.ui_listener():
-            output = self.succeed(
-                "ui",
-                "pi-web",
-                "--profile",
-                self.PROFILE,
-                "--dir",
-                self.project,
-                "--port",
-                port,
-                "--egress",
-                "github",
-                **common,
-            )
-        proxy_run, ui_run, forward_run = (line for line in output.splitlines() if " run --detach " in line)
-        self.assertIn("git_tokens=GIT_TOKEN_GITHUB_COM,0o600/0o700 ", ui_run)
-        for other in (proxy_run, forward_run):
-            self.assertIn("git_tokens= ", other)
-        self.assertNotIn(dummy, output)
 
     def test_the_containment_check_carries_no_key(self) -> None:
-        for flags in ((), ("--egress", "report")):
+        for flags, access in (((), "offline"), (("--egress", "report"), "report")):
             with self.subTest(flags=flags):
-                check = self.succeed("smoke", "--agent", "pi", "--profile", self.PROFILE, *flags)
-                self.assertEqual("compose/agent-filtered.yaml" in check, bool(flags))
-                self.assertIn("env_keys= cloud_keys= ", check)
-                self.assertNotIn("TOKENCRATE_CLOUD", check)
+                output = self.succeed("smoke", "--agent", "pi", "--profile", self.PROFILE, *flags)
+                self.assertIn("env_keys= cloud_keys= ", output)
+                variables = environment(self.agent_run())
+                self.assertEqual(variables["TOKENCRATE_CHECK_ACCESS"], access)
+                self.assertNotIn("TOKENCRATE_CLOUD", variables)
         self.expect_failure("--egress applies to smoke --agent", "smoke", "--egress", "--profile", self.PROFILE)
 
 
@@ -1259,6 +1257,7 @@ class SessionReadinessTests(unittest.TestCase):
 
     def test_a_failed_build_cannot_advertise_a_new_profile_to_an_old_router(self) -> None:
         settings = env.load(self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="ci-small"))
+        llama = {"Id": "old-router", "Config": {"Labels": {}}, "State": {"Status": "running"}}
         for kind in ("weights", "profiles"):
             shutil.copy(SOURCE_ROOT / "tests/fixtures" / kind / "ci-small.toml", settings.config_dir / kind)
         configuration = profiles.load(settings.config_dir, 999999)
@@ -1267,12 +1266,12 @@ class SessionReadinessTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         engine = mock.MagicMock()
-        engine.name = "podman"
-        engine.running_llama_id.return_value = "old-router"
-        engine.network_document.return_value = None
+        engine.container.return_value = llama
+        engine.containers.return_value = []
+        engine.host = services.Host("podman", "tokencrate", 1000, 1000)
         with contextlib.redirect_stdout(io.StringIO()):
             runtime.render(settings, configuration)
-        engine.command.return_value.stdout = runtime.config_digest(settings)
+        llama["Config"]["Labels"][services.CONFIG_LABEL] = runtime.config_digest(settings)
         session.require_session_ready(settings, engine, configuration, "ci-small")
         added = dataclasses.replace(next(p for p in configuration.profiles if p.name == "ci-small"), name="ci-added")
         configuration = dataclasses.replace(configuration, profiles=configuration.profiles + (added,))
@@ -1286,553 +1285,5 @@ class SessionReadinessTests(unittest.TestCase):
         self.assertIn("ci-added", profiles.rendered_model_ids(settings.build_dir))
         with self.assertRaisesRegex(TokenCrateError, "running llama configuration differs"):
             session.require_session_ready(settings, engine, configuration, "ci-added")
-        engine.command.return_value.stdout = runtime.config_digest(settings)
+        llama["Config"]["Labels"][services.CONFIG_LABEL] = runtime.config_digest(settings)
         session.require_session_ready(settings, engine, configuration, "ci-added")
-
-
-LISTENING = "".join(
-    f"Accepting HTTP Socket connections at conn1 local=[::]:{port} remote=[::] FD 12 flags=9\n"
-    for port in (8080, 8081, 3128)
-)
-
-
-class SessionProxyTests(unittest.TestCase):
-    """A start on its own network beside a session proxy (`Launch.session`),
-    in each placement, against a mocked engine."""
-
-    def setUp(self) -> None:
-        self.scratch = Scratch()
-        self.addCleanup(self.scratch.close)
-        self.settings = env.load(
-            self.scratch.root,
-            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_JUDGE_SERVER="true"),
-        )
-        self.engine = mock.MagicMock()
-        self.engine.name = "podman"
-        self.engine.settings = self.settings
-        self.engine.network_subnets.return_value = ["10.90.0.0/24"]
-        self.engine.network_document.return_value = {"network_interface": "podman9", "internal": True}
-        self.engine.bridge_forwarding.return_value = ("0", "")
-        self.engine.container_state.return_value = "running"
-        self.engine.command.return_value = mock.Mock(returncode=0, stdout="", stderr=LISTENING)
-        self.engine.network_gateway.return_value = "10.90.0.1"
-        self.engine.container_ids.return_value = ["judge-id"]
-        # The model services' forwarders hold their addresses on the default network.
-        self.engine.container_ids.side_effect = lambda service, **_: (
-            [f"{service}-id"] if service.endswith("-forward") else mock.DEFAULT
-        )
-        addresses = {("llama-forward-id", "default"): "10.89.0.3", ("llama-id", "agents"): "10.89.1.3"}
-        addresses |= {("judge-forward-id", "default"): "10.89.0.4", ("judge-id", "agents"): "10.89.1.4"}
-        self.engine.running_llama_id.return_value = "llama-id"
-        self.engine.network_address.side_effect = lambda cid, network: addresses.get((cid, network), "10.90.0.2")
-        prepared = mock.patch("tokencrate.session.prepare", return_value=dict(PREPARED))
-        prepared.start()
-        self.addCleanup(prepared.stop)
-        building = mock.patch("tokencrate.images.build")
-        self.building = building.start()
-        self.addCleanup(building.stop)
-
-    def plan(self, agent: str = "pi", **options) -> tuple[session.Launch, str, str]:
-        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-            launch = session.plan(self.settings, self.engine, None, agent, "", self.scratch.project, **options)
-        return launch, out.getvalue(), err.getvalue()
-
-    def start(self, launch: session.Launch, name: str = "tokencrate-agent-x", **options) -> tuple[str, str]:
-        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
-            with launch.session(self.engine, name, **options) as proxy:
-                launch.run(self.engine, name, proxy=proxy)
-        return out.getvalue(), err.getvalue()
-
-    def proxy_call(self) -> mock._Call:
-        return next(call for call in self.engine.compose.call_args_list if "session-proxy" in call.args)
-
-    def test_a_filtered_terminal_session_reaches_the_model_through_its_relay(self) -> None:
-        launch, _, _ = self.plan(egress="pypi", feature_names="judge")
-        self.assertEqual(launch.access, "filtered")
-        self.assertEqual(
-            launch.relays,
-            (
-                session.allowlists.Relay("llama", 8080, "10.89.0.3", 8080),
-                session.allowlists.Relay("judge", 8081, "10.89.0.4", 8080),
-            ),
-        )
-        directory = self.settings.build_dir / "sessions" / "agent-x"
-        written: list[str] = []
-        self.engine.compose.side_effect = lambda *args, **kwargs: written.append(
-            (directory / "session.conf").read_text()
-        )
-        out, err = self.start(launch)
-        self.engine.create_network.assert_called_once_with("session-agent-x")
-        self.assertIn("acl clients src 10.90.0.0/24\n", written[0])
-        self.assertIn("http_port 8081 accel name=judge\n", written[0])
-        self.assertIn("acl allowed dstdomain -n pypi.org files.pythonhosted.org\n", written[0])
-        proxy = self.proxy_call()
-        self.assertEqual(
-            proxy.args, ("run", "--detach", "--no-deps", "-T", "--name", "tokencrate-proxy-agent-x", "session-proxy")
-        )
-        log = self.settings.agents_dir / "egress" / agenthome.agent_home_name(self.scratch.project) / "agent-x.jsonl"
-        self.assertEqual(proxy.kwargs["overlays"], ("session-proxy",))
-        self.assertEqual(proxy.kwargs["compose_profiles"], ("session-proxy",))
-        self.assertEqual(proxy.kwargs["TOKENCRATE_SESSION_NETWORK"], "tokencrate_session-agent-x")
-        self.assertEqual(proxy.kwargs["TOKENCRATE_SESSION_DIR"], str(directory))
-        self.assertEqual(proxy.kwargs["TOKENCRATE_PROXY_LOG"], str(log))
-        self.assertEqual(proxy.kwargs["TOKENCRATE_LLAMA_ADDRESS"], "10.89.0.3")
-        self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(log.parent.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(log.parent.parent.stat().st_mode), 0o700)
-        self.engine.bridge_forwarding.assert_called_once_with("podman9")
-        agent = self.engine.compose.call_args
-        self.assertEqual(agent.kwargs["overlays"], ("agent-session", "agent-filtered", "agent-llama"))
-        self.assertEqual(agent.kwargs["TOKENCRATE_EGRESS_PROXY"], "http://tokencrate-proxy-agent-x:3128")
-        self.assertEqual(agent.kwargs["TOKENCRATE_PROXY_ADDRESS"], "10.90.0.2")
-        self.assertEqual(agent.kwargs["TOKENCRATE_LLAMA_ADDRESS"], "10.90.0.2")
-        self.assertIn("TOKENCRATE_JUDGE_URL=http://10.90.0.2:8081", agent.args)
-        self.assertIn(f"Egress allowlist (the proxy logs each request's host to {log}):", out)
-        self.assertIn("  pypi: pypi.org, files.pythonhosted.org - downloads only", out)
-        # It shares its network with its own proxy alone.
-        self.assertNotIn("peers:", out)
-        self.assertEqual(err, "")
-        # The session's containers, network, and configuration go with it.
-        self.assertEqual(
-            self.engine.remove_containers.call_args_list,
-            [mock.call([{"Id": "tokencrate-agent-x"}]), mock.call([{"Id": "tokencrate-proxy-agent-x"}])],
-        )
-        self.engine.remove_network.assert_called_once_with("session-agent-x")
-        self.assertFalse(directory.exists())
-        # A report session is told that every host is reachable.
-        launch, _, _ = self.plan(egress="report,pypi")
-        self.assertEqual((launch.access, launch.policy.grants, launch.peers), ("report", (), ""))
-        self.engine.compose.side_effect = None
-        out, err = self.start(launch)
-        self.assertNotIn("peers:", out)
-        agent = self.engine.compose.call_args
-        self.assertEqual(agent.kwargs["overlays"], ("agent-session", "agent-filtered", "agent-llama"))
-        self.assertIn("TOKENCRATE_EGRESS_REPORT=1", agent.args)
-        self.assertIn("report mode: this session reaches every public host name through its proxy", err)
-
-    def test_a_filtered_session_gets_a_private_copy_of_its_hosts_git_tokens_alone(self) -> None:
-        dummy = "dummy-not-a-token-9c2a"
-        tokens = self.settings.git_tokens_file
-        tokens.parent.mkdir(parents=True, exist_ok=True)
-        tokens.write_text(f"GIT_TOKEN_GITHUB_COM='{dummy}'\nGIT_TOKEN_GITLAB_COM={dummy}\n")
-        tokens.chmod(0o600)
-        launch, out, err = self.plan(egress="github,pypi")
-        self.assertEqual([copy.names for copy in launch.copies], [("GIT_TOKEN_GITHUB_COM",)])
-        self.assertIn("this session gets the Git tokens GIT_TOKEN_GITHUB_COM for Git over HTTPS", err)
-        private = self.settings.build_dir / "sessions" / "agent-x.private"
-        seen: list[tuple[str, int, int]] = []
-
-        def compose(*args, **kwargs):
-            if "agent-pi" in args:
-                copy = private / "git-tokens"
-                seen.append((copy.read_text(), stat.S_IMODE(copy.stat().st_mode), stat.S_IMODE(private.stat().st_mode)))
-
-        self.engine.compose.side_effect = compose
-        # The copy is written once the network exists, so a wrapper killed
-        # before that leaves no copy, and after it a network the sweep finds.
-        self.engine.create_network.side_effect = lambda network: seen.append(("network", private.exists(), 0))
-        out, err = self.start(launch)
-        self.assertEqual(seen, [("network", False, 0), (f"GIT_TOKEN_GITHUB_COM={dummy}\n", 0o600, 0o700)])
-        self.engine.create_network.side_effect = None
-        mount = f"{private}/git-tokens:{session.keyfiles.GIT_TOKENS_MOUNT_TARGET}:ro"
-        agent = self.engine.compose.call_args
-        self.assertIn(mount, agent.args)
-        # The proxy gets neither the copy nor its directory.
-        proxy = self.proxy_call()
-        self.assertNotIn(mount, proxy.args)
-        self.assertNotIn(str(private), str(proxy.kwargs))
-        self.assertNotIn(dummy, out + err + str(launch) + str(self.engine.compose.call_args_list))
-        self.assertFalse(private.exists())
-        # A detached UI keeps it until its session ends.
-        self.engine.compose.side_effect = None
-        launch = dataclasses.replace(launch, service="agent-ui")
-        self.start(launch, "tokencrate-ui-pi-web", keep=True)
-        kept = self.settings.build_dir / "sessions" / "ui-pi-web.private"
-        self.assertTrue((kept / "git-tokens").is_file())
-        session.end_session(self.engine, "session-ui-pi-web", [], self.settings.build_dir / "sessions" / "ui-pi-web")
-        self.assertFalse(kept.exists())
-        # No host with a line, report mode, or no file: no copy and no mount.
-        for egress in ("pypi", "report,github"):
-            with self.subTest(egress=egress):
-                launch, _, err = self.plan(egress=egress)
-                self.assertEqual(launch.copies, ())
-                self.assertNotIn("Git tokens", err)
-        tokens.write_text("not a token line\n")
-        launch, _, _ = self.plan(egress="report")
-        self.assertEqual(launch.copies, ())
-        with self.assertRaisesRegex(TokenCrateError, "the Git tokens file line 1 is not NAME=value"):
-            self.plan(egress="github")
-        tokens.unlink()
-        launch, _, _ = self.plan(egress="github")
-        self.assertEqual(launch.copies, ())
-        self.start(launch)
-        self.assertFalse(any("git-tokens" in item for item in self.engine.compose.call_args.args))
-        self.assertFalse(private.exists())
-
-    def test_an_offline_session_reaches_every_service_through_a_relay_on_agents(self) -> None:
-        self.settings = env.load(
-            self.scratch.root,
-            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_JUDGE_SERVER="true"),
-        )
-        self.engine.container_ids.side_effect = lambda service: [f"{service}-id"]
-        launch, _, _ = self.plan(memory="project", feature_names="memory,judge")
-        self.assertEqual(launch.access, "offline")
-        # On `agents` the relay names each service, so a service `up`
-        # recreates keeps its relay, and the proxy holds no address to go
-        # stale.
-        self.assertEqual(
-            [(relay.name, relay.port, relay.host) for relay in launch.relays],
-            [("llama", 8080, "llama"), ("judge", 8081, "judge")],
-        )
-        directory = self.settings.build_dir / "sessions" / "agent-x"
-        written: list[str] = []
-        self.engine.compose.side_effect = lambda *args, **kwargs: written.append(
-            (directory / "session.conf").read_text()
-        )
-        self.start(launch)
-        self.assertIn("cache_peer llama parent 8080 ", written[0])
-        proxy = self.proxy_call()
-        self.assertEqual(proxy.kwargs["overlays"], ("session-proxy", "session-proxy-offline"))
-        self.assertEqual((proxy.kwargs["TOKENCRATE_PROXY_LOG"], proxy.kwargs["TOKENCRATE_LLAMA_ADDRESS"]), ("", ""))
-        agent = self.engine.compose.call_args
-        self.assertEqual(agent.kwargs["overlays"], ("agent-session", "agent-llama"))
-        self.assertIn("TOKENCRATE_JUDGE_URL=http://10.90.0.2:8081", agent.args)
-        self.assertNotIn("TOKENCRATE_EGRESS_PROXY", agent.kwargs)
-        self.assertFalse((self.settings.agents_dir / "egress").exists())
-
-    def test_the_check_judges_whether_the_model_services_can_download(self) -> None:
-        # llama-server downloads a request's image URLs itself. Only internal
-        # networks and getent's "not found" (2) pass; a probe that could not
-        # run fails.
-        answers = {
-            ("llama-id", "getent"): (2, ""),
-            ("judge-id", "getent"): (0, "93.184.215.14 example.com\n"),
-        }
-        networks = {"llama-id": ["agents", "model"], "judge-id": ["agents", "default"]}
-        self.engine.container_ids.side_effect = lambda service: [f"{service}-id"]
-        self.engine.network_document.side_effect = lambda network, **_: {"Internal": network != "default"}
-        self.engine.container_networks.side_effect = lambda id_: {f"tokencrate_{name}": {} for name in networks[id_]}
-        self.engine.command.side_effect = lambda *args, **kwargs: mock.Mock(
-            returncode=answers[args[1:3]][0], stdout=answers[args[1:3]][1]
-        )
-        self.assertEqual(
-            agents.model_findings(self.engine).split(";"),
-            [
-                "ok|llama sits on internal networks alone (tokencrate_agents, tokencrate_model)",
-                "ok|llama resolves no public name (example.com)",
-                "fail|judge sits on tokencrate_default, which has a route out",
-                "fail|judge resolves a public name (example.com), so it can download image URLs",
-            ],
-        )
-        self.assertEqual(
-            self.engine.command.call_args_list[0].args, ("exec", "llama-id", "getent", "hosts", "example.com")
-        )
-        # Networks it cannot read, an image without getent, or an exec that
-        # failed, prove nothing.
-        self.engine.container_ids.side_effect = lambda service: ["llama-id"] if service == "llama" else []
-        self.engine.container_networks.side_effect = lambda found: {}
-        self.engine.command.side_effect = lambda *args, **kwargs: mock.Mock(returncode=126, stdout="")
-        self.assertEqual(
-            agents.model_findings(self.engine).split(";"),
-            [
-                "fail|llama: its networks could not be read",
-                "fail|llama: the resolver check did not run (getent exited 126)",
-            ],
-        )
-        # Without the model server nothing runs, and there is nothing to judge.
-        self.engine.container_ids.side_effect = lambda service: []
-        self.assertEqual(agents.model_findings(self.engine), "")
-
-    def test_an_offline_session_needs_the_model_server(self) -> None:
-        # Its relay is all it reaches; without the model server it would
-        # reach nothing, so the start names the cloud provider's list.
-        self.settings = env.load(self.scratch.root, self.scratch.environment(LLM_MODEL_SERVER="false"))
-        with self.assertRaisesRegex(
-            TokenCrateError, r"^an offline session reaches only the local model, .*--cloud <allowlist>"
-        ):
-            self.plan()
-        with (
-            contextlib.redirect_stdout(io.StringIO()),
-            self.assertRaisesRegex(TokenCrateError, "^an offline session reaches only the local model"),
-        ):
-            agents.agent_check(self.settings, self.engine, None, "pi", "", ui_targets="")
-        self.engine.create_network.assert_not_called()
-        self.engine.compose.assert_not_called()
-        launch, _, _ = self.plan(egress="anthropic")
-        self.assertEqual((launch.relays, launch.proxy_ports), ((), {3128}))
-        # An offline browser UI keeps `ui` and has no relay to need.
-        ui = Feature("pi-web", SOURCE_ROOT, "config/uis/pi-web", "x", kind="ui")
-        with mock.patch.object(session, "selected_features", return_value=[]):
-            launch, _, _ = self.plan(ui=ui)
-        self.assertEqual((launch.access, launch.proxied), ("offline", False))
-
-    def test_a_proxied_start_builds_the_session_proxy_image(self) -> None:
-        for egress in ("pypi", "report", ""):
-            with self.subTest(egress=egress):
-                self.building.reset_mock()
-                launch, _, _ = self.plan(egress=egress)
-                launch.build(self.engine)
-                self.assertEqual(built_names(self.building), ["agent-pi", "session-proxy"])
-        # An offline browser UI has no session proxy.
-        ui = Feature("pi-web", SOURCE_ROOT, "config/uis/pi-web", "x", kind="ui")
-        self.building.reset_mock()
-        with mock.patch.object(session, "selected_features", return_value=[]):
-            launch, _, _ = self.plan(ui=ui)
-        launch.build(self.engine)
-        self.assertEqual(built_names(self.building), ["agent-pi"])
-
-    def test_a_filtered_ui_keeps_the_ui_network_and_its_session(self) -> None:
-        ui = Feature("pi-web", SOURCE_ROOT, "config/uis/pi-web", "x", kind="ui")
-        with mock.patch.object(session, "selected_features", return_value=[]):
-            launch, _, _ = self.plan(egress="pypi", ui=ui)
-        self.assertEqual(launch.relays, ())
-        out, _ = self.start(launch, "tokencrate-ui-pi-web", keep=True)
-        self.assertIn(f"  peers: {session.FILTERED_UI}\n", out)
-        agent = self.engine.compose.call_args
-        self.assertEqual(self.proxy_call().kwargs["TOKENCRATE_LLAMA_ADDRESS"], "")
-        self.assertEqual(agent.kwargs["overlays"], ("agent-session", "agent-filtered"))
-        self.assertFalse(any(argument.startswith("TOKENCRATE_JUDGE_URL") for argument in agent.args))
-        self.engine.remove_network.assert_not_called()
-        self.assertTrue((self.settings.build_dir / "sessions" / "ui-pi-web" / "session.conf").is_file())
-        # A UI that fails once its session is up keeps it for `ui logs`;
-        # a session that never came up goes whatever `keep` says.
-        self.engine.compose.side_effect = [mock.Mock(), TokenCrateError("the UI did not start")]
-        with self.assertRaisesRegex(TokenCrateError, "the UI did not start"):
-            self.start(launch, "tokencrate-ui-pi-web", keep=True)
-        self.engine.remove_network.assert_not_called()
-        self.engine.compose.side_effect = None
-        self.engine.container_state.return_value = "exited"
-        with self.assertRaisesRegex(TokenCrateError, "is exited before it listened"):
-            self.start(launch, "tokencrate-ui-pi-web", keep=True)
-        self.engine.remove_network.assert_called_once_with("session-ui-pi-web")
-        self.assertFalse((self.settings.build_dir / "sessions" / "ui-pi-web").exists())
-
-    def test_a_port_forwarder_joins_the_session_network_and_goes_before_it(self) -> None:
-        ui = Feature("pi-web", SOURCE_ROOT, "config/uis/pi-web", "x", kind="ui")
-        with mock.patch.object(session, "selected_features", return_value=[]):
-            placements = (
-                ("pypi", None, "session-agent-x"),
-                ("report", None, "session-agent-x"),
-                ("", None, "session-agent-x"),
-                ("pypi", ui, "session-agent-x"),
-                ("", ui, "ui"),
-            )
-            for egress, chosen, network in placements:
-                with self.subTest(egress=egress, ui=bool(chosen)):
-                    launch, _, _ = self.plan(egress=egress, ui=chosen)
-                    self.assertEqual(launch.network("tokencrate-agent-x"), network)
-        launch, _, _ = self.plan(egress="pypi")
-        events: list[str] = []
-        self.engine.command.side_effect = lambda *args, **_: (
-            events.append(" ".join(args[:3])) or mock.Mock(returncode=0, stdout="", stderr=LISTENING)
-        )
-        self.engine.remove_network.side_effect = lambda network: events.append(f"network rm {network}")
-        ports = (publish.Port(5000, 5000),)
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            with (
-                launch.session(self.engine, "tokencrate-agent-x") as proxy,
-                publish.forwarder(self.engine, launch, "tokencrate-agent-x", ports) as options,
-            ):
-                launch.run(self.engine, "tokencrate-agent-x", *options, proxy=proxy)
-                deadline = time.monotonic() + 5
-                while "network connect tokencrate_session-agent-x" not in events and time.monotonic() < deadline:
-                    time.sleep(0.01)
-        # It joins the session network alone and goes before the network
-        # does.
-        connects = [event for event in events if event.startswith("network connect")]
-        self.assertEqual(connects, ["network connect tokencrate_session-agent-x"])
-        self.assertLess(events.index(connects[0]), events.index("network rm session-agent-x"))
-        self.assertIn(
-            mock.call([{"Id": "tokencrate-publish-agent-x"}]), self.engine.remove_containers.call_args_list[:1]
-        )
-
-    def test_every_unwind_ends_the_session_and_every_step_runs(self) -> None:
-        launch, _, _ = self.plan(egress="pypi")
-        names = [{"Id": "tokencrate-agent-x"}, {"Id": "tokencrate-proxy-agent-x"}]
-        # The agent's run ends with an interrupt: the session still goes.
-        self.engine.compose.side_effect = [mock.Mock(), KeyboardInterrupt()]
-        with self.assertRaises(KeyboardInterrupt):
-            self.start(launch)
-        self.assertEqual(self.engine.remove_containers.call_args_list, [mock.call([item]) for item in names])
-        self.engine.remove_network.assert_called_once_with("session-agent-x")
-        # The proxy's own start is interrupted: it is stopped by name, as
-        # the provider may still be creating it.
-        self.engine.reset_mock()
-        self.engine.compose.side_effect = KeyboardInterrupt()
-        with self.assertRaises(KeyboardInterrupt):
-            self.start(launch)
-        self.assertEqual(self.engine.command.call_args_list[0].args, ("stop", "--time", "5", names[1]["Id"]))
-        self.engine.remove_network.assert_called_once_with("session-agent-x")
-        # A step that fails does not skip the next; the first failure is raised.
-        self.engine.reset_mock()
-        self.engine.compose.side_effect = None
-        self.engine.remove_containers.side_effect = [TokenCrateError("podman rm failed: busy"), None]
-        self.engine.remove_network.side_effect = TokenCrateError("podman network rm failed: in use")
-        with self.assertRaisesRegex(TokenCrateError, "^podman rm failed: busy; bash bin/tokencrate down removes"):
-            self.start(launch)
-        self.assertEqual(self.engine.remove_containers.call_args_list, [mock.call([item]) for item in names])
-        self.engine.remove_network.assert_called_once_with("session-agent-x")
-        self.assertFalse((self.settings.build_dir / "sessions" / "agent-x").exists())
-        # During an unwind the failure that ended the start is what is raised.
-        self.engine.reset_mock()
-        self.engine.compose.side_effect = [mock.Mock(), KeyboardInterrupt()]
-        self.engine.remove_containers.side_effect = None
-        with (
-            self.assertRaises(KeyboardInterrupt),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()) as err,
-            launch.session(self.engine, "tokencrate-agent-x") as proxy,
-        ):
-            launch.run(self.engine, "tokencrate-agent-x", proxy=proxy)
-        self.assertIn("podman network rm failed: in use", err.getvalue())
-        # A second Ctrl-C cannot cut the removal short: it is ignored, by
-        # the engine commands too, until the last step, then restored.
-        self.engine.reset_mock()
-        self.engine.compose.side_effect = [mock.Mock(), KeyboardInterrupt()]
-        self.engine.remove_network.side_effect = None
-        during: list[object] = []
-        self.engine.remove_containers.side_effect = lambda _: during.append(signal.getsignal(signal.SIGINT))
-        self.engine.remove_network.side_effect = lambda _: during.append(signal.getsignal(signal.SIGINT))
-        before = signal.getsignal(signal.SIGINT)
-        with self.assertRaises(KeyboardInterrupt):
-            self.start(launch)
-        self.assertEqual(during, [signal.SIG_IGN] * 3)
-        self.assertIs(signal.getsignal(signal.SIGINT), before)
-
-    def test_a_proxy_that_is_not_isolated_or_never_listens_ends_the_start(self) -> None:
-        launch, _, _ = self.plan(egress="pypi")
-        for change, message in (
-            ({"bridge_forwarding": ("1", "")}, "the session-agent-x network's bridge podman9 forwards IPv4 traffic"),
-            ({"bridge_forwarding": ("", "boom")}, "could not read the forwarding flag .* boom"),
-            ({"network_document": {}}, "could not read the forwarding flag .* no bridge interface reported"),
-            ({"container_state": "exited"}, "is exited before it listened; its last log lines:\nAccepting"),
-            ({"network_address": ""}, "has no IPv4 address on its session network"),
-        ):
-            with self.subTest(change=change):
-                self.engine.reset_mock()
-                for attribute, value in change.items():
-                    getattr(self.engine, attribute).side_effect = None
-                    getattr(self.engine, attribute).return_value = value
-                with self.assertRaisesRegex(TokenCrateError, message):
-                    self.start(launch)
-                self.engine.remove_network.assert_called_once_with("session-agent-x")
-                self.assertFalse(any("agent-pi" in call.args for call in self.engine.compose.call_args_list))
-                self.setUp()
-        self.engine.name = "docker"
-        self.engine.network_gateway.return_value = "10.90.0.1"
-        with self.assertRaisesRegex(TokenCrateError, r"keeps a host gateway address \(10.90.0.1\)"):
-            self.start(launch)
-        with self.assertRaisesRegex(TokenCrateError, "runs inside Launch.session"):
-            launch.run(self.engine, "tokencrate-agent-x")
-
-    def test_cloud_needs_an_allowlist_and_names_the_lines_its_copy_holds(self) -> None:
-        dummy = "sk-dummy-not-a-key-51e0"
-        keys = self.scratch.tmp / "keys.env"
-        keys.write_text(f"A_API_KEY=x\nANTHROPIC_API_KEY='{dummy}'\nOPENAI_API_KEY={dummy}\n")
-        keys.chmod(0o600)
-        self.settings = env.load(
-            self.scratch.root,
-            self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k", LLM_CLOUD_KEYS_FILE=str(keys)),
-        )
-        with mock.patch.object(session, "cloud_keys_file") as checked:
-            with self.assertRaisesRegex(TokenCrateError, "^--cloud needs a route out: .*--cloud anthropic"):
-                self.plan(cloud=True)
-            checked.assert_not_called()
-        launch, _, err = self.plan(cloud=True, egress="anthropic")
-        self.assertIn(f"this session gets the lines ANTHROPIC_API_KEY of {keys}: prompts", err)
-        self.assertIn("every process in the session can read those keys.", err)
-        private = self.settings.build_dir / "sessions" / "agent-x.private"
-        seen: list[tuple[str, int]] = []
-
-        def compose(*args, **kwargs):
-            if "agent-pi" in args:
-                copy = private / "cloud-keys"
-                seen.append((copy.read_text(), stat.S_IMODE(copy.stat().st_mode)))
-
-        self.engine.compose.side_effect = compose
-        out, start_err = self.start(launch)
-        # The copy holds the line with its quotes removed, as the entrypoint reads it.
-        self.assertEqual(seen, [(f"ANTHROPIC_API_KEY={dummy}\n", 0o600)])
-        self.assertIn(f"{private}/cloud-keys:{session.KEYS_MOUNT_TARGET}:ro", self.engine.compose.call_args.args)
-        self.assertNotIn(f"{private}", str(self.proxy_call()))
-        self.assertNotIn(dummy, out + err + start_err + str(launch) + str(self.engine.compose.call_args_list))
-        self.assertFalse(private.exists())
-        self.engine.compose.side_effect = None
-        # A feature brings its list's keys, as a list named itself does.
-        launch, _, _ = self.plan(cloud=True, egress="search,openai")
-        self.assertEqual([copy.names for copy in launch.copies], [("OPENAI_API_KEY",)])
-        # With every host reachable, every line.
-        launch, _, err = self.plan(cloud=True, egress="report")
-        self.assertEqual([copy.names for copy in launch.copies], [("A_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY")])
-        self.assertIn(f"this session gets every line of {keys}", err)
-        self.assertNotIn("allowlist", err)
-        # A line the entrypoint could not read refuses the start before it,
-        # naming the line, never the value.
-        keys.write_text(f"ANTHROPIC_API_KEY={dummy}\r\n")
-        with self.assertRaises(TokenCrateError) as caught:
-            self.plan(cloud=True, egress="anthropic")
-        self.assertEqual(str(caught.exception), "the cloud keys file line 1 has a carriage return; use LF line endings")
-
-    def test_the_check_gets_the_session_proxy_and_the_other_sessions(self) -> None:
-        def item(name: str, service: str, address: str) -> dict:
-            return {
-                "Name": f"/{name}",
-                "Config": {"Labels": {"com.docker.compose.service": service}},
-                "NetworkSettings": {"Networks": {"tokencrate_session-x": {"IPAddress": address}}},
-            }
-
-        self.engine.container_ids.side_effect = lambda service: (
-            [f"{service}-id"] if service in ("llama", "llama-forward") else []
-        )
-        self.engine.container_networks.return_value = {"tokencrate_agents": {}, "tokencrate_model": {}}
-        self.engine.command.side_effect = lambda *args, **kwargs: mock.Mock(
-            returncode=2 if "getent" in args else 0, stdout="", stderr=LISTENING
-        )
-        self.engine.containers.return_value = [
-            item("tokencrate-proxy-agent-check-own", "session-proxy", "10.90.0.2"),
-            item("tokencrate-proxy-agent-b", "session-proxy", "10.90.1.2"),
-            item("tokencrate-agent-b", "agent-pi", "10.90.1.3"),
-            item("tokencrate-ui-pi-web", "agent-ui", "10.89.2.5"),
-        ]
-        self.assertEqual(
-            agents.peer_targets(self.engine, "tokencrate-proxy-agent-check-own"),
-            "tokencrate-agent-b:1 10.90.1.3:1 proxy:tokencrate-proxy-agent-b:3128 proxy:10.90.1.2:3128 "
-            "proxy:10.90.1.2:8080 proxy:10.90.1.2:8081",
-        )
-        with (
-            mock.patch.object(agents.secrets, "token_hex", return_value="own"),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            agents.agent_check(self.settings, self.engine, None, "pi", "", ui_targets="", egress="pypi")
-        check = self.engine.compose.call_args
-        variables = [check.args[index + 1] for index, value in enumerate(check.args) if value == "-e"]
-        self.assertEqual(
-            variables,
-            [
-                "TOKENCRATE_ENGINE=podman",
-                "TOKENCRATE_CHECK_ACCESS=filtered",
-                "TOKENCRATE_SESSION_PROXY=10.90.0.2",
-                "TOKENCRATE_AGENTS_GATEWAY=10.90.0.1",
-                "TOKENCRATE_UI_TARGETS=",
-                "TOKENCRATE_PEER_TARGETS=tokencrate-agent-b:1 10.90.1.3:1 proxy:tokencrate-proxy-agent-b:3128 "
-                "proxy:10.90.1.2:3128 proxy:10.90.1.2:8080 proxy:10.90.1.2:8081",
-                "TOKENCRATE_PUBLISH_PEERS=",
-                "TOKENCRATE_HOST_FINDINGS=ok|llama sits on internal networks alone "
-                "(tokencrate_agents, tokencrate_model);"
-                "ok|llama resolves no public name (example.com)",
-            ],
-        )
-        self.engine.remove_network.assert_called_once_with("session-agent-check-own")
-        self.engine.compose.reset_mock()
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            agents.agent_check(self.settings, self.engine, None, "pi", "", ui_targets="")
-        # Offline, the check sits on its session network beside its relay too.
-        self.assertIn("TOKENCRATE_CHECK_ACCESS=offline", self.engine.compose.call_args.args)
-        self.assertIn("TOKENCRATE_SESSION_PROXY=10.90.0.2", self.engine.compose.call_args.args)
-        self.assertIn("TOKENCRATE_AGENTS_GATEWAY=10.90.0.1", self.engine.compose.call_args.args)
-        self.assertEqual(self.engine.compose.call_args.kwargs["overlays"], ("agent-session", "agent-llama"))
-
-
-if __name__ == "__main__":
-    unittest.main()
