@@ -335,7 +335,7 @@ class SettingsTests(unittest.TestCase):
     def test_env_keys_missing_from_the_example_file_are_reported(self) -> None:
         # A key that nothing reads would otherwise be silent; a commented-out
         # key of the example (HF_TOKEN) counts as listed. A removed setting
-        # (LLM_MEMORY_SERVER) is one of them.
+        # names what does its job.
         self.write_env(
             "LLM_PORT=4210\nHF_TOKEN=secret\nLLM_BIND_ADDRESS=0.0.0.0\nLLM_ALLOW_REMOTE=true\nLLM_MEMORY_SERVER=true\n"
         )
@@ -343,8 +343,9 @@ class SettingsTests(unittest.TestCase):
             settings = env.load(self.tmp, {})
         self.assertEqual(
             stderr.getvalue(),
-            "TokenCrate: .env: keys not listed in .env.example are ignored: "
-            "LLM_ALLOW_REMOTE, LLM_BIND_ADDRESS, LLM_MEMORY_SERVER\n",
+            "TokenCrate: .env: LLM_MEMORY_SERVER is no longer a setting "
+            "(the memory feature needs no server: agent pi --memory project); delete the line\n"
+            "TokenCrate: .env: keys not listed in .env.example are ignored: LLM_ALLOW_REMOTE, LLM_BIND_ADDRESS\n",
         )
         self.assertNotIn("LLM_MEMORY_SERVER", settings.values)
 

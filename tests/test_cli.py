@@ -244,6 +244,30 @@ class CliTests(unittest.TestCase):
         self.assertEqual(metrics.stat().st_mode & 0o777, 0o700)
         self.assertFalse((self.scratch.root / "data" / "dashboard").exists())
 
+    def test_up_replaces_a_running_stack_of_a_version_that_used_compose(self) -> None:
+        # What Compose started from that version's compose.yaml with every
+        # service on; its llama publishes the port itself.
+        project = {"com.docker.compose.project": "tokencrate"}
+        ports = {"llama": self.scratch.port, "grafana": "4211"}
+        services = ("llama", "judge", "llama-exporter", "victoriametrics", "grafana", "gpu-exporter", "hindsight")
+        for service in services:
+            labels = {**project, "com.docker.compose.service": service}
+            self.fake.add_container(f"tokencrate-{service}-1", labels, port=ports.get(service, ""))
+        self.fake.add_network("tokencrate_default", project)
+        settings = {"LLM_DEVICE": "cpu", "CONTAINER_ENGINE": "docker"}
+        with socket.create_server(("127.0.0.1", int(self.scratch.port))):
+            older = "containers of an older TokenCrate version are present; run: bash bin/tokencrate up"
+            self.assertIn(older, self.succeed("status", **settings))
+            self.assertIn("0 failure(s)", self.succeed("doctor", **settings))
+            # The listener stands in for Compose's llama to the end, so the
+            # port is still taken once the older stack is gone.
+            self.expect_failure(f"cannot use host port {self.scratch.port}", "up", **settings)
+        self.assertEqual((self.fake.containers(), self.fake.networks()), ({}, {}))
+        labels = {**project, "com.docker.compose.service": "llama"}
+        self.fake.add_container("tokencrate-llama-1", labels, port="4211")
+        with socket.create_server(("127.0.0.1", int(self.scratch.port))):
+            self.expect_failure(f"[fail] host port {self.scratch.port} is already in use", "doctor", **settings)
+
     def test_up_runs_the_host_checks_first_and_stops_on_a_failure(self) -> None:
         # The scratch host has no GPU: with the GPU wanted, doctor fails and
         # up stops before the download and the stack start.
@@ -408,12 +432,20 @@ class CliTests(unittest.TestCase):
         self.assertIn(f"Wrote {path}: 1 host(s), class full (equivalent to full egress)", written)
         self.assertIn("Review it before you use it", written)
         self.expect_failure("local/allowlists/mine.toml exists; --replace overwrites it", *learn)
+        self.assertNotIn("A browser UI", written)
         self.succeed(*learn, "--replace", "--since", "2026-01-01")
         self.expect_failure("is a shipped allowlist", "allowlists", "learn", "github", "--dir", project)
         self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
         start = ("agent", "pi", "--profile", "qwen3.8-27b-q4-mtp-2x128k", "--features", "", "--dir", project)
         session = self.succeed(*start, "--egress", "mine", "--", "--help", FAKE_ENGINE_LLAMA_RUNNING="true")
         self.assertIn("  mine: example.com - equivalent to full egress", session)
+        (logs / "ui-pi-web.jsonl").write_text(
+            line.format("example.org", "200", "TCP_TUNNEL").replace("1796766298", "1796766299")
+        )
+        self.assertIn(
+            "A browser UI appends to one log, so this holds every earlier start of it too; --since limits it.",
+            self.succeed(*learn, "--replace"),
+        )
 
     def test_an_agent_session_has_a_proxy_only_when_egress_is_requested(self) -> None:
         project = str(self.scratch.project)

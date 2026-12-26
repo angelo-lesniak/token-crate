@@ -206,14 +206,10 @@ def resolve_project_directory(settings: Settings, requested: str) -> Path:
                 f"refusing a project that contains or lies inside {place.label}: {place.path} "
                 "(the project is the working directory unless --dir names one)"
             )
-    roots: list[Path] = [home] if home is not None else []
     for entry in settings.get("LLM_PROJECT_ROOTS").split(":"):
-        if not entry:
-            continue
-        if not entry.startswith("/"):
+        if entry and not entry.startswith("/"):
             raise TokenCrateError(f"LLM_PROJECT_ROOTS entries must be absolute paths: {entry}")
-        if os.path.isdir(entry):
-            roots.append(Path(os.path.realpath(entry)))
+    roots = runtime.project_roots(settings)
     # A root is where projects live, not a project (the home directory was
     # refused above); a root below another root is still a root.
     if resolved in roots:
@@ -588,7 +584,7 @@ def plan(
     policy = allowlists.resolve(settings.root, egress) if egress else None
     copies = session_copies(settings, project, policy, keys)
     access = policy.mode if policy else "offline"
-    if access == "offline" and ui is None and not settings.model_server:
+    if access == "offline" and not settings.model_server:
         raise TokenCrateError(OFFLINE_NEEDS_MODEL_SERVER)
     if settings.model_server:
         profile = chosen_profile(settings, profile)

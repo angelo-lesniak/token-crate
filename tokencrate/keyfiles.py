@@ -212,8 +212,6 @@ def session_git_tokens(path: Path, policy: allowlists.Policy) -> tuple[KeyLine, 
     admit, minus the ones `deny` refuses; the file is read only for such a
     start. A line that stands for two admitted hosts (a-b.com and a.b.com)
     is refused: the helper would answer both with one token."""
-    if policy.mode != "filtered" or not policy.hosts:
-        return ()
     kept = []
     for line in git_tokens(path):
         hosts = admitted_hosts(line.name, policy)

@@ -154,7 +154,7 @@ other key name, and a tag or digest without its partner.
    | Pin | How to find the value |
    | --- | --- |
    | `LLAMA_CPP_*_TAG`, `PI_VERSION`, `NODE_TAG`, `PLAYWRIGHT_VERSION`, and their `*_DIGEST` keys | [`pins check`](docs/cli.md#pins) prints the eligible versions, release links, and `KEY=VALUE` lines to paste |
-   | `SQUID_VERSION` | The `squid` version of the Debian release `NODE_TAG` names, from [Debian's package list](https://qa.debian.org/madison.php?package=squid); the session proxy's build fails once Debian's mirrors drop the pinned version |
+   | `SQUID_VERSION` | The upstream part (`6.13` of `6.13-2+deb13u4`) of the `squid` version in the Debian release `NODE_TAG` names, from [Debian's package list](https://qa.debian.org/madison.php?package=squid); the session proxy's build takes Debian's newest revision of it, and fails once the release serves another version |
    | Every other pin `pins check` prints as `no resolver`, and a new CUDA family | By hand: the image's repository is in the `FROM` line of its Dockerfile below `services/`, and the `*_DIGEST` is the registry's manifest digest for the new tag, without `sha256:` |
    | The versions a feature or UI pins | Its manifest and lockfile ([Upgrade a feature](#upgrade-a-feature)); `PLAYWRIGHT_VERSION` moves with the `browser` feature's |
 

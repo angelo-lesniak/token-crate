@@ -1,8 +1,8 @@
 ARG NODE_TAG
 ARG NODE_DIGEST
 
-# The session proxy (services.proxy): Debian's Squid at
-# SQUID_VERSION on the base image of the agents, both pinned in pins.env;
+# The session proxy (services.proxy): Debian's Squid, upstream version
+# SQUID_VERSION, on the base image of the agents, both pinned in pins.env;
 # every proxied start has pulled that base image for its agent already. A
 # prebuilt Squid image carries files owned by IDs outside the subordinate
 # ID range of a default rootless Podman setup, which refuses to pull it.
@@ -16,14 +16,16 @@ LABEL org.opencontainers.image.title="TokenCrate session proxy" \
 ARG SQUID_VERSION
 
 # Distribution packages come from the base image's Debian release at build
-# time. Squid and squid-common (which squid requires only at that version
-# or newer) are installed at the pin, and apt stops the build when the
-# mirrors no longer serve it; their other dependencies are unpinned, as in
-# the agent images. The proxy runs as the host user on a read-only root;
-# it writes nothing but its log, which the session binds.
+# time. Squid and squid-common (which squid requires only at its version or
+# newer) are pinned to the upstream version and take Debian's newest
+# revision of it, which carries the security fixes; apt stops the build
+# when the release serves another upstream version. Their other
+# dependencies are unpinned, as in the agent images. The proxy runs as
+# the host user on a read-only root; it writes nothing but its log, which
+# the session binds.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        squid="${SQUID_VERSION}" squid-common="${SQUID_VERSION}" \
+        squid="${SQUID_VERSION}-*" squid-common="${SQUID_VERSION}-*" \
     && rm -rf /var/lib/apt/lists/* \
     && squid -v | head -n 1
 

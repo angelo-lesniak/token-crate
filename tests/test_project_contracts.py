@@ -132,10 +132,12 @@ class ProjectContractTests(unittest.TestCase):
 
     def test_the_session_proxy_installs_the_pinned_squid(self) -> None:
         # squid requires squid-common at its own version or newer, so both
-        # are pinned; apt refuses a version the mirrors do not serve.
+        # are pinned. A Debian revision in the pin would stop the build the
+        # day a security fix replaces that revision.
         self.assertIn(
-            'squid="${SQUID_VERSION}" squid-common="${SQUID_VERSION}"', read_text("services/egress/Dockerfile")
+            'squid="${SQUID_VERSION}-*" squid-common="${SQUID_VERSION}-*"', read_text("services/egress/Dockerfile")
         )
+        self.assertRegex(env.load_pins(PROJECT_ROOT / "pins.env")["SQUID_VERSION"], r"^[0-9]+\.[0-9]+$")
 
     def test_the_agents_seccomp_profile_is_dockers(self) -> None:
         # Podman's own profile allows `unshare -Ur`; Docker's refuses it
@@ -234,6 +236,14 @@ class ProjectContractTests(unittest.TestCase):
         for path in sorted((PROJECT_ROOT / "config" / allowlists.ALLOWLISTS_DIR).glob("*.toml")):
             for key in allowlists.read_allowlist(path, "config").keys:
                 self.assertIn(key, names, f"allowlist {path.stem} names {key}, which cloud-keys.env.example does not")
+
+    def test_the_git_tokens_template_holds_no_value(self) -> None:
+        text = read_text("git-tokens.env.example")
+        for line in text.splitlines():
+            self.assertTrue(not line.strip() or line.startswith("#"), f"git-tokens.env.example line: {line}")
+        names = re.findall(r"^# (GIT_TOKEN_[A-Z0-9_]+)=(.*)$", text, re.MULTILINE)
+        self.assertIn(("GIT_TOKEN_GITHUB_COM", ""), names)
+        self.assertEqual({value for _, value in names}, {""})
 
     def test_no_test_builds_its_path_from_a_system_directory(self) -> None:
         # A CI runner installs node, rg, and the tested Python outside

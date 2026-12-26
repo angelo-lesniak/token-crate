@@ -36,9 +36,11 @@ shell_files=(
   services/agents/git-credential.sh
   services/egress/proxy-start.sh
   services/llama/entrypoint.sh
+  config/features/browser/chromium
   config/features/browser/playwright-cli
   config/features/display/tokencrate-display
   config/features/godot/godot
+  config/uis/pi-web/tokencrate-ui-pi-web
   tests/static.sh
   tests/fixtures/engine-bin/nvidia-smi
 )
@@ -51,7 +53,9 @@ part_syntax() {
     node --check "$file"
   done
   node --check config/features/godot/godot-serve
+  node --check config/features/mcp/mcp/index.js
   node --check config/features/metrics/timings/index.js
+  node --check config/uis/pi-web/prune.js
   node --check services/agents/http-forward.js
   node --check services/agents/shim.js
   node --check tokencrate/stats/pages/served.js

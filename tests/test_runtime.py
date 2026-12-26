@@ -520,10 +520,10 @@ class StackTests(unittest.TestCase):
             older = {legacy.PROJECT_LABEL: "tokencrate", legacy.SERVICE_LABEL: service}
             self.fake.add_container(f"tokencrate-{service}-1", older, port=self.scratch.port)
 
-        add("llama-forward")
-        # Its forwarder holds the model port until the lock is taken.
+        add("llama")
+        # It holds the model port until the lock is taken.
         with mock.patch.object(Engine, "require_port") as port:
-            port.side_effect = lambda *_: self.assertNotIn("tokencrate-llama-forward-1", self.fake.containers())
+            port.side_effect = lambda *_: self.assertNotIn("tokencrate-llama-1", self.fake.containers())
             engine = self.up()
         port.assert_called_once()
         self.assertEqual(self.started(), ["tokencrate-llama-publish", "tokencrate-llama"])

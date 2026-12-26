@@ -48,6 +48,7 @@ def settings_for(root: Path, router_url: str) -> env.Settings:
     values = {
         "LLM_PORT": router_url.rpartition(":")[2],
         "LLM_AGENTS_DIR": str(root / "agents"),
+        "LLM_MODEL_SERVER": "true",
         "LLM_DASHBOARD": "true",
         "LLM_DEVICE": "nvidia",
     }
@@ -673,6 +674,11 @@ class StatsServeTests(unittest.TestCase):
         write_samples(self.settings.metrics_dir, [(now, 0, "")])
         body = self.fetch("/")[1]
         self.assertIn('data-judged="down"><span class="dot" aria-hidden="true"></span>Model server not reachable', body)
+        self.assertEqual(self.router.asked, [])
+
+    def test_without_the_model_server_no_program_on_its_port_is_asked(self) -> None:
+        self.settings.values.update(LLM_MODEL_SERVER="false", LLM_DASHBOARD="false")
+        self.assertIn('data-judged="none"', self.fetch("/")[1])
         self.assertEqual(self.router.asked, [])
 
     def test_the_page_names_the_rendered_profiles_that_draft_with_mtp(self) -> None:

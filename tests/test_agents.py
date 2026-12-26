@@ -445,9 +445,6 @@ class PlanTests(SessionTestCase):
         self.assertEqual(self.fake.calls("run"), [])
         launch, _, _ = self.plan(egress="anthropic")
         self.assertEqual((launch.session.profile, launch.session.access), ("", "filtered"))
-        # A browser UI is a page even without a model.
-        launch, _, _ = self.plan(ui=features.load_ui(self.settings.root, "pi-web"))
-        self.assertEqual(launch.session.access, "offline")
 
     def test_a_start_builds_the_images_it_runs(self) -> None:
         ui = features.load_ui(self.settings.root, "pi-web")

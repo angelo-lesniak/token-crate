@@ -56,6 +56,12 @@ DEVICES = ("nvidia", "amd", "cpu")
 CHOICE_KEYS = {"LLM_DEVICE": DEVICES, "LLM_JUDGE_DEVICE": DEVICES, "LLM_AMD_BACKEND": ("auto", "vulkan", "rocm")}
 # Removed settings, refused with what replaced them rather than ignored.
 REPLACED_KEYS = {"LLM_GPU": "LLM_GPU was replaced by LLM_DEVICE (LLM_GPU=false is LLM_DEVICE=cpu)"}
+# Settings of an older version that a `.env` may still hold, with what does
+# their job now; ignored, so that such a checkout still starts.
+REMOVED_KEYS = {
+    "LLM_DASHBOARD_PORT": "stats --serve shows the dashboard, on the port of its --port",
+    "LLM_MEMORY_SERVER": "the memory feature needs no server: agent pi --memory project",
+}
 # The project name is part of container, volume, and network names.
 PROJECT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 ENV_LINE_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
@@ -358,6 +364,9 @@ def load(root: Path, environ: dict[str, str] | None = None) -> Settings:
     for key, message in REPLACED_KEYS.items():
         if key in file_values or key in environ:
             raise TokenCrateError(message)
+    for key, successor in REMOVED_KEYS.items():
+        if file_values.pop(key, None) is not None:
+            warn(f".env: {key} is no longer a setting ({successor}); delete the line")
     documented = documented_keys(example)
     unknown = sorted(key for key in file_values if key not in documented)
     if unknown:

@@ -334,8 +334,8 @@ def _key_file_problems(settings: Settings) -> list[str]:
 
 def _model_containers(engine: EngineFacts | None, settings: Settings) -> list[tuple[str, dict]]:
     """The running model services of this project and the publishers of
-    their ports, each with its role, those of an older TokenCrate, which
-    `up` replaces, among them; none when the engine cannot list them."""
+    their ports, each with its role, the services of an older TokenCrate,
+    which `up` replaces, among them; none when the engine cannot list them."""
     if engine is None or not engine.reachable:
         return []
     listing = Engine(engine.name, settings)
@@ -375,7 +375,7 @@ def gather(settings: Settings) -> HostFacts:
         port=settings.port,
         port_in_use=bool(loopback_bind_error(settings.port)),
         own_container_holds_port=any(
-            role == "model-publish" and publishes(item, settings.port) for role, item in running
+            role in ("model-publish", "llama") and publishes(item, settings.port) for role, item in running
         ),
         own_model_service_running=any(role in ("llama", "judge") for role, _ in running),
         judge_server=settings.judge_server,

@@ -208,10 +208,7 @@ class KeyFileTests(unittest.TestCase):
             ["GIT_TOKEN_GIT_EXAMPLE_ORG", "GIT_TOKEN_EXAMPLE_ORG"],
         )
         self.assertEqual(names(policy("pypi.org")), [])
-        # Report mode names no host, so nothing is read: a broken file passes.
         self.write("not a line\n")
-        self.assertEqual(names(policy(mode="report")), [])
-        self.assertEqual(names(policy()), [])
         with self.assertRaisesRegex(TokenCrateError, "line 1 is not NAME=value"):
             names(policy("github.com"))
 

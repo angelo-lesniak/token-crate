@@ -38,7 +38,10 @@ def loaded_profile(settings: Settings, history: History, now: float) -> tuple[st
     is switched on (switched off, a young sample is the last one before
     `down`), else what one `GET /models` reports (the router holds one
     loaded model; the first valid name by order if it ever reports
-    several)."""
+    several). Without the local model server nothing is asked: another
+    program may answer on LLM_PORT."""
+    if not settings.model_server:
+        return None, False
     recent = history.answer(f"since={int(now) - FRESH_SECONDS}", now)
     newest = recent["newest_t"]
     ups = [up for up in recent["series"]["up"] if up is not None]

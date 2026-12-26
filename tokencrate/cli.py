@@ -577,6 +577,8 @@ def cmd_allowlists_learn(context: Context, options: Options, names: list[str]) -
     learned = allowlists.learn(settings.root, settings.agents_dir, project, names[0], since, "--replace" in options)
     entry = learned.entry
     print(f"Read {', '.join(str(log) for log in learned.logs)}.")
+    if since is None and learned.logs[0].name.startswith("ui-"):
+        print("A browser UI appends to one log, so this holds every earlier start of it too; --since limits it.")
     if learned.skipped:
         warn(f"{learned.skipped} line(s) of the log are not the proxy's format and were skipped")
     print(

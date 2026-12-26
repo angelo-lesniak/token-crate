@@ -241,7 +241,8 @@ fails when one is missing. Each base image is pulled by tag and digest,
 and the builds check that llama.cpp and Node report the versions their
 tags name. pi's dependency tree is locked by its `npm-shrinkwrap.json`,
 but images are still not bit-for-bit reproducible: distribution packages
-other than Squid change between rebuilds.
+change between rebuilds, and so does Debian's revision of Squid. An
+image you have is not rebuilt for them.
 
 [Upgrade a pin](../CONTRIBUTING.md#upgrade-a-pin) is for a change to
 `pins.env`; to get the current pins, update the checkout.

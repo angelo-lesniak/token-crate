@@ -1,6 +1,6 @@
-"""The unit tests, side by side: every test that
-`python3 -m unittest discover -s tests -t . -p 'test_*.py'` runs, a few
-tests of one class per process, at most JOBS processes at a time.
+"""The unit tests, side by side: every test of tests/test_*.py, a few tests
+of one class per process, at most JOBS processes at a time. Some of them
+fail in one process that runs them all.
 
     python3 -m tests.unit [JOBS]        JOBS defaults to the processors
 
