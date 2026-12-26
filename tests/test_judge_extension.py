@@ -10,12 +10,13 @@ import http.server
 import json
 import os
 import shutil
-import socket
 import subprocess
 import threading
 import time
 import unittest
 from pathlib import Path
+
+from tests.support import free_port
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 EXTENSION = PROJECT_ROOT / "config" / "features" / "judge" / "judge" / "index.js"
@@ -497,9 +498,7 @@ class JudgeExtensionTests(unittest.TestCase):
     def test_a_refused_connection_is_tried_again_until_three_in_a_row(self) -> None:
         # A judge that restarts refuses connections for a moment; nothing
         # listening there at all costs three checks.
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
+        closed = f"http://127.0.0.1:{free_port()}"
         out = self.drive([step for _ in range(4) for step in (*user(), settle())], closed)
         self.assertEqual(out["fetches"], 3)
         first, given_up = out["entries"]

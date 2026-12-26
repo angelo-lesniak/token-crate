@@ -112,6 +112,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from tests.support import free_port  # noqa: E402
 from tokencrate import agenthome, allowlists, egresslog, env, keyfiles, session  # noqa: E402
 from tokencrate import engine as engines  # noqa: E402
 
@@ -297,12 +298,6 @@ def container_env(document: dict) -> dict[str, str]:
     return dict(item.split("=", 1) for item in (document.get("Config") or {}).get("Env") or [] if "=" in item)
 
 
-def free_port() -> str:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return str(probe.getsockname()[1])
-
-
 class Run:
     def __init__(self, arguments: argparse.Namespace) -> None:
         os.environ.pop("HF_TOKEN", None)
@@ -476,7 +471,7 @@ class Run:
                 for path in (self.peer_ui / "ui.toml", self.peer_ui / "tokencrate-ui-pi-web"):
                     text = path.read_text(encoding="utf-8")
                     path.write_text(text.replace(f"/opt/tokencrate/uis/{UI}", f"/opt/tokencrate/uis/{PEER_UI}"))
-            self.start_ui(PEER_UI, "--egress", "report", port=free_port())
+            self.start_ui(PEER_UI, "--egress", "report", port=str(free_port()))
         return self.sessions[PEER_UI]
 
     def terminal(self) -> Session:

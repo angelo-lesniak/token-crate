@@ -25,7 +25,6 @@ set +a
 export COMPOSE_PROJECT_NAME=tokencrate
 export TOKENCRATE_HOME_OWNER=U
 export TOKENCRATE_JUDGE_TIMEOUT_MS=5000
-export TOKENCRATE_ROOT="$PROJECT_ROOT"
 HOST_UID=$(id -u)
 HOST_GID=$(id -g)
 export HOST_UID HOST_GID
@@ -38,7 +37,13 @@ export LLM_SKILLS_DIR="$TEST_ROOT/skills"
 export LLM_LOCAL_SKILLS_DIR="$TEST_ROOT/local-skills"
 export LLM_AGENT_PROJECT_DIR="$TEST_ROOT/project"
 mkdir -p "$LLM_WEIGHTS_DIR" "$LLM_AGENTS_DIR/pi" \
-  "$LLM_SKILLS_DIR" "$LLM_LOCAL_SKILLS_DIR" "$LLM_AGENT_PROJECT_DIR" build/agents/pi local
+  "$LLM_SKILLS_DIR" "$LLM_LOCAL_SKILLS_DIR" "$LLM_AGENT_PROJECT_DIR"
+# podman-compose creates a missing bind source as a directory, and `up`
+# cannot write build/models.ini over one: it renders in a copy.
+export TOKENCRATE_ROOT="$TEST_ROOT/checkout"
+mkdir -p "$TOKENCRATE_ROOT"
+cp -R -- compose.yaml compose pins.env "$TOKENCRATE_ROOT/"
+ln -s -- "$PROJECT_ROOT/config" "$PROJECT_ROOT/services" "$TOKENCRATE_ROOT/"
 network_log="$TEST_ROOT/network.log"
 
 fake_engine="$PROJECT_ROOT/tests/fixtures/podman-compose-bin/podman"
@@ -47,8 +52,9 @@ python_bin=python3
 command -v python3 >/dev/null 2>&1 || python_bin=python
 # The pi service builds a Dockerfile the wrapper renders per feature
 # selection; render the empty selection so Compose can resolve the path.
-TOKENCRATE_FEATURES_TAG=$("$python_bin" -c 'from tokencrate import PROJECT_ROOT, features; print(features.render(PROJECT_ROOT, PROJECT_ROOT / "build", features.select(PROJECT_ROOT, "")))')
+TOKENCRATE_FEATURES_TAG=$("$python_bin" -c 'import pathlib, sys; from tokencrate import PROJECT_ROOT, features; print(features.render(PROJECT_ROOT, pathlib.Path(sys.argv[1], "build"), features.select(PROJECT_ROOT, "")))' "$TOKENCRATE_ROOT")
 export TOKENCRATE_FEATURES_TAG
+cd "$TOKENCRATE_ROOT"
 
 # podman-compose warns about every network the selected services leave
 # unused; its output is shown only when a render fails.
@@ -84,7 +90,7 @@ render --file compose.yaml --file compose/llama-cuda.yaml --file compose/podman.
 # network (tests/static.sh checks the Docker render).
 podman-compose --file compose.yaml --file compose/llama-cuda.yaml --file compose/llama-metrics.yaml \
   --file compose/podman.yaml --env-file pins.env --podman-path "$fake_engine" config 2>/dev/null \
-  | TOKENCRATE_METRICS="$PROJECT_ROOT/data/metrics" "$python_bin" -c '
+  | TOKENCRATE_METRICS="$TOKENCRATE_ROOT/data/metrics" "$python_bin" -c '
 import os, sys, yaml
 llama = yaml.safe_load(sys.stdin)["services"]["llama"]
 mounts = {mount["target"]: mount for mount in llama["volumes"]}
@@ -148,7 +154,7 @@ grep -Fq -- '--read-only' "$network_log" \
 grep -Fq -- 'keep-id' "$network_log" \
   || { printf 'podman-compose compatibility: agent-pi does not use keep-id\n' >&2; exit 1; }
 # Docker's seccomp profile and the memory limit of .env (compose.yaml).
-grep -Fq -- "--security-opt seccomp=$PROJECT_ROOT/services/agents/seccomp.json" "$network_log" \
+grep -Fq -- "--security-opt seccomp=$TOKENCRATE_ROOT/services/agents/seccomp.json" "$network_log" \
   || { printf "podman-compose compatibility: agent-pi does not load Docker's seccomp profile\n" >&2; exit 1; }
 grep -Fq -- " -m $LLM_AGENT_MEMORY_LIMIT " "$network_log" \
   || { printf 'podman-compose compatibility: agent-pi has no memory limit\n' >&2; exit 1; }

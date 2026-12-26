@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import queue
-import socket
 import subprocess
 import threading
 import time
@@ -19,6 +18,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from tests.support import free_port
 from tokencrate import engine, env, runtime, session, uis
 
 RPC_TIMEOUT = float(os.environ.get("RPC_TIMEOUT", "1200"))
@@ -158,12 +158,7 @@ def run(root: Path, project: Path) -> None:
             for n in uis.container_names(name)
         )
 
-    def free_port():
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            return str(sock.getsockname()[1])
-
-    port = free_port()
+    port = str(free_port())
     before = stable_identity()
     assert len(before[1]) == 2, before
     cli("ui", "pi-web", "--features", "", "--dir", str(project), "--port", port)
@@ -259,7 +254,15 @@ exit "$fail"
                 'state = ".concurrent-failure"\n'
             )
             failed = cli(
-                "ui", "concurrent-failure", "--features", "", "--dir", str(other), "--port", free_port(), check=False
+                "ui",
+                "concurrent-failure",
+                "--features",
+                "",
+                "--dir",
+                str(other),
+                "--port",
+                str(free_port()),
+                check=False,
             )
             stopped = f"the container {uis.container_names('concurrent-failure')[0]} is exited before it answered"
             assert failed.returncode and stopped in failed.stderr, failed
@@ -295,7 +298,7 @@ exit "$fail"
         until(lambda: len(web_answers()) >= 2)
         # A different project, selection and port apply to the replaced UI
         # and leave the model alone.
-        cli("ui", "pi-web", "--features", "coding", "--dir", str(other), "--port", free_port())
+        cli("ui", "pi-web", "--features", "coding", "--dir", str(other), "--port", str(free_port()))
         assert before == stable_identity()
         changed = json.loads(
             selected.command("inspect", "--format", "{{json .}}", ui_ids("pi-web")[0], capture=True).stdout

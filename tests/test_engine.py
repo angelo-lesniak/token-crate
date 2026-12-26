@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 from unittest.mock import patch
 
-from tests.support import Scratch
+from tests.support import Scratch, free_port
 from tokencrate import TokenCrateError, engine, env
 
 
@@ -478,10 +478,10 @@ class EngineTests(unittest.TestCase):
 
     def test_the_port_check_is_one_bind_for_doctor_and_the_start(self) -> None:
         docker = engine.Engine("docker", self.settings())
+        port = str(free_port())
         with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
+            listener.bind(("127.0.0.1", int(port)))
             listener.listen(1)
-            port = str(listener.getsockname()[1])
             self.assertIn("in use", engine.loopback_bind_error(port))
             with self.assertRaisesRegex(TokenCrateError, f"cannot use host port {port}: "):
                 docker.require_port("llama", port)

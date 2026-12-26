@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import SOURCE_ROOT
+from tests.support import SOURCE_ROOT, free_port
 from tokencrate import TokenCrateError, devices, doctor, env, features, keyfiles
 from tokencrate.doctor import AmdFacts, Finding, HostFacts, NvidiaFacts, SetProblem, StorageFact
 from tokencrate.engine import Engine, EngineFacts, Selection
@@ -1065,10 +1065,10 @@ class GatherTests(unittest.TestCase):
     def test_gather_judges_the_port_with_the_bind_the_start_makes(self) -> None:
         # A loopback listener occupies the port the way a service would;
         # once it is gone, the same port is free. No `ss` is consulted.
+        port = str(free_port())
         with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
+            listener.bind(("127.0.0.1", int(port)))
             listener.listen(1)
-            port = str(listener.getsockname()[1])
             self.assertTrue(doctor.gather(self.settings(LLM_PORT=port)).port_in_use)
         self.assertFalse(doctor.gather(self.settings(LLM_PORT=port)).port_in_use)
 

@@ -12,6 +12,7 @@
 #   bash tests/compose-golden.sh            compare, fail on any difference
 #   bash tests/compose-golden.sh --update   rewrite the goldens
 #
+# COMPOSE_GOLDEN_JOBS renders at a time, one per processor by default.
 # Each render runs with an empty environment plus the variables named
 # here, so neither the caller's settings nor a secret reaches a golden. A
 # Compose version other than the one in versions.txt renders differently
@@ -42,7 +43,7 @@ docker compose version >/dev/null 2>&1 \
 docker_version=$(docker compose version --short)
 podman_compose_version=$(podman-compose --version 2>/dev/null | sed -n 's/^podman-compose version //p')
 
-goldens=tests/fixtures/compose-golden
+goldens=$PROJECT_ROOT/tests/fixtures/compose-golden
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 out="$work/out"
@@ -50,7 +51,13 @@ out="$work/out"
 # missing one), as tests/podman-compose.sh points them.
 test_root="$work/root"
 mkdir -p "$out" "$test_root/models" "$test_root/agents/pi" "$test_root/skills" "$test_root/local-skills" \
-  "$test_root/project" "$test_root/session" build/agents/pi local
+  "$test_root/project" "$test_root/session"
+# podman-compose creates a missing bind source as a directory, and `up`
+# cannot write build/models.ini over one: it renders in a copy.
+checkout="$test_root/checkout"
+mkdir -p "$checkout"
+cp -R -- compose.yaml compose pins.env "$checkout/"
+ln -s -- "$PROJECT_ROOT/config" "$PROJECT_ROOT/services" "$checkout/"
 touch "$test_root/egress.jsonl"
 printf 'ANTHROPIC_API_KEY=sk-fixture-not-a-key\n' > "$test_root/cloud-keys"
 fake_engine="$PROJECT_ROOT/tests/fixtures/podman-compose-bin/podman"
@@ -58,14 +65,15 @@ chmod +x "$fake_engine"
 
 # Stand-ins for the host user and group, replaced by placeholders.
 readonly HOST_UID=59001 HOST_GID=59002
-features_tag=$("$python_bin" -c 'from tokencrate import PROJECT_ROOT, features; print(features.render(PROJECT_ROOT, PROJECT_ROOT / "build", features.select(PROJECT_ROOT, "")))')
+features_tag=$("$python_bin" -c 'import pathlib, sys; from tokencrate import PROJECT_ROOT, features; print(features.render(PROJECT_ROOT, pathlib.Path(sys.argv[1], "build"), features.select(PROJECT_ROOT, "")))' "$checkout")
 
 # The settings at their documented defaults (.env.example is shell-literal)
 # and the values the wrapper derives on each call (Engine.compose), per
 # engine.
 mapfile -t reference < <(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' .env.example)
+cd "$checkout"
 common_env=("${reference[@]}" COMPOSE_PROJECT_NAME=tokencrate TOKENCRATE_JUDGE_TIMEOUT_MS=5000
-  "TOKENCRATE_ROOT=$PROJECT_ROOT" "HOST_UID=$HOST_UID" "HOST_GID=$HOST_GID" "TOKENCRATE_FEATURES_TAG=$features_tag"
+  "TOKENCRATE_ROOT=$checkout" "HOST_UID=$HOST_UID" "HOST_GID=$HOST_GID" "TOKENCRATE_FEATURES_TAG=$features_tag"
   COMPOSE_REMOVE_ORPHANS=false)
 docker_env=("${common_env[@]}" "TOKENCRATE_HOME_OWNER=uid=$HOST_UID,gid=$HOST_GID")
 podman_env=("${common_env[@]}" TOKENCRATE_HOME_OWNER=U BUILDAH_FORMAT=docker
@@ -77,7 +85,7 @@ podman_env=("${common_env[@]}" TOKENCRATE_HOME_OWNER=U BUILDAH_FORMAT=docker
 # normalize <json|argv|yaml> <raw> <golden>: placeholders for the values
 # that differ between machines and calls; JSON and argv one value a line.
 normalize() {
-  GOLDEN_ROOT=$PROJECT_ROOT GOLDEN_TEST_ROOT=$test_root GOLDEN_FEATURES_TAG=$features_tag \
+  GOLDEN_ROOT=$checkout GOLDEN_TEST_ROOT=$test_root GOLDEN_FEATURES_TAG=$features_tag \
     GOLDEN_UID=$HOST_UID GOLDEN_GID=$HOST_GID "$python_bin" -c '
 import json, os, re, shlex, sys
 
@@ -153,7 +161,7 @@ render() {
 declare -A seen=()
 index="$work/index.tsv"
 printf 'id\tparser\tvariables\tfiles and profiles\tcommand\n' > "$index"
-parallel=$(nproc 2>/dev/null || printf 4)
+parallel=${COMPOSE_GOLDEN_JOBS:-$(nproc)}
 
 # golden <id> <docker|podman> [VARIABLE=value...] -- <files and profiles...> [-- <command...>]
 # Renders one combination: `config` unless a command is given (podman only).
