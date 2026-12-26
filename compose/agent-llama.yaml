@@ -1,7 +1,0 @@
-# Opt-in overlay, after compose/agent-session.yaml: a terminal session whose
-# session proxy relays the local model server. The session network has no
-# llama on it, so the name is a hosts entry with the relay's address, which
-# the wrapper read at start and which lives as long as the session.
-services:
-  agent-pi:
-    extra_hosts: ["llama:${TOKENCRATE_LLAMA_ADDRESS:?set by bin/tokencrate}"]

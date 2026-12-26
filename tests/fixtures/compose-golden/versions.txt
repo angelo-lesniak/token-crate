@@ -1,2 +1,0 @@
-docker compose	5.8.1
-podman-compose	1.6.0

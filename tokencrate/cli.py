@@ -436,11 +436,11 @@ def cmd_up(context: Context, options: Options, _names: list[str]) -> None:
 
 
 def cmd_down(context: Context, _options: Options, _names: list[str]) -> None:
-    runtime.stop_stack(engines.detect(context.settings, launching=False))
+    runtime.stop_stack(engines.detect(context.settings))
 
 
 def cmd_status(context: Context, _options: Options, _names: list[str]) -> None:
-    engine = engines.detect(context.settings, launching=False)
+    engine = engines.detect(context.settings)
     if old := legacy.problem(engine):
         warn(old)
     runtime.print_containers(context.settings, engine)
@@ -451,7 +451,7 @@ def cmd_status(context: Context, _options: Options, _names: list[str]) -> None:
 
 def cmd_logs(context: Context, _options: Options, _names: list[str]) -> int:
     require_model_server(context.settings, "logs", "browser UIs have ui logs")
-    engine = engines.detect(context.settings, launching=False)
+    engine = engines.detect(context.settings)
     llama = engine.container("llama")
     if llama is None:
         raise TokenCrateError("there is no llama container (run: bash bin/tokencrate up)")
@@ -616,14 +616,14 @@ def cmd_ui(context: Context, options: Options, names: list[str]) -> int:
 
 
 def cmd_ui_action(action: str, context: Context, _options: Options, names: list[str]) -> int:
-    engine = engines.detect(context.settings, launching=False)
+    engine = engines.detect(context.settings)
     name = names[0] if names else ""
     return uis.stop(engine, name) if action == "stop" else uis.logs(engine, name)
 
 
 def cmd_display_view(context: Context, options: Options, _names: list[str]) -> int:
     return display.serve(
-        engines.detect(context.settings, launching=False),
+        engines.detect(context.settings),
         options.get("--container", ""),
         options.get("--display", "").lstrip(":"),
         int(options.get("--port", display.VIEW_PORT)),

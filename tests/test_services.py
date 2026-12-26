@@ -87,6 +87,7 @@ class ShapeTestCase(unittest.TestCase):
         self.write("pins.env", PINS)
         self.write("services/agents/shim.js", "// a shim\n")
         self.write("build/models.ini", "[*]\n")
+        self.write("config/llama/ui-config.json", "{}\n")
         # An AMD host: one render node, whose group is 989.
         self.group = "keep-groups or a number"
         self.backend = "vulkan"
@@ -178,6 +179,8 @@ class GoldenTests(ShapeTestCase):
         for position, argument in enumerate(arguments):
             if argument.startswith("--") or position in (image, image + 1):
                 lines.append([])
+            # A digest beside the word "token" reads as a leaked key to gitleaks.
+            argument = re.sub("(-sha256=)[0-9a-f]{64}$", r"\1<DIGEST>", argument)
             lines[-1].append(argument.replace(str(self.root), "<ROOT>"))
         return "".join(f"{shlex.join(line)}\n" for line in lines)
 
@@ -366,6 +369,7 @@ class ShapeTests(ShapeTestCase):
     def test_a_changed_file_that_is_read_once_changes_the_container(self) -> None:
         for shape, file in (
             (llama, "build/models.ini"),
+            (llama, "config/llama/ui-config.json"),
             (services.model_publisher, "services/agents/shim.js"),
         ):
             before = shape(HOSTS[0], self.settings())
@@ -374,10 +378,11 @@ class ShapeTests(ShapeTestCase):
             self.assertNotEqual(before, shape(HOSTS[0], self.settings()), file)
 
     def test_the_configuration_label_is_what_a_session_start_compares(self) -> None:
+        # The chat UI's defaults are not part of it: no session needs them.
         settings = self.settings()
+        self.write("config/llama/ui-config.json", "changed\n")
         self.assertEqual(
-            dict(llama(HOSTS[0], settings).labels),
-            {"io.tokencrate.config-sha256": runtime.config_digest(settings)},
+            dict(llama(HOSTS[0], settings).labels)["io.tokencrate.config-sha256"], runtime.config_digest(settings)
         )
 
     def test_rocm_without_its_compute_node_is_refused_naming_the_setting(self) -> None:
@@ -447,6 +452,15 @@ class ShapeTests(ShapeTestCase):
     def test_the_judge_serves_the_weights_that_up_requires(self) -> None:
         weights = models.catalog(SOURCE_ROOT / "config")[runtime.JUDGE_WEIGHTS]
         self.assertEqual(services.JUDGE_MODEL, f"/models/{weights.main.destination}")
+
+    def test_the_judge_feature_reads_what_a_session_gets_and_asks_for_the_judges_alias(self) -> None:
+        feature = SOURCE_ROOT / "config/features/judge/judge"
+        read = set(re.findall(r"process\.env\.(TOKENCRATE_JUDGE_\w+)", (feature / "index.js").read_text()))
+        self.assertEqual(read, {"TOKENCRATE_JUDGE_URL", "TOKENCRATE_JUDGE_TIMEOUT_MS"})
+        self.assertLessEqual(read, set(dict(services.agent(HOSTS[0], self.settings(), session()).environment)))
+        command = judge(HOSTS[0], self.settings()).command
+        alias = command[command.index("--alias") + 1]
+        self.assertIn(f'const MODEL = "{alias}";', (feature / "client.js").read_text())
 
 
 class AmdHostTests(unittest.TestCase):

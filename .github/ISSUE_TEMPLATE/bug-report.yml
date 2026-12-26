@@ -30,8 +30,8 @@ body:
     attributes:
       label: Container engine
       options:
-        - Rootless Podman with podman-compose
-        - Docker Engine with Compose v2
+        - Rootless Podman
+        - Docker Engine
         - Other / configuration only
     validations:
       required: true
@@ -39,7 +39,7 @@ body:
     id: host
     attributes:
       label: Host and GPU details
-      description: Include OS, engine/Compose, NVIDIA driver, GPU, and nvidia-ctk versions when relevant.
+      description: Include OS, container engine, NVIDIA driver, GPU, and nvidia-ctk versions when relevant.
     validations:
       required: true
   - type: textarea

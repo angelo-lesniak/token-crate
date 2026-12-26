@@ -2,9 +2,7 @@
 networks of this project on it.
 
 Podman is selected before Docker; `CONTAINER_ENGINE` fixes the choice. Podman
-must be rootless and run crun (the keep-id mapping relies on it), and its
-Compose provider must keep CDI device requests when a model service runs on
-`nvidia` (the Docker Compose plugin drops them).
+must be rootless and run crun (the keep-id mapping relies on it).
 """
 
 from __future__ import annotations
@@ -13,6 +11,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -41,6 +40,9 @@ from .env import Settings
 from .files import write_atomic
 
 ENGINES = ("podman", "docker")
+# The first Docker whose ports on 127.0.0.1 no other machine reaches
+# (`exposed_ports`).
+DOCKER_LOOPBACK_MAJOR = 28
 # Docker's bridges, by `Container.network`. No container reaches another on
 # its bridge; a publisher's packets keep their private source address, so
 # none of them finds a way back from outside the host.
@@ -112,24 +114,6 @@ def tool_output(command: list[str], env: dict[str, str]) -> str | None:
     return run_tool(command, env)[0]
 
 
-def compose_provider_version(name: str, env: dict[str, str]) -> str:
-    """The Compose provider's version line. `podman compose version` prints
-    Podman's own version first and the provider's line after it."""
-    output = tool_output([name, "compose", "version"], env) or ""
-    for line in output.splitlines():
-        if "compose" in line.lower():
-            return line.strip()
-    return ""
-
-
-def podman_compose_keeps_cdi(provider: str) -> bool:
-    """`podman compose` can delegate to the Docker Compose plugin, which drops
-    CDI `devices:` entries; the GPU path needs podman-compose. `provider` is
-    the line `podman compose version` printed."""
-    provider = provider.lower()
-    return "docker-compose" not in provider and "docker compose" not in provider
-
-
 def podman_rootless_crun(env: dict[str, str]) -> tuple[str, str]:
     """(rootless, runtime) as Podman reports them, or empty strings."""
     output = tool_output(["podman", "info", "--format", "{{.Host.Security.Rootless}}/{{.Host.OCIRuntime.Name}}"], env)
@@ -137,6 +121,31 @@ def podman_rootless_crun(env: dict[str, str]) -> tuple[str, str]:
         return "", ""
     rootless, _, runtime = output.strip().partition("/")
     return rootless, runtime
+
+
+def docker_version(env: dict[str, str]) -> str:
+    """The version of Docker's daemon, or an empty string; `docker --version`
+    names the client's."""
+    return (tool_output(["docker", "version", "--format", "{{.Server.Version}}"], env) or "").strip()
+
+
+def major_version(version: str) -> int | None:
+    major = version.partition(".")[0]
+    return int(major) if re.fullmatch(r"[0-9]+", major) else None
+
+
+def exposed_ports(version: str) -> str:
+    """Why this Docker Engine must publish no port; empty when it may. From
+    28 on, Docker drops what other machines send to a port published on
+    127.0.0.1; a version that cannot be read may be older."""
+    major = major_version(version)
+    if major is not None and major >= DOCKER_LOOPBACK_MAJOR:
+        return ""
+    return (
+        f"Docker Engine {DOCKER_LOOPBACK_MAJOR} or newer is required to publish a port (found: "
+        f"{version or 'unknown'}): an older one lets machines on the same network segment reach the ports it "
+        "publishes on 127.0.0.1; update Docker"
+    )
 
 
 @dataclass
@@ -150,19 +159,15 @@ class EngineFacts:
     reachable: bool = False
     # The first line of what the engine said when it was not reachable.
     error: str = ""
-    provider: str = ""
-    # Docker: the daemon's version; `docker --version` is the client's.
-    server_version: str = ""
+    # `docker_version`, where it was asked: `doctor` does, `detect` does not.
+    server_version: str | None = None
     rootless: str = ""
     runtime: str = ""
-    keeps_cdi: bool = True
 
     @property
     def usable(self) -> bool:
-        """Reachable with a Compose provider; Podman also rootless with crun."""
-        if not (self.reachable and self.provider):
-            return False
-        return self.name != "podman" or (self.rootless, self.runtime) == ("true", "crun")
+        """Reachable; Podman also rootless with crun."""
+        return self.reachable and (self.name != "podman" or (self.rootless, self.runtime) == ("true", "crun"))
 
 
 def inspect_engine(name: str, env: dict[str, str]) -> EngineFacts:
@@ -176,13 +181,8 @@ def inspect_engine(name: str, env: dict[str, str]) -> EngineFacts:
     facts.reachable = info is not None
     if not facts.reachable:
         return facts
-    facts.provider = compose_provider_version(name, env)
-    if name == "docker":
-        server = tool_output(["docker", "version", "--format", "{{.Server.Version}}"], env)
-        facts.server_version = (server or "").strip()
-    if name == "podman" and facts.provider:
+    if name == "podman":
         facts.rootless, facts.runtime = podman_rootless_crun(env)
-        facts.keeps_cdi = podman_compose_keeps_cdi(facts.provider)
     return facts
 
 
@@ -190,6 +190,8 @@ def inspect_engine(name: str, env: dict[str, str]) -> EngineFacts:
 class Engine:
     name: str
     settings: Settings
+    # Docker's, once something asked for it (`docker_version`).
+    server_version: str | None = None
     # Whether Ctrl-C came during an `uninterrupted` block.
     interrupted: bool = field(default=False, init=False)
     _apart: bool = field(default=False, init=False)
@@ -325,9 +327,20 @@ class Engine:
         found = self._inspect("container", [name])
         return bool(found) and not self._owns(found[0])
 
+    def _require_loopback_ports(self) -> None:
+        """Refuse a Docker whose published ports other machines reach."""
+        if self.name != "docker":
+            return
+        if self.server_version is None:
+            self.server_version = docker_version(self.env)
+        if problem := exposed_ports(self.server_version):
+            raise TokenCrateError(problem)
+
     def require_port(self, name: str, port: str) -> None:
-        """Accept an occupied port only when the named container publishes
-        it; an empty name accepts none."""
+        """Refuse a port that `start` could not publish. An occupied one is
+        accepted only when the named container publishes it; an empty name
+        accepts none."""
+        self._require_loopback_ports()
         for item in self.containers(all_states=False):
             if publishes(item, port):
                 if name and name_of(item) == name:
@@ -346,6 +359,8 @@ class Engine:
     def start(self, container: Container, image_id: str = "") -> None:
         """Run the container in the background, on Docker with its bridge.
         The caller holds the stack lock."""
+        if container.ports:
+            self._require_loopback_ports()
         self._require_volumes(container)
         if self.name == "docker" and container.network != "none":
             self._ensure_bridge(container.network)
@@ -548,12 +563,8 @@ def stack_runs_on(recorded: str, requested: str) -> str:
 # The wording of the engine gate, shared so that `detect`, which refuses,
 # and `doctor`, which reports, cannot drift apart. `detect` adds the
 # pointer to `doctor`; `doctor` is already the report.
-NO_USABLE_ENGINE = "neither Podman nor Docker has both a reachable engine and Compose provider"
+NO_USABLE_ENGINE = "neither a rootless Podman with crun nor Docker is reachable"
 RUN_DOCTOR = "run: bash bin/tokencrate doctor"
-COMPOSE_PLUGIN_DROPS_CDI = "the Podman compose provider is the Docker Compose plugin, which drops CDI GPU devices"
-INSTALL_PODMAN_COMPOSE = (
-    "install podman-compose, or set LLM_DEVICE (and LLM_JUDGE_DEVICE with the judge server) to amd or cpu"
-)
 
 
 def unsupported_engine(name: str) -> str:
@@ -590,7 +601,7 @@ def select(env: dict[str, str], requested: str) -> Selection:
     return Selection(candidates=tuple(present))
 
 
-def detect(settings: Settings, *, launching: bool = True, selection: Selection | None = None) -> Engine:
+def detect(settings: Settings, *, selection: Selection | None = None) -> Engine:
     """The engine every command uses; `selection` is what `doctor.gather`
     already probed, so `up` probes once. The stack record decides when
     CONTAINER_ENGINE is unset and refuses a setting that disagrees."""
@@ -605,10 +616,5 @@ def detect(settings: Settings, *, launching: bool = True, selection: Selection |
     if recorded and facts.name != recorded:
         raise TokenCrateError(stack_runs_on(recorded, facts.name))
     if not facts.usable:
-        raise TokenCrateError(
-            f"{facts.name} needs a reachable engine and a working Compose provider (Podman: rootless with crun); "
-            f"{RUN_DOCTOR}"
-        )
-    if launching and facts.name == "podman" and settings.uses("nvidia") and not facts.keeps_cdi:
-        raise TokenCrateError(f"{COMPOSE_PLUGIN_DROPS_CDI}; {INSTALL_PODMAN_COMPOSE}")
-    return Engine(facts.name, settings)
+        raise TokenCrateError(f"{facts.name} needs a reachable engine (Podman: rootless with crun); {RUN_DOCTOR}")
+    return Engine(facts.name, settings, facts.server_version)

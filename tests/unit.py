@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # The most tests of a class in one process: few, since the slowest class
 # takes longer than all the others need side by side.
 GROUP = 4
+STOPS = (signal.SIGINT, signal.SIGTERM)
 
 
 def cases(suite: unittest.TestSuite) -> list[unittest.TestCase]:
@@ -89,6 +90,7 @@ def start(tests: list[unittest.TestCase], base: Path) -> int:
         return pid
     status = 1
     try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)
         # Descriptors, not sys.stderr: a test's subprocesses write there too.
         output = os.open(base.with_suffix(".out"), os.O_WRONLY | os.O_CREAT, 0o600)
         os.dup2(output, 1)
@@ -133,7 +135,12 @@ def run(discovered: list[unittest.TestCase], jobs: int) -> int:
             while waiting and len(running) < jobs:
                 number, tests = waiting.pop()
                 base = Path(scratch) / str(number)
+                # A stop during the fork would be lost in an at-fork callback of
+                # a library, and one right after it would leave the process
+                # running and out of the report.
+                signal.pthread_sigmask(signal.SIG_BLOCK, STOPS)
                 running[start(tests, base)] = (base, tests)
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, STOPS)
             pid, status = os.wait()
             base, tests = running.pop(pid)
             name = f"{type(tests[0]).__module__}.{type(tests[0]).__qualname__}"

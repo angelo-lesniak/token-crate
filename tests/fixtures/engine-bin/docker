@@ -12,12 +12,11 @@ log of its calls are beside the scratch checkout (PYTHONPATH). Controls
   FAKE_ENGINE_UI=<name>             the container of that browser UI exists
   FAKE_ENGINE_STATE=<status>        the state of these, and of what `run --detach` starts (default: running)
   FAKE_ENGINE_LOGS=<text>           what `logs` prints (default: the ready lines of the container's command)
-  FAKE_ENGINE_RUN_STATUS=<n>        the status of a container in the foreground
   FAKE_ENGINE_EXEC_STATUS=<n>       `exec` exits with this status after its trace
   FAKE_ENGINE_FAIL=<regex>          a call whose arguments match fails with status 125
   FAKE_ENGINE_SLOW=<regex>          a call whose arguments match creates engine.slow and takes a second
   FAKE_ENGINE_IMAGE=<id>            the ID of every image (default: empty)
-  FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN=true   `podman compose version` names the Docker plugin
+  FAKE_DOCKER_VERSION=<version>     the version of Docker's daemon
   FAKE_PODMAN_ROOTLESS=false / FAKE_PODMAN_RUNTIME=runc   `podman info --format` values
 """
 
@@ -179,7 +178,7 @@ def run(state):
     trace("run")
     if "--rm" not in found:
         fail("a container in the foreground stays behind")
-    return int(os.environ.get("FAKE_ENGINE_RUN_STATUS", "0"))
+    return 0
 
 
 def listing(state, kind):
@@ -254,6 +253,9 @@ def objects(state):
     first, second = arguments[0], arguments[1] if len(arguments) > 1 else ""
     if first == "run":
         return run(state)
+    if arguments == ["version", "--format", "{{.Server.Version}}"]:
+        print(os.environ.get("FAKE_DOCKER_VERSION", "29.7.2-fake"))
+        return 0
     if first == "ps":
         trace("ps")
         return 0
@@ -305,17 +307,6 @@ elif first == "info":
         print(f"{rootless}/{runtime}")
     else:
         print(f"fake {name} engine")
-elif arguments[:2] == ["compose", "version"]:
-    if name == "podman":
-        print("podman version 6.1.0-fake")
-        if os.environ.get("FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN") == "true":
-            print("Docker Compose version v2.0.0-fake")
-        else:
-            print("podman-compose version 1.6.0-fake")
-    else:
-        print("Docker Compose version fake")
-elif arguments == ["version", "--format", "{{.Server.Version}}"]:
-    print("29.7.2-fake")
 elif arguments[:2] == ["image", "inspect"]:
     # No label: `images.build` builds.
     if "{{.Id}}" in arguments:

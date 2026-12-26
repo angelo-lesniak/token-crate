@@ -9,6 +9,7 @@ import os
 import signal
 import time
 import unittest
+from unittest import mock
 
 from tests import unit
 
@@ -95,14 +96,29 @@ class RunnerTests(unittest.TestCase):
                 os.kill(os.getppid(), signal.SIGTERM)
                 time.sleep(60)
 
+        fork = os.fork
+
+        def slow_fork() -> int:
+            """The stop comes before the runner knows the process."""
+            pid = fork()
+            if pid:
+                time.sleep(0.5)
+            return pid
+
         load = unittest.defaultTestLoader.loadTestsFromTestCase
-        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as stopped:
-            unit.run(unit.cases(unittest.TestSuite(map(load, (Fails, Hangs)))), jobs=1)
-        self.assertEqual(stopped.exception.code, 143)
-        self.assertIn("AssertionError: planted failure", output.getvalue())
-        self.assertRegex(
-            output.getvalue(), r"interrupted while these ran:\n.*Hangs\.test_hangs\na line before it hangs\n"
-        )
+        for forks in (fork, slow_fork):
+            with (
+                self.subTest(forks=forks.__name__),
+                mock.patch.object(os, "fork", forks),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+            ):
+                with self.assertRaises(SystemExit) as stopped:
+                    unit.run(unit.cases(unittest.TestSuite(map(load, (Fails, Hangs)))), jobs=1)
+                self.assertEqual(stopped.exception.code, 143)
+                self.assertIn("AssertionError: planted failure", output.getvalue())
+                self.assertRegex(
+                    output.getvalue(), r"interrupted while these ran:\n.*Hangs\.test_hangs\na line before it hangs\n"
+                )
 
     def test_every_test_of_a_class_runs_once_in_groups_that_share_no_state(self) -> None:
         seen: list[str] = []

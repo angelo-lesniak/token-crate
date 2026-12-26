@@ -1,5 +1,5 @@
 // What the user sees of the judge: a status in pi's footer and in pi-web,
-// such as `judge: 4 asked, 1 advised` or `judge: off, no judge service`,
+// such as `judge: 4 asked, 1 advised` or `judge: off, 3 failed requests in a row`,
 // and one `judge` entry in the session file per answered question, with
 // the check, the verdicts, and whether the judge advised. The model never
 // reads session entries. A resumed session counts its earlier entries.

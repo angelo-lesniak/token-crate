@@ -141,8 +141,8 @@ class EntrypointTests(unittest.TestCase):
 
     def test_the_guard_keeps_its_seeded_hosts(self) -> None:
         # The guard feature's seed, as its build step installs it: every
-        # session sits on internal networks, where a service name is a peer
-        # or reaches nothing, so its trusted names stay.
+        # session is without a network, where a service name is its own
+        # loopback, so its trusted names stay.
         seeded = self.image / "home-seed" / ".pi" / "agent" / "pi-warden" / "config.json"
         seeded.parent.mkdir(parents=True)
         shutil.copy(SOURCE_ROOT / "config" / "features" / "guard" / "pi-warden.json", seeded)

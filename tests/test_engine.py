@@ -60,19 +60,6 @@ class EngineTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "rootless with crun"):
             engine.detect(self.settings(CONTAINER_ENGINE="podman", FAKE_PODMAN_ROOTLESS="false"))
 
-    def test_docker_compose_plugin_under_podman_blocks_the_gpu_path_only(self) -> None:
-        with self.assertRaisesRegex(TokenCrateError, "drops CDI GPU devices"):
-            engine.detect(self.settings(CONTAINER_ENGINE="podman", FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN="true"))
-        cpu = engine.detect(
-            self.settings(CONTAINER_ENGINE="podman", FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN="true", LLM_DEVICE="cpu")
-        )
-        self.assertEqual(cpu.name, "podman")
-        # A judge on nvidia needs the CDI devices too, but only when it runs.
-        judged = {"FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN": "true", "LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "nvidia"}
-        engine.detect(self.settings(CONTAINER_ENGINE="podman", **judged))
-        with self.assertRaisesRegex(TokenCrateError, "drops CDI GPU devices"):
-            engine.detect(self.settings(CONTAINER_ENGINE="podman", LLM_JUDGE_SERVER="true", **judged))
-
     def test_the_stack_record_decides_the_engine_and_refuses_a_disagreeing_setting(self) -> None:
         # Podman is usable, so detection would pick it; a stack recorded on
         # Docker keeps `down` and `status` on Docker until it is forgotten.
@@ -81,14 +68,14 @@ class EngineTests(unittest.TestCase):
             json.loads((self.scratch.root / "build" / "stack.json").read_text()),
             {"engine": "docker", "project": "tokencrate"},
         )
-        self.assertEqual(engine.detect(self.settings(CONTAINER_ENGINE=""), launching=False).name, "docker")
+        self.assertEqual(engine.detect(self.settings(CONTAINER_ENGINE="")).name, "docker")
         self.assertEqual(engine.detect(self.settings(CONTAINER_ENGINE="docker")).name, "docker")
         refusal = (
             "the containers run on docker, not podman (build/stack.json); "
             "run: CONTAINER_ENGINE=docker bash bin/tokencrate down"
         )
         with self.assertRaisesRegex(TokenCrateError, re.escape(refusal)):
-            engine.detect(self.settings(CONTAINER_ENGINE="podman"), launching=False)
+            engine.detect(self.settings(CONTAINER_ENGINE="podman"))
         # `up` passes what doctor gathered; a selection that disagrees with
         # the record is refused the same way, and a consistent one is used
         # without another probe.
@@ -161,11 +148,40 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(engine.loopback_bind_error(port), "")
         docker.require_port("llama", port)
 
-    def test_inspect_engine_reads_the_docker_server_version(self) -> None:
+    def test_a_docker_whose_ports_other_machines_reach_publishes_none(self) -> None:
+        port = free_port()
+        publisher = Container("publisher", "publish", "fake", network="publish", ports=((port, 8080),))
+        for version in ("27.5.1", "", "dev"):
+            with self.subTest(version=version):
+                docker = self.fake.engine(FAKE_DOCKER_VERSION=version)
+                refusal = f"28 or newer is required to publish a port .found: {version or 'unknown'}.*; update Docker$"
+                with self.assertRaisesRegex(TokenCrateError, refusal):
+                    docker.require_port("publisher", str(port))
+                with self.assertRaisesRegex(TokenCrateError, refusal):
+                    docker.start(publisher)
+        self.assertEqual(self.fake.containers(), {})
+        for name, version in (("docker", "28.0.0"), ("docker", "29.0.0"), ("podman", "27.5.1")):
+            with self.subTest(name=name, version=version):
+                self.fake.engine(name, FAKE_DOCKER_VERSION=version).start(publisher)
+                self.fake.engine(name).remove_containers(["publisher"])
+
+    def test_docker_is_asked_for_its_version_once_and_only_for_a_port(self) -> None:
+        docker = engine.detect(self.settings(CONTAINER_ENGINE="docker"))
+        docker.start(Container("quiet", "agent", "fake"))
+        self.assertEqual(self.fake.calls("version"), [])
+        ports = (free_port(), free_port())
+        for port in ports:
+            docker.require_port("", str(port))
+            docker.start(Container(f"publisher-{port}", "publish", "fake", network="publish", ports=((port, 8080),)))
+        self.assertEqual(len(self.fake.calls("version")), 1)
+        # What doctor read serves the start that follows it.
         settings = self.settings(CONTAINER_ENGINE="docker")
-        facts = engine.inspect_engine("docker", settings.environ)
-        self.assertEqual((facts.usable, facts.server_version), (True, "29.7.2-fake"))
-        self.assertEqual(engine.inspect_engine("podman", settings.environ).server_version, "")
+        selection = engine.select(settings.environ, "docker")
+        assert selection.chosen is not None
+        selection.chosen.server_version = "27.5.1"
+        with self.assertRaisesRegex(TokenCrateError, "found: 27.5.1"):
+            engine.detect(settings, selection=selection).require_port("", str(free_port()))
+        self.assertEqual(len(self.fake.calls("version")), 1)
 
     def test_the_token_never_reaches_the_engine(self) -> None:
         docker = self.fake.engine(HF_TOKEN="secret-fixture")

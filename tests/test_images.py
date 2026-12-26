@@ -312,19 +312,6 @@ class ImageTests(unittest.TestCase):
             for key, value in image.arguments:
                 self.assertIn(value, self.pins.values(), key)
 
-    def test_the_names_are_the_ones_the_containers_start_from(self) -> None:
-        text = "".join(
-            path.read_text() for path in (SOURCE_ROOT / "compose.yaml", *(SOURCE_ROOT / "compose").glob("*.yaml"))
-        )
-        named = {
-            re.sub(r"\$\{(\w+)[^}]*\}", lambda found: self.pins.get(found[1], "TAG"), name)
-            for name in re.findall(r'image: "(tokencrate/[^"]+)"', text)
-        }
-        settings = self.settings()
-        built = [images.llama(settings, backend).name for backend in env.LLAMA_TAG_KEYS]
-        built += [images.agent(settings, "TAG").name, images.session_proxy(settings).name]
-        self.assertEqual(named, set(built))
-
     def test_a_missing_pin_is_refused_by_name(self) -> None:
         path = self.scratch.root / "pins.env"
         path.write_text(re.sub(r"(?m)^SQUID_VERSION=.*\n", "", path.read_text()))
@@ -349,7 +336,7 @@ class ImageTests(unittest.TestCase):
                 self.assertEqual([name for name in entries if ignored(name)], [])
         for path in (
             ".env",
-            "compose.yaml",
+            "README.md",
             "config/profiles/x.toml",
             "config/features/browser/node_modules",
             "config/features/browser/node_modules/playwright/index.js",

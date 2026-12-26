@@ -92,9 +92,10 @@ In order:
 7. Under the lock, starts the llama container and the container that
    publishes its port ([Networks](privacy.md#networks)), and records the
    engine in `build/stack.json`. A running container is kept, and with it
-   the loaded model, unless its image, its settings, or the rendered
-   `models.ini` changed. Running sessions reach a replaced model server
-   without a restart.
+   the loaded model, unless its image, its settings, the rendered
+   `models.ini`, or [`ui-config.json`](configuration.md#built-in-chat-ui)
+   changed. Running sessions reach a replaced model server without a
+   restart.
 8. Waits for the router to answer and for `LLM_DEFAULT_PROFILE` to be
    ready. On a model server that was already running, if another profile
    occupies the slot, `up` reports it and leaves the default to load on

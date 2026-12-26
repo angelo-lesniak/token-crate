@@ -19,7 +19,7 @@ run
 --volume crate-model:/run/tc/model:ro,z
 --mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
 --env HOME=/tmp
---label io.tokencrate.config-sha256=fa758cb6dc6dc5379b1917306243b1a1748e55cdcfcc29f9703ad45167cb3db8
+--label 'io.tokencrate.config-sha256=<DIGEST>'
 --label io.tokencrate.project=crate
 --label io.tokencrate.role=model-publish
 docker.io/library/node:node-tag@sha256:0000000000000000000000000000000000000000000000000000000000000000

@@ -838,7 +838,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual((pi_lists / "models.json").read_text(), local)
         self.assertEqual(profiles.rendered_model_ids(self.scratch.root / "build"), {"qwen3.8-27b-q4-mtp-2x128k"})
         # The containment check needs no model and no key, but a route out:
-        # offline its relay would have nothing to reach.
+        # offline there is nothing to reach.
         self.expect_failure("an offline session reaches only the local model", "smoke", "--agent", "pi", **off)
         check = self.succeed("smoke", "--agent", "pi", "--egress", "report", **off)
         self.assertIn("cloud_keys= ", check)
@@ -878,6 +878,45 @@ class CliTests(unittest.TestCase):
         self.assertTrue(source.startswith(f"{self.scratch.root}/data/cli-test-agents/pi/project-"), source)
         self.assertEqual(list(foreign.iterdir()), [])
         self.assertTrue((self.scratch.root / "data" / "cli-test-agents" / "pi").is_dir())
+
+    def test_docker_below_28_starts_nothing_that_publishes_a_port(self) -> None:
+        self.scratch.render_fixture("qwen3.8-27b-q4-mtp-2x128k")
+        keys = self.scratch.tmp / "cloud-keys.env"
+        keys.write_text("OPENAI_API_KEY=sk-test\n")
+        keys.chmod(0o600)
+        project = ("--dir", str(self.scratch.project))
+        ui = ("ui", "pi-web", "--port", str(free_port()), *project)
+        publish = ("agent", "pi", "--publish", str(free_port()), *project)
+        local = {
+            "FAKE_ENGINE_LLAMA_RUNNING": "true",
+            "LLM_DEVICE": "cpu",
+            "LLM_DEFAULT_PROFILE": "qwen3.8-27b-q4-mtp-2x128k",
+        }
+        cloud = {"LLM_MODEL_SERVER": "false", "LLM_CLOUD_KEYS_FILE": str(keys)}
+        for version in ("27.5.1", ""):
+            for arguments, overrides in (
+                (("up",), local),
+                (ui, local),
+                (publish, local),
+                ((*ui, "--cloud", "report"), cloud),
+                ((*publish, "--cloud", "report"), cloud),
+            ):
+                with self.subTest(version=version, arguments=arguments):
+                    self.fake.forget_calls()
+                    refusal = f"28 or newer is required to publish a port (found: {version or 'unknown'}): "
+                    self.expect_failure(refusal, *arguments, FAKE_DOCKER_VERSION=version, **overrides)
+                    self.assertEqual(self.fake.calls("run"), [])
+                    self.assertEqual(len(self.fake.calls("version")), 1)
+        self.fake.forget_calls()
+        for arguments, overrides in (
+            (("agent", "pi", *project), local),
+            (("agent", "pi", "--cloud", "report", *project), cloud),
+            (("status",), local),
+            (("down",), local),
+        ):
+            with self.subTest(arguments=arguments):
+                self.succeed(*arguments, FAKE_DOCKER_VERSION="27.5.1", **overrides)
+        self.assertEqual(self.fake.calls("version"), [])
 
     def test_status(self) -> None:
         output = self.succeed("status", FAKE_ENGINE_LLAMA_RUNNING="true")
@@ -951,7 +990,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(viewer.returncode, 128 + signal.SIGTERM)
         self.assertIn("refused a connection that spoke before the server did, as a web page does", errors)
 
-    def test_recovery_does_not_validate_launch_pins_or_gpu_provider(self) -> None:
+    def test_recovery_does_not_validate_launch_pins(self) -> None:
         (self.scratch.root / "pins.env").write_text("invalid pin edit\n")
         for command in (("status",), ("logs",), ("ui", "logs", "pi-web"), ("ui", "stop"), ("down",)):
             with self.subTest(command=command):
@@ -960,7 +999,6 @@ class CliTests(unittest.TestCase):
                     CONTAINER_ENGINE="podman",
                     FAKE_ENGINE_LLAMA_RUNNING="true",
                     FAKE_ENGINE_UI="pi-web",
-                    FAKE_PODMAN_COMPOSE_DOCKER_PLUGIN="true",
                 )
 
     def test_a_filesystem_error_is_reported_in_the_wrapper_voice(self) -> None:

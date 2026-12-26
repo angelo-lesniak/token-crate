@@ -28,7 +28,8 @@ run
 --env LLAMA_ARG_CORS_ORIGINS=localhost
 --env HOME=/tmp
 --env LLAMA_CACHE=/tmp/llama-cache
---label io.tokencrate.config-sha256=91a02689daae4742c896cb175e0e614acb40335cc81e408bf62cdb50d320aa6d
+--label 'io.tokencrate.config-sha256=<DIGEST>'
+--label 'io.tokencrate.ui-config-sha256=<DIGEST>'
 --label io.tokencrate.project=crate
 --label io.tokencrate.role=llama
 --entrypoint /bin/sh

@@ -98,8 +98,8 @@ reaches](privacy.md#what-a-session-reaches)).
 
 [`config/llama/ui-config.json`](../config/llama/ui-config.json) sets the
 defaults of the built-in llama chat UI on `LLM_PORT` for a browser's
-first visit; a browser keeps the preferences it saved. After editing it,
-run `down`, which also ends running sessions, then `up`.
+first visit; a browser keeps the preferences it saved. `up` applies an
+edited file by replacing the model server.
 
 ## Judge service
 

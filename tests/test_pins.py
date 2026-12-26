@@ -56,8 +56,8 @@ class PinsTests(unittest.TestCase):
                 env.load_pins(self.path)
 
     def test_a_missing_duplicate_or_unknown_key_is_refused(self) -> None:
-        # The wrapper itself reads the llama.cpp tags and the driver minimum;
-        # Compose requires the rest.
+        # What every command reads; a pin that an image's build takes is
+        # required where the image is described (tests/test_images.py).
         self.path.write_text("PI_VERSION=0.85.1\n")
         with self.assertRaisesRegex(
             TokenCrateError,

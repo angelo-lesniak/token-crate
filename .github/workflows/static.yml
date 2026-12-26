@@ -48,10 +48,11 @@ jobs:
         run: bash tests/static.sh
 
       - name: Lint Dockerfiles
-        # The pi Dockerfile the gate rendered above (the empty feature
-        # selection) is the artifact the pi image builds from.
+        # The pi image builds from a rendered Dockerfile, here that of the
+        # empty feature selection.
         run: |
-          for dockerfile in services/llama/Dockerfile services/agents/Dockerfile build/agents/pi/*/Dockerfile; do
+          python3 -c 'from tokencrate import PROJECT_ROOT, features; features.render(PROJECT_ROOT, PROJECT_ROOT / "build", features.select(PROJECT_ROOT, ""))'
+          for dockerfile in services/{llama,agents,egress}/Dockerfile build/agents/pi/*/Dockerfile; do
             docker run --rm --interactive hadolint/hadolint:v2.17.0@sha256:fcfb13bca1f605f3eb57d6afe57feb3451d1d4cbdfee1d3bdeeb3e7275b0f569 \
               hadolint --failure-threshold warning - < "$dockerfile"
           done

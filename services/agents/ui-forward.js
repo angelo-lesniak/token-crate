@@ -9,18 +9,16 @@
 // browser could drive the agent through the loopback port. Clients that are
 // not browsers send neither Origin nor Sec-Fetch-Site and are allowed.
 //
-// Usage: node ui-forward.js <target> <listen port> <published port>
-// <target>: the path of a Unix socket, or a host and a port as two arguments.
+// Usage: node ui-forward.js <socket path> <listen port> <published port>
+// <socket path>: the Unix socket the UI answers on.
 "use strict";
 
 const http = require("node:http");
 const net = require("node:net");
 
-const args = process.argv.slice(2);
-const target = args[0]?.startsWith("/") ? { path: args.shift() } : { host: args.shift(), port: Number(args.shift()) };
-const [listenPort, publishedPort] = args;
+const [socketPath, listenPort, publishedPort] = process.argv.slice(2);
 if (!publishedPort) {
-  process.stderr.write("usage: ui-forward.js <socket path>|<host> <port> <listen port> <published port>\n");
+  process.stderr.write("usage: ui-forward.js <socket path> <listen port> <published port>\n");
   process.exit(2);
 }
 const allowedHosts = new Set([`127.0.0.1:${publishedPort}`, `localhost:${publishedPort}`, `[::1]:${publishedPort}`]);
@@ -68,7 +66,7 @@ const server = http.createServer((request, response) => {
     return;
   }
   const upstream = http.request(
-    { host: target.host, port: target.port, socketPath: target.path, method: request.method, path: request.url, headers: request.headers, agent: false },
+    { socketPath, method: request.method, path: request.url, headers: request.headers, agent: false },
     (reply) => {
       response.writeHead(reply.statusCode, withPolicy(reply.headers));
       reply.on("error", () => response.destroy());
@@ -89,7 +87,7 @@ server.on("upgrade", (request, socket, head) => {
     socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n${refuse(request.headers)}`);
     return;
   }
-  const upstream = net.connect(target, () => {
+  const upstream = net.connect(socketPath, () => {
     let raw = `${request.method} ${request.url} HTTP/${request.httpVersion}\r\n`;
     for (const [name, value] of Object.entries(request.headers)) {
       for (const item of Array.isArray(value) ? value : [value]) {
@@ -107,7 +105,7 @@ server.on("upgrade", (request, socket, head) => {
 });
 
 server.listen(Number(listenPort), "0.0.0.0", () => {
-  process.stdout.write(`TokenCrate UI forwarder: ${listenPort} -> ${target.path ?? `${target.host}:${target.port}`}, published as http://127.0.0.1:${publishedPort}/\n`);
+  process.stdout.write(`TokenCrate UI forwarder: ${listenPort} -> ${socketPath}, published as http://127.0.0.1:${publishedPort}/\n`);
 });
 for (const signal of ["SIGTERM", "SIGINT"]) {
   process.on(signal, () => process.exit(0));

@@ -83,7 +83,8 @@ bundle (unpkg.com).
 Every host port listens on `127.0.0.1` only, and no setting exposes it
 on another address ([Ports](configuration.md#ports) lists them). Docker
 Engine before 28 lets machines on the same network segment reach such a
-port; `doctor` warns about every Docker Engine before 29. Access from
+port, so TokenCrate starts nothing there that publishes one: `up`, `ui`,
+and `--publish` stop with an error, and `doctor` fails. Access from
 another machine needs a reverse proxy with authentication and TLS on
 this host; TokenCrate ships none, and no run covers one. A browser UI's
 forwarder and the stats server check the `Host` header; the [llama

@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# The static gate (no container engine, no model): syntax and lint for the shell files, Ruff for
-# the package and the tests, the unit tests (the repository contracts among
-# them), the podman-compose parser, and a Compose render with every
-# installed engine. The parts run side by side, together at most one job per
-# processor. A part's output is printed whole when the part ends, the failed
-# parts' last, and any failed part fails the gate. An interrupted gate prints
-# the failed and the unfinished parts.
+# The static gate (no container engine, no model): syntax and lint for the
+# shell files, Ruff for the package and the tests, and the unit tests (the
+# repository contracts among them). The parts run side by side, together at
+# most one job per processor. A part's output is printed whole when the part
+# ends, the failed parts' last, and any failed part fails the gate. An
+# interrupted gate prints the failed and the unfinished parts.
 set -Eeuo pipefail
 
 PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -40,10 +39,7 @@ shell_files=(
   config/features/browser/playwright-cli
   config/features/display/tokencrate-display
   config/features/godot/godot
-  tests/podman-compose.sh
-  tests/compose-golden.sh
   tests/static.sh
-  tests/fixtures/podman-compose-bin/podman
   tests/fixtures/engine-bin/nvidia-smi
 )
 part_syntax() {
@@ -93,17 +89,6 @@ part_ruff() {
   fi
 }
 
-part_podman_compose() {
-  if command -v podman-compose >/dev/null 2>&1; then
-    # Renders every file combination with the pinned podman-compose parser
-    # and checks the network placement; part_docker_compose has the other
-    # parser.
-    bash tests/podman-compose.sh
-  else
-    skip 'podman-compose 1.6 compatibility (podman-compose not found)'
-  fi
-}
-
 part_shellcheck() {
   if command -v shellcheck >/dev/null 2>&1; then
     shellcheck "${shell_files[@]}"
@@ -138,168 +123,16 @@ part_host_paths() {
   fi
 }
 
-# The pi service builds a Dockerfile the wrapper renders per feature
-# selection; render the empty selection so Compose can resolve the path.
-part_docker_compose() {
-  TOKENCRATE_FEATURES_TAG=$("$python_bin" -c 'from tokencrate import PROJECT_ROOT, features; print(features.render(PROJECT_ROOT, PROJECT_ROOT / "build", features.select(PROJECT_ROOT, "")))')
-  export TOKENCRATE_FEATURES_TAG
-  # The Compose files require every setting and the five values the wrapper
-  # derives on each call (compose.yaml, the interpolation note); the render
-  # exports the documented defaults from the reference, which bin/tokencrate
-  # keeps shell-literal.
-  set -a
-  # shellcheck source=/dev/null
-  . ./.env.example
-  set +a
-  export TOKENCRATE_HOME_OWNER=U
-  export TOKENCRATE_JUDGE_TIMEOUT_MS=5000
-  export TOKENCRATE_ROOT="$PROJECT_ROOT"
-  HOST_UID=$(id -u)
-  HOST_GID=$(id -g)
-  export HOST_UID HOST_GID
-
-  # Render the Compose files with the Docker Compose parser
-  # (tests/podman-compose.sh is the Podman one); Compose interpolates every image tag from pins.env itself.
-  render_compose() {
-    local engine=$1
-    shift
-    local output
-    # Shown only on failure: podman-compose warns about every unused network.
-    output=$("$engine" compose "$@" --env-file pins.env config 2>&1 >/dev/null) \
-      || { printf '%s\n' "$output" >&2; return 1; }
-  }
-
-  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-    # Every pair of backends of the model services (engine.model_files: no
-    # overlay for a service on the CPU), with the judge's Compose profile, and the
-    # render-group overlays of AMD nodes; the node and group are examples.
-    for llama in cuda vulkan rocm cpu; do
-      for judge in cuda vulkan rocm cpu; do
-        files=(--file compose.yaml)
-        [[ "$llama" == cpu ]] || files+=(--file "compose/llama-$llama.yaml")
-        [[ "$judge" == cpu ]] || files+=(--file "compose/judge-$judge.yaml")
-        TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 \
-          render_compose docker "${files[@]}" --file compose/docker.yaml --profile judge
-      done
-    done
-    TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_AMD_RENDER_GROUP=989 render_compose docker \
-      --file compose.yaml --file compose/llama-vulkan.yaml --file compose/judge-rocm.yaml \
-      --file compose/llama-render-group.yaml --file compose/judge-render-group.yaml --file compose/docker.yaml \
-      --profile judge
-    render_compose docker --file compose.yaml --file compose/docker.yaml
-    # The metrics overlay adds one read-write bind to llama's mounts and no
-    # network.
-    docker compose --file compose.yaml --file compose/llama-cuda.yaml --file compose/llama-metrics.yaml \
-      --file compose/docker.yaml --env-file pins.env config --format json 2>/dev/null \
-      | TOKENCRATE_METRICS="$PROJECT_ROOT/data/metrics" "$python_bin" -c '
-import json, os, sys
-llama = json.load(sys.stdin)["services"]["llama"]
-mounts = {mount["target"]: mount for mount in llama["volumes"]}
-assert len(mounts) == 5, sorted(mounts)
-metrics = mounts["/var/lib/tokencrate/metrics"]
-assert metrics["source"] == os.environ["TOKENCRATE_METRICS"] and not metrics.get("read_only"), metrics
-assert all(mounts[target].get("read_only") for target in mounts if target != metrics["target"]), mounts
-assert sorted(llama["networks"]) == ["agents", "model", "ui"], llama["networks"]
-' || { printf 'static: the metrics overlay changes more of llama than its one mount\n' >&2; exit 1; }
-    TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_LLAMA_ADDRESS=10.90.0.2 render_compose docker \
-      --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml --file compose/agent-session.yaml \
-      --file compose/agent-llama.yaml --profile agent-pi --profile ui
-    render_compose docker --file compose.yaml --file compose/docker.yaml --profile ui
-    TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=989 render_compose docker --file compose.yaml \
-      --file compose/docker.yaml --file compose/agent-render-node.yaml --file compose/agent-render-group.yaml \
-      --profile agent-pi --profile ui
-    # llama-server downloads a request's image URLs itself: each model service,
-    # on every backend, sits on internal networks alone.
-    for files in 'compose/llama-cuda.yaml compose/judge-cuda.yaml' 'compose/llama-rocm.yaml compose/judge-vulkan.yaml' ''; do
-      # shellcheck disable=SC2086
-      TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 docker compose --file compose.yaml \
-        ${files:+--file ${files% *} --file ${files#* }} --file compose/docker.yaml --profile judge --env-file pins.env \
-        config --format json 2>/dev/null | "$python_bin" -c '
-import json, sys
-config = json.load(sys.stdin)
-for name in ("llama", "judge"):
-    joined = config["services"][name]["networks"]
-    assert all(config["networks"][network].get("internal") for network in joined), (name, joined)
-' || { printf 'static: a model service sits on a network with a route out (%s)\n' "${files:-cpu}" >&2; exit 1; }
-    done
-    # Every agent container loads Docker's seccomp profile and gets the
-    # memory limit of .env (tests/podman-compose.sh checks the Podman run).
-    TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x docker compose --file compose.yaml \
-      --file compose/docker.yaml --file compose/agent-session.yaml --profile agent-pi --profile ui \
-      --env-file pins.env config --format json 2>/dev/null \
-      | TOKENCRATE_SECCOMP="seccomp=$PROJECT_ROOT/services/agents/seccomp.json" "$python_bin" -c '
-import json, os, sys
-config = json.load(sys.stdin)
-for name in ("agent-pi", "agent-ui"):
-    service = config["services"][name]
-    assert os.environ["TOKENCRATE_SECCOMP"] in service.get("security_opt", []), (name, service.get("security_opt"))
-    assert service.get("mem_limit"), (name, "mem_limit")
-' || { printf "static: an agent container lacks Docker's seccomp profile or the memory limit\n" >&2; exit 1; }
-    # A session on its own network beside its proxy (tests/podman-compose.sh
-    # checks the same placements with the other parser, in order): each
-    # service joins exactly the networks named, by their Compose keys.
-    placed() {
-      local service=$1 expected=$2 joined
-      shift 2
-      joined=$(docker compose "$@" --env-file pins.env config --format json 2>/dev/null | "$python_bin" -c \
-        'import json, sys; print(" ".join(sorted(json.load(sys.stdin)["services"][sys.argv[1]]["networks"])))' \
-        "$service") || { render_compose docker "$@"; return 1; }
-      [[ "$joined" == "$expected" ]] \
-        || { printf 'static: %s joined [%s], expected [%s]\n' "$service" "$joined" "$expected" >&2; return 1; }
-    }
-    (
-      export TOKENCRATE_SESSION_NETWORK=tokencrate_session-agent-x TOKENCRATE_SESSION_DIR=/tmp
-      export TOKENCRATE_PROXY_LOG=/dev/null TOKENCRATE_PROXY_ADDRESS=10.90.0.2
-      export TOKENCRATE_EGRESS_PROXY=http://tokencrate-proxy-agent-x:3128
-      export TOKENCRATE_LLAMA_ADDRESS=10.90.0.2
-      base=(--file compose.yaml --file compose/docker.yaml)
-      filtered=("${base[@]}" --file compose/agent-session.yaml --file compose/agent-filtered.yaml)
-      placed agent-pi 'session' "${filtered[@]}" --profile agent-pi
-      placed agent-ui 'session ui' "${filtered[@]}" --profile ui
-      placed agent-pi 'session' "${base[@]}" --file compose/agent-session.yaml --file compose/agent-llama.yaml \
-        --profile agent-pi
-      placed session-proxy 'default session' "${base[@]}" --file compose/session-proxy.yaml --profile session-proxy
-      placed session-proxy 'agents session' "${base[@]}" --file compose/session-proxy.yaml \
-        --file compose/session-proxy-offline.yaml --profile session-proxy
-      # The model services on internal networks alone, their forwarders on
-      # the default network and `model`.
-      placed llama 'agents model ui' "${base[@]}"
-      placed judge 'agents model ui' "${base[@]}" --profile judge
-      placed llama-forward 'default model' "${base[@]}"
-      placed judge-forward 'default model' "${base[@]}" --profile judge
-    )
-  fi
-}
-
-# The renders of both parsers, frozen field by field
-# (tests/fixtures/compose-golden/; --update after a deliberate change).
-part_golden() {
-  if command -v podman-compose >/dev/null 2>&1 && command -v docker >/dev/null 2>&1 \
-    && docker compose version >/dev/null 2>&1; then
-    COMPOSE_GOLDEN_JOBS=1 bash tests/compose-golden.sh
-  else
-    skip 'golden renders (podman-compose and Docker Compose are both required)'
-  fi
-}
-
-part_compose_parser() {
-  if ! command -v podman-compose >/dev/null 2>&1 \
-    && ! { command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; }; then
-    skip 'compose validation (neither podman-compose nor Docker Compose found)'
-  fi
-}
-
 # The unit tests get most of the processors, the other parts, one job each,
 # the rest.
 processors=$(nproc)
 other_jobs=$(((processors + 3) / 4))
 unit_jobs=$((processors > other_jobs ? processors - other_jobs : 1))
 
-# Every part_* function, the slowest first, so that none is left to run
-# alone at the end.
-waiting=(podman_compose golden)
+# Every part_* function but the unit tests, which start first.
+waiting=()
 for part in $(compgen -A function part_); do
-  [[ " unit ${waiting[*]} " == *" ${part#part_} "* ]] || waiting+=("${part#part_}")
+  [[ "$part" == part_unit ]] || waiting+=("${part#part_}")
 done
 declare -A running=() started=()
 failed=()

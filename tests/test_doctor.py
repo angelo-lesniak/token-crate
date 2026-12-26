@@ -37,10 +37,8 @@ def podman_facts(**changes: object) -> EngineFacts:
         present=True,
         version_line="podman version 6.1.0-fake",
         reachable=True,
-        provider="podman-compose version 1.6.0-fake",
         rootless="true",
         runtime="crun",
-        keeps_cdi=True,
     )
     return dataclasses.replace(facts, **changes)
 
@@ -51,15 +49,14 @@ def docker_facts(**changes: object) -> EngineFacts:
         present=True,
         version_line="Docker version 29.0.0-fake",
         reachable=True,
-        provider="Docker Compose version v2.40.0-fake",
         server_version="29.0.0",
     )
     return dataclasses.replace(facts, **changes)
 
 
 def healthy_facts(**changes: object) -> HostFacts:
-    """The host of the healthy case: rootless Podman with crun and
-    podman-compose, a 32 GB card on a new driver, CDI in place."""
+    """The host of the healthy case: rootless Podman with crun, a
+    32 GB card on a new driver, CDI in place."""
     facts = HostFacts(
         git_present=True,
         uname="Linux x86_64",
@@ -156,11 +153,9 @@ class EvaluateTests(unittest.TestCase):
             "[ok] Linux on x86-64",
             "[ok] podman version 6.1.0-fake",
             "[ok] podman engine is reachable",
-            "[ok] podman-compose version 1.6.0-fake",
             "[ok] Podman 6 meets the validated minimum (6)",
             "[ok] Podman engine is rootless",
             "[ok] Podman uses crun",
-            "[ok] the Podman compose provider keeps CDI device requests",
             "[ok] NVIDIA GPU: Fake RTX 5090, driver 610.57.04, 32607 MiB",
             "[ok] NVIDIA driver 610.57.04 satisfies the pinned minimum major 580",
             "[ok] GPU memory 32 GiB covers the profile requirement of 24 GiB",
@@ -201,29 +196,6 @@ class EvaluateTests(unittest.TestCase):
         self.assertFalse(any("checking host requirements" in line for line in lines))
         self.assertFalse(any("profile requirement" in line for line in lines))
 
-    def test_docker_compose_plugin_under_podman_fails_when_the_gpu_is_wanted(self) -> None:
-        facts = healthy_facts(engine=podman_facts(provider="Docker Compose version v2.40.0-fake", keeps_cdi=False))
-        lines = evaluate(facts)
-        self.assertEqual(
-            failures(lines),
-            [
-                "[fail] the Podman compose provider is the Docker Compose plugin, which drops CDI GPU devices; "
-                "install podman-compose, or set LLM_DEVICE (and LLM_JUDGE_DEVICE with the judge server) to amd or cpu"
-            ],
-        )
-
-    def test_docker_compose_plugin_under_podman_warns_when_the_gpu_is_off(self) -> None:
-        facts = healthy_facts(engine=podman_facts(provider="Docker Compose version v2.40.0-fake", keeps_cdi=False))
-        lines = evaluate(facts, llama="cpu", judge="cpu")
-        self.assertEqual(failures(lines), [])
-        self.assertEqual(
-            warnings(lines),
-            [
-                "[warn] the Podman compose provider is the Docker Compose plugin, which drops CDI GPU devices "
-                "(no model service runs on nvidia, so this only matters later)",
-            ],
-        )
-
     def test_rootful_podman_fails(self) -> None:
         lines = evaluate(healthy_facts(engine=podman_facts(rootless="false")))
         self.assertEqual(failures(lines), ["[fail] the supported Podman path requires a rootless engine"])
@@ -252,22 +224,30 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(failures(lines), [])
         self.assertIn("[ok] Docker version 29.0.0-fake", lines)
         self.assertIn("[ok] docker engine is reachable", lines)
-        self.assertIn("[ok] Docker Compose version v2.40.0-fake", lines)
         self.assertIn(
             "[ok] Docker Engine 29.0.0 meets the validated minimum (29)",
             lines,
         )
         self.assertFalse(any("Podman" in line for line in lines))
 
-    def test_docker_older_than_29_warns(self) -> None:
-        for version in ("28.5.1", ""):
-            lines = evaluate(healthy_facts(engine=docker_facts(server_version=version)))
-            self.assertEqual(failures(lines), [])
-            self.assertIn(
-                f"[warn] Docker Engine {version or 'unknown'} is older than 29, "
-                "which is the oldest version TokenCrate is validated on",
-                lines,
-            )
+    def test_docker_28_warns_and_an_older_or_unknown_one_fails(self) -> None:
+        lines = evaluate(healthy_facts(engine=docker_facts(server_version="28.0.0")))
+        self.assertEqual(failures(lines), [])
+        self.assertIn(
+            "[warn] Docker Engine 28.0.0 is older than 29, which is the oldest version TokenCrate is validated on",
+            lines,
+        )
+        for version in ("27.5.1", ""):
+            with self.subTest(version=version):
+                lines = evaluate(healthy_facts(engine=docker_facts(server_version=version)))
+                self.assertEqual(
+                    failures(lines),
+                    [
+                        "[fail] Docker Engine 28 or newer is required to publish a port (found: "
+                        f"{version or 'unknown'}): an older one lets machines on the same network segment reach the "
+                        "ports it publishes on 127.0.0.1; update Docker"
+                    ],
+                )
 
     def test_engine_block_stops_at_the_first_missing_piece(self) -> None:
         lines = evaluate(healthy_facts(engine=podman_facts(present=False)))
@@ -281,24 +261,19 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(failures(lines), ["[fail] podman engine is not reachable: cannot connect to Podman"])
         self.assertIn("[ok] podman version 6.1.0-fake", lines)
 
-        lines = evaluate(healthy_facts(engine=podman_facts(provider="")))
-        self.assertEqual(failures(lines), ["[fail] podman has no working Compose provider"])
-        self.assertIn("[ok] podman engine is reachable", lines)
-        self.assertNotIn("[ok] Podman engine is rootless", lines)
-
     def test_no_usable_engine_reports_every_present_candidate(self) -> None:
-        candidates = [podman_facts(reachable=False), docker_facts(provider="")]
+        candidates = [podman_facts(rootless="false"), docker_facts(reachable=False)]
         lines = evaluate(healthy_facts(engine=None, candidates=candidates))
         self.assertEqual(
             failures(lines),
             [
-                "[fail] neither Podman nor Docker has both a reachable engine and Compose provider",
-                "[fail] podman engine is not reachable",
-                "[fail] docker has no working Compose provider",
+                "[fail] neither a rootless Podman with crun nor Docker is reachable",
+                "[fail] the supported Podman path requires a rootless engine",
+                "[fail] docker engine is not reachable",
             ],
         )
+        self.assertIn("[ok] podman engine is reachable", lines)
         self.assertIn("[ok] Docker version 29.0.0-fake", lines)
-        self.assertIn("[ok] docker engine is reachable", lines)
 
     def test_unsupported_container_engine_fails(self) -> None:
         lines = evaluate(healthy_facts(engine=None, unsupported_engine="containerd", cdi_spec_driver="600.00.01"))
@@ -926,7 +901,7 @@ sys.exit(9)
 """
 
 # Answers like the real engine: --version, info, the combined rootless/runtime
-# format, `compose version` with the provider's line last, and `ps`.
+# format, and the container listing.
 FAKE_PODMAN = """\
 import json
 import os
@@ -939,9 +914,6 @@ elif args[:1] == ["info"]:
     if os.environ.get("FAKE_PODMAN_INFO") == "fail":
         sys.exit(125)
     print("true/crun" if args[1:2] == ["--format"] else "fake podman info")
-elif args[:2] == ["compose", "version"]:
-    print("podman version 6.1.0-fake")
-    print("podman-compose version 1.6.0-fake")
 elif args[:2] == ["container", "ls"]:
     # Only the filter that names this version's label finds them.
     if "label=io.tokencrate.project=tokencrate" in args:
@@ -1146,10 +1118,8 @@ class GatherTests(unittest.TestCase):
                 present=True,
                 version_line="podman version 6.1.0-fake",
                 reachable=True,
-                provider="podman-compose version 1.6.0-fake",
                 rootless="true",
                 runtime="crun",
-                keeps_cdi=True,
             ),
         )
         self.assertEqual(facts.candidates, [])

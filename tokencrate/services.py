@@ -33,6 +33,7 @@ from .agenthome import MEMORY_DIRECTORY, persistent_directories
 from .containers import (
     CONFIG_LABEL,
     SESSION_LABEL,
+    UI_CONFIG_LABEL,
     UI_LABEL,
     WRAPPER_LABEL,
     Container,
@@ -166,6 +167,7 @@ def llama(host: Host, settings: Settings, device: ModelDevice) -> Container:
     one model loaded at a time. It has no network because it downloads the
     image URLs of a request itself, and no switch turns that off."""
     models_ini = settings.build_dir / profiles.CONFIG_FILE_NAME
+    ui_config = settings.config_dir / "llama" / "ui-config.json"
     container = _model_server(
         host,
         settings,
@@ -181,7 +183,7 @@ def llama(host: Host, settings: Settings, device: ModelDevice) -> Container:
     mounts = [
         Mount(str(models_ini), f"{ETC}/models.ini"),
         Mount(str(settings.config_dir / "chat-templates"), f"{ETC}/chat-templates"),
-        Mount(str(settings.config_dir / "llama" / "ui-config.json"), f"{ETC}/ui-config.json"),
+        Mount(str(ui_config), f"{ETC}/ui-config.json"),
     ]
     environment = container.environment
     if settings.dashboard:
@@ -193,7 +195,7 @@ def llama(host: Host, settings: Settings, device: ModelDevice) -> Container:
         container,
         environment=environment,
         mounts=(*container.mounts, *mounts),
-        labels=((CONFIG_LABEL, _digest(models_ini)),),
+        labels=((CONFIG_LABEL, _digest(models_ini)), (UI_CONFIG_LABEL, _digest(ui_config))),
     )
 
 

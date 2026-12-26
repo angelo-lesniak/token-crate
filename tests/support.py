@@ -24,8 +24,6 @@ COPIED = (
     "tokencrate",
     "config",
     "services",
-    "compose.yaml",
-    "compose",
     "pins.env",
     ".env.example",
 )
@@ -45,16 +43,15 @@ with mock.patch.object(doctor, "_meminfo_kb", memory.get):
 # bash and dirname, python3, which also runs the fake engines, and the git
 # and uname that skills fetch and doctor run.
 SCRATCH_TOOLS = ("bash", "dirname", "git", "python3", "uname")
-# Where compose.yaml mounts the agent home; the contract test and the
-# integration checks read the container against it.
+# The agent home; the integration checks read a running container against it.
 HOME_IN_CONTAINER = "/home/agent"
 
 
 def home_tmpfs_directories(agent: str) -> set[str]:
     """Every ancestor of a retained bind needs a writable, owned tmpfs of
     its own (the home root among them, as "."); the engines otherwise
-    create root-owned ancestors for nested mounts. What the tests check
-    compose.yaml and a running container against."""
+    create root-owned ancestors for nested mounts. What the integration
+    checks read a running container against."""
     from tokencrate.agenthome import PERSISTENT_DIRECTORIES
 
     return {str(parent) for relative in PERSISTENT_DIRECTORIES[agent] for parent in Path(relative).parents}

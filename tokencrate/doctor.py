@@ -19,14 +19,15 @@ from pathlib import Path
 from . import TokenCrateError, allowlists, devices, features, keyfiles, legacy, skills
 from .containers import ROLE_LABEL
 from .engine import (
-    COMPOSE_PLUGIN_DROPS_CDI,
-    INSTALL_PODMAN_COMPOSE,
     NO_USABLE_ENGINE,
     Engine,
     EngineFacts,
     Selection,
+    docker_version,
+    exposed_ports,
     label,
     loopback_bind_error,
+    major_version,
     publishes,
     requested_engine,
     run_tool,
@@ -43,8 +44,8 @@ DEFAULT_GPU_DEVICE = "nvidia.com/gpu=all"
 # What the driver's reserve and a desktop take of an idle card, rounded up:
 # 1.2 to 1.6 GiB on the RTX 5090.
 IDLE_GPU_MIB = 2048
-# The oldest engines the records in docs/validation.md were measured on; no
-# start depends on a feature an older one lacks, so that is a warning.
+# The oldest engines the records in docs/validation.md were measured on; an
+# older one is a warning.
 DOCKER_MIN_MAJOR = 29
 PODMAN_MIN_MAJOR = 6
 PODMAN_CDI_BROKEN = "6.2.0"
@@ -353,6 +354,8 @@ def gather(settings: Settings) -> HostFacts:
     env = settings.environ
     path = env.get("PATH")
     selection = select(env, requested_engine(settings))
+    if selection.chosen and selection.chosen.name == "docker" and selection.chosen.reachable:
+        selection.chosen.server_version = docker_version(env)
     running = _model_containers(selection.chosen, settings)
     facts = HostFacts(
         git_present=shutil.which("git", path=path) is not None,
@@ -425,22 +428,21 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
         cause = f": {engine.error}" if engine.error else ""
         return [*findings, Finding("fail", f"{name} engine is not reachable{cause}")]
     findings.append(Finding("ok", f"{name} engine is reachable"))
-    if not engine.provider:
-        return [*findings, Finding("fail", f"{name} has no working Compose provider")]
-    findings.append(Finding("ok", engine.provider))
     if name == "docker":
-        major = _major(engine.server_version)
+        version = engine.server_version or ""
+        if problem := exposed_ports(version):
+            return [*findings, Finding("fail", problem)]
         findings.append(
             _check(
-                major is not None and major >= DOCKER_MIN_MAJOR,
-                f"Docker Engine {engine.server_version} meets the validated minimum ({DOCKER_MIN_MAJOR})",
-                f"Docker Engine {engine.server_version or 'unknown'} is older than {DOCKER_MIN_MAJOR}, "
+                major_version(version) >= DOCKER_MIN_MAJOR,
+                f"Docker Engine {version} meets the validated minimum ({DOCKER_MIN_MAJOR})",
+                f"Docker Engine {version} is older than {DOCKER_MIN_MAJOR}, "
                 "which is the oldest version TokenCrate is validated on",
                 level="warn",
             )
         )
         return findings
-    major = _major(engine.version_line.removeprefix("podman version "))
+    major = major_version(engine.version_line.removeprefix("podman version "))
     findings.append(
         _check(
             major is not None and major >= PODMAN_MIN_MAJOR,
@@ -476,22 +478,6 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
                 "(crun: mount_setattr: Operation not permitted); use Podman 6.1 or 6.2.1",
             )
         )
-    if engine.keeps_cdi:
-        findings.append(Finding("ok", "the Podman compose provider keeps CDI device requests"))
-    elif nvidia:
-        findings.append(
-            Finding(
-                "fail",
-                f"{COMPOSE_PLUGIN_DROPS_CDI}; {INSTALL_PODMAN_COMPOSE}",
-            )
-        )
-    else:
-        findings.append(
-            Finding(
-                "warn",
-                f"{COMPOSE_PLUGIN_DROPS_CDI} (no model service runs on nvidia, so this only matters later)",
-            )
-        )
     return findings
 
 
@@ -505,11 +491,6 @@ def _engine_selection_findings(facts: HostFacts, nvidia: bool) -> list[Finding]:
             findings += _engine_findings(candidate, nvidia)
         return findings
     return _engine_findings(engine, nvidia)
-
-
-def _major(version: str) -> int | None:
-    major = version.partition(".")[0]
-    return int(major) if re.fullmatch(r"[0-9]+", major) else None
 
 
 def _requirement(profile_gib: int | None, judge_gib: int, detail: str = "") -> str:
@@ -575,7 +556,7 @@ def _gpu_findings(
             )
         ]
     memory = f"{gpu.total_mib} MiB" if gpu.total_mib is not None else "memory unknown"
-    major = _major(gpu.driver_version)
+    major = major_version(gpu.driver_version)
     findings = [
         Finding("ok", f"NVIDIA GPU: {gpu.name}, driver {gpu.driver_version}, {memory}"),
         _check(

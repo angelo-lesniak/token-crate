@@ -112,8 +112,7 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(env.load(self.tmp, {"COMPOSE_PROJECT_NAME": "crate_2-b"}).project_name, "crate_2-b")
 
     def test_an_empty_path_setting_is_refused_not_defaulted(self) -> None:
-        # Every Compose setting is required; the wrapper reads these five
-        # itself, so it is the one that names the variable and the remedy.
+        # An empty value would name the checkout itself.
         for key in env.PATH_KEYS:
             with self.subTest(key=key):
                 with self.assertRaisesRegex(TokenCrateError, f"^{key} must not be empty; omit the line to take"):
@@ -123,7 +122,7 @@ class SettingsTests(unittest.TestCase):
             env.load(self.tmp, {})
 
     def test_a_port_is_used_as_written_so_it_has_no_leading_zero(self) -> None:
-        # Compose publishes the value as written and the forwarder's allowed
+        # The engine publishes the value as written and the forwarder's allowed
         # hosts compare it as text, so "04210" is refused, not normalised.
         for value in ("0", "04210", "65536", "4210 ", "x"):
             with self.subTest(value=value):
@@ -230,7 +229,7 @@ class SettingsTests(unittest.TestCase):
                 TokenCrateError, f"^{key} must be one of 1/true/yes/on or 0/false/no/off, not 'ture'$"
             ):
                 env.load(self.tmp, {key: "ture"})
-        # Compose-only switches stay text: nothing parses them here.
+        # A value only the engine reads stays text: nothing parses it here.
         self.assertEqual(env.load(self.tmp, {"RESTART_POLICY": "ture"}).get("RESTART_POLICY"), "ture")
 
     def test_without_the_model_server_the_services_that_read_it_are_refused(self) -> None:

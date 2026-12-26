@@ -512,21 +512,13 @@ class JudgeExtensionTests(unittest.TestCase):
         self.assertEqual(first["data"], {"url": closed, "failure": "TypeError: ECONNREFUSED"})
         self.assertEqual(given_up["data"]["failure"], "3 failed requests in a row; not asked again")
 
-    def test_a_name_that_does_not_resolve_is_never_tried_again(self) -> None:
-        out = self.drive([*user(), settle(), *user(), settle()], "http://judge:8080")
-        self.assertEqual(out["fetches"], 1)
-        (entry,) = out["entries"]
-        self.assertIn(entry["data"]["failure"], ("TypeError: ENOTFOUND", "TypeError: EAI_AGAIN"))
-        self.assertEqual(out["statuses"][-1], ["judge", "judge: off, no judge service"])
-
     def test_only_a_server_that_names_the_judge_model_is_asked(self) -> None:
         self.judge.answers = UNVERIFIED_DONE
-        # Checked before every question: an address can change hands
-        # between two of them.
+        # Checked before every question.
         self.drive([*user(), settle(), *user(), settle()])
         self.assertEqual([request["method"] for request in self.judge.requests], ["GET", "POST", "GET", "POST"])
         self.assertEqual(self.judge.gets()[0]["path"], "/v1/models")
-        # Another container on the judge's old address: never asked again.
+        # Another server where the judge was: never asked again.
         self.judge.requests.clear()
         self.judge.models = (200, {"object": "list", "data": [{"id": "dev-server"}]})
         out = self.drive([*user(), settle(), *user(), settle()])
