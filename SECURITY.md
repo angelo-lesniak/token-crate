@@ -1,11 +1,10 @@
 # Security policy
 
-This page states what TokenCrate protects against, the risks it leaves to
-you, and how to report a vulnerability. [What the container can and
-cannot do](docs/agents.md#what-the-container-can-and-cannot-do) gives
-the permissions of an agent container; [Privacy and
-containment](docs/privacy.md) gives the network defaults and their
-limits.
+This page states what TokenCrate protects against and the risks it leaves
+to you. [What the container can and cannot
+do](docs/agents.md#what-the-container-can-and-cannot-do) gives the
+permissions of an agent container, and [Privacy and
+containment](docs/privacy.md) the network defaults and their limits.
 
 ## Report a vulnerability
 
@@ -19,10 +18,10 @@ establish a private channel.
 TokenCrate treats the agent as untrusted: the model, the skills, the
 files of the project, and what the session downloads can all steer it.
 The container keeps the agent away from the host and your other files
-while the session runs. It has no network, only its loopback; Unix
-sockets lead from it to the model server, to the judge with the `judge`
-feature, and, when the session asks for a route out, to a proxy of its
-own ([What a session reaches](docs/privacy.md#what-a-session-reaches)).
+while the session runs. It has no network and reaches only the model
+server, the judge service with the `judge` feature, and, when the session
+asks for a route out, a proxy of its own ([What a session
+reaches](docs/privacy.md#what-a-session-reaches)).
 A web page in your own browser is untrusted too: the ports of the llama
 API, a browser UI, and the stats server check the `Host` header;
 published ports do not ([Ports on the
@@ -30,24 +29,17 @@ host](docs/privacy.md#ports-on-the-host)).
 
 ### One person uses the computer
 
-TokenCrate assumes that one person uses the computer and that every
-local process acts for that person. Computers that several people use
-are not supported:
-
-- The llama API, browser UIs, the display viewer, and published ports
-  have no password and answer every local process.
-- TokenCrate accepts `.env` whatever its owner and mode. It refuses
-  the cloud keys file and the Git tokens file when group or others have
-  any access to them ([Credentials](#credentials)).
+TokenCrate assumes that every local process acts for that person. The
+llama API, browser UIs, the display viewer, and published ports have no
+password and answer every local process, and TokenCrate accepts `.env`
+whatever its owner and mode. Computers that several people use are not
+supported.
 
 ### The container shares the host's kernel
 
 A flaw in the kernel or the container engine is reachable from the
 container, and with the [`igpu`](docs/features.md#igpu) feature, a flaw
 in the GPU driver too.
-
-Hosts with SELinux in enforcing mode are not supported; [Scope and
-support](README.md#scope-and-support) says what `doctor` does on them.
 
 ### What the agent writes runs on the host later
 
@@ -56,10 +48,9 @@ build files, package scripts, and `.git/config` and `.git/hooks`. It
 runs on the host when you or a tool run it, and some of it runs without
 any action of yours: an editor that opens the project runs `git status`,
 and `git status` runs the command that a `core.fsmonitor` line in
-`.git/config` names. TokenCrate has no mechanism against this; give the
-agent its own clone, where you run no Git command and no editor. [Keep
-the agent in its own clone](docs/agents.md#keep-the-agent-in-its-own-clone)
-gives the practice and how to bring the agent's work over.
+`.git/config` names. TokenCrate has no mechanism against this; [keep the
+agent in its own clone](docs/agents.md#keep-the-agent-in-its-own-clone),
+where you run no Git command and no editor.
 
 ### Routes out
 

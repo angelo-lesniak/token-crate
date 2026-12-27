@@ -31,7 +31,8 @@ One command downloads and starts the model, and one opens pi in a project.
 The profiles for 24 GB and 16 GB have only been measured on a 32 GB card.
 AMD graphics cards and the CPU can serve the model too
 ([Devices](docs/configuration.md#devices)). Hosts with SELinux in enforcing
-mode, the default on Fedora and RHEL, are not supported.
+mode, the default on Fedora and RHEL, are not supported: `up` refuses to
+start there.
 
 ## Start here
 
@@ -39,8 +40,12 @@ Install Bash, Git, Python 3.11 or newer, and one container engine:
 
 - rootless
   [Podman](https://github.com/podman-container-tools/podman/blob/main/docs/tutorials/rootless_tutorial.md)
-  6 or newer with `crun`, or
-- [Docker Engine](https://docs.docker.com/engine/install/) 29 or newer.
+  6 or newer with `crun` (recommended), or
+- [Docker Engine](https://docs.docker.com/engine/install/) 29 or newer, for
+  a distribution with an older Podman, such as Ubuntu 24.04 or Debian 13.
+  Docker's daemon runs as root, so an escape from a container does more harm
+  than on rootless Podman. TokenCrate supports Docker and tests it in CI
+  without a GPU; it has never been tested with an NVIDIA GPU.
 
 Then get TokenCrate and create its settings file `.env`:
 
@@ -201,7 +206,7 @@ loads, and which tools its image contains. The shipped files are in
 
 | Part | What it is | Commands |
 | --- | --- | --- |
-| Weights | One model file, pinned to a Hugging Face commit and its checksums | `weights list`, `weights fetch` |
+| Weights | One model, pinned to a Hugging Face commit and its checksums | `weights list`, `weights fetch` |
 | Profile | How llama.cpp runs weights: the context, how many conversations at once, and the GPU memory it needs | `profiles list`, `--profile` |
 | Feature | Tools built into the agent's image, such as a language toolchain, browsers, or a virtual display | `features list`, `--features` |
 | Skill source | The skills of one Git repository, pinned at a commit | `skills list`, `--skills` |
@@ -209,9 +214,8 @@ loads, and which tools its image contains. The shipped files are in
 | Stack | The features and skills for one kind of project | `stacks list`, `--stack` |
 
 The shipped features cover .NET, TypeScript and Vue, Odin, Godot, and
-browser tests in Chromium, Firefox, and WebKit; there are stacks for web,
-Odin, and Godot games. [Stacks](docs/features.md#stacks) shows how to write
-your own.
+browser tests; [Stacks](docs/features.md#stacks) lists the stacks and shows
+how to write your own.
 
 ## Choose what to do next
 
@@ -234,9 +238,7 @@ your own.
 ## Scope and support
 
 TokenCrate does not run in native Windows containers, on macOS, or on ARM64.
-On a host with SELinux in enforcing mode, `doctor` fails and `up` refuses to
-start, because the host directories are mounted without SELinux labels. A
-computer that several people use is not supported ([Threat
+A computer that several people use is not supported ([Threat
 model](SECURITY.md#threat-model)). If you want a desktop application with a
 model catalogue, or a server for several users, other projects are simpler.
 [Validation](docs/validation.md#status) records the machines and engines

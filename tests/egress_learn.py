@@ -12,7 +12,7 @@ asked for. It needs the network, LLM_MODEL_SERVER is set to false for
 its commands, and it removes the list, the scratch project, its agent
 home, and its proxy logs after copying them to `--logs`.
 
-Run it on each engine (Docker Engine with CONTAINER_ENGINE=docker
+Run it (on Docker Engine with CONTAINER_ENGINE=docker
 DOCKER_CONTEXT=default):
 
     python3 tests/egress_learn.py [--features names] [--logs directory]

@@ -2,10 +2,10 @@
 
 A project larger than one context keeps its state in files under
 `work/` in the project: the goal, one file per task with its
-acceptance criteria, the decisions, and the questions for you. The
-`orchestrating` skill, which the default skill set `core` selects,
-defines the files and the loop. The session delegates each task to a
-`roles` worker, has a reviewer check it, and commits it after a pass.
+acceptance criteria, the decisions, and the questions for you. The session
+delegates each task to a `roles` worker, has a reviewer check it, and
+commits it after a pass. The `orchestrating` skill of the default skill set
+`core` defines the files and the loop.
 
 ```bash
 bash bin/tokencrate agent pi --features coding,roles,guard --dir ~/src/my-project
@@ -13,12 +13,11 @@ bash bin/tokencrate agent pi --features coding,roles,guard --dir ~/src/my-projec
 
 ## Start a project
 
-Type `/project <idea>` in the session, a prompt template of the `roles`
-feature in pi and pi-web. The session asks one question at a time, each with
-its recommendation. It proposes a flat project, where the session dispatches
-every task, or a layered one with an area orchestrator per separable part,
-writes `work/`, shows you `work/PROJECT.md` with the choices you left to it,
-and runs the project after your approval.
+Type `/project <idea>` in the session, in pi or pi-web. The session asks one
+question at a time, each with its recommendation. It proposes a flat
+project, where the session dispatches every task, or a layered one with an
+[area orchestrator](#area-orchestrators-and-slots) per separable part, shows
+you `work/PROJECT.md`, and runs the project after your approval.
 
 Questions the agent cannot decide go to `work/BLOCKERS.md`, each with
 its recommended answer, while the work they do not block continues;
@@ -28,7 +27,7 @@ answer under the entry and send a prompt.
 
 With a `work/` directory, the `roles` feature's work extension:
 
-- shows a status such as `work: 2 ready, 1 doing, 5/12 done, 1 blocker`
+- shows the counts of ready, running, and finished tasks and of blockers
   in pi's footer and pi-web's bottom bar;
 - puts `work/STATE.md` and the ready tasks back into the conversation
   after every compaction;
@@ -36,8 +35,7 @@ With a `work/` directory, the `roles` feature's work extension:
   ends while tasks are ready or in review, at most five times for each
   prompt you send and only after a stretch that finished a task;
 - runs each subagent on the model `work/PROJECT.md` names for its task
-  or role, and shows them, such as `models: worker claude-haiku-5-5,
-  reviewer claude-opus-5-5`;
+  or role, and shows those models;
 - blocks a launch of an agent other than the four roles, or with a `cwd`
   outside the project or in a worktree, and ignores the project's own
   agent files of those names.
@@ -82,6 +80,6 @@ slots](troubleshooting.md#pi-compacts-after-almost-every-tool-call-on-a-32k-prof
 Run a project on a profile with two or more slots, such as the default.
 On a one-slot profile, the orchestrator and its children share the
 slot, so each switch between them recomputes a prompt the slot no
-longer holds: about 290 s per build of a six-task project on
+longer holds: about 290 s in all for a six-task project on
 `qwen3.8-27b-q4-mtp-256k`, against about 35 s on
 `qwen3.8-27b-q4-mtp-2x128k`.

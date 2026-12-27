@@ -13,7 +13,7 @@ It stops what it started and removes the allowlist files, the UI copy, the
 scratch projects, and their agent homes. The shape of each container, its
 mounts, its network, and its proxy's listeners are tests/engine_contract.py's.
 
-Run it after `up`, with no pi-web UI running, on each engine (Docker
+Run it after `up`, with no pi-web UI running (Docker
 Engine with CONTAINER_ENGINE=docker DOCKER_CONTEXT=default):
 
     python3 tests/egress_filter.py [--only ids] [--features names] [--profile id] [--dns-log] [--cloud-dummy]

@@ -47,8 +47,8 @@ container's first process (/proc) with the tables below:
 until `down`.
 `--down` ends with `down` and checks that nothing of the project is left.
 
-Run it after `up`, with no pi-web UI and no other session running, on each
-engine (Docker Engine with CONTAINER_ENGINE=docker DOCKER_CONTEXT=default):
+Run it after `up`, with no pi-web UI and no other session running (Docker
+Engine with CONTAINER_ENGINE=docker DOCKER_CONTEXT=default):
 
     python3 tests/engine_contract.py [--features names] [--judge] [--down]
 

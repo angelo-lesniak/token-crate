@@ -16,7 +16,7 @@ false for its commands, it prints no token (only the SHA-256 of the
 answer), and it removes the scratch project, its agent home, and its
 proxy logs after copying the session outputs to `--logs`.
 
-Run it on each engine (Docker Engine with CONTAINER_ENGINE=docker
+Run it (on Docker Engine with CONTAINER_ENGINE=docker
 DOCKER_CONTEXT=default):
 
     python3 tests/egress_git_token.py [--features names] [--logs directory]

@@ -1,23 +1,18 @@
 # Models and profiles
 
-**Weights** are what you download: one GGUF quantization of one model
-(one file, or the parts of a split file), pinned to a Hugging Face
-commit with byte sizes and SHA-256 checksums. A **profile** is how
-the model server runs downloaded weights: context size, slots, reasoning
+**Weights** are what you download: one GGUF quantization of one model,
+pinned to a Hugging Face commit with checksums. A **profile** is how the
+model server runs downloaded weights: context size, slots, reasoning
 effort, sampling, and the memory it needs. A **slot** is the context that
 one conversation gets; a profile with two slots serves two conversations
-at once. The same weights can serve several profiles, or none.
-Every profile declares the GPU memory it needs in `[requires] vram_gib`,
-and the system memory in `ram_gib` when it keeps expert weights there
-(`n_cpu_moe`); `doctor --profile` compares both with the host. The
-shipped profiles declare 15 to 32 GiB; if none fits your card, [write
-your own](#write-a-profile-for-another-card).
+at once.
+
+Every profile declares the GPU memory it needs, and the system memory when
+it keeps weights there; `doctor --profile` compares both with the host. The
+shipped profiles need 15 to 32 GiB; if none fits your card, [write your
+own](#write-a-profile-for-another-card).
 
 ## Included weights
-
-The manifests under `config/weights/` hold the files and sources of
-each; `bash bin/tokencrate weights list` prints them with their
-descriptions.
 
 | Weights | Download | Notes |
 | --- | ---: | --- |
@@ -38,13 +33,10 @@ cover weights.
 
 ## Included profiles
 
-The profile files under `config/profiles/` hold every setting; `bash
-bin/tokencrate profiles list` prints each profile's weights,
-`[requires]`, build wait, and description. A profile id ends in its
-context per slot, in units of 1,024 tokens, with the slot count in
-front when there is more than one: `-128k` is one 128K slot, `-2x128k`
-two 128K slots. In pi's `/model` list, a profile's description also ends
-in that memory: `[29G]` of GPU memory, `[29G+96G]` with system memory.
+A profile id ends in its context per slot, in units of 1,024 tokens, with
+the slot count in front when there is more than one: `-128k` is one 128K
+slot, `-2x128k` two 128K slots. The files under `config/profiles/` hold
+every setting.
 
 | Profile | Context | Slots | `[requires]` | Generation, short / long prompt (tokens/s) | Generation in a full slot (tokens/s) | Use it for |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -87,9 +79,7 @@ an empty one. The Qwen profiles for a 32 GB card leave at least 1.5 GiB of
 it free, beside a desktop that holds about 0.6 GiB; a desktop that holds
 more takes from that margin.
 
-The default profile has two 128K slots, so a subagent or a second client
-runs beside an agent. `qwen3.8-27b-q4-mtp-256k` gives a single agent one
-256K slot, and a second client waits for it. On the Qwen3.8-27B profiles,
+A client that finds every slot busy waits. On the Qwen3.8-27B profiles,
 two, three, and four requests generating at once total about 240, 320, and
 370 tokens/s. Long prompts are processed one after another, and meanwhile
 the other slots generate only a few tokens/s. A conversation that lost its
@@ -97,16 +87,14 @@ slot to another one is restored from a cache in system memory, which holds
 about two 64K prompts, so two slots can serve an orchestrator and the two
 subagents it waits for.
 
-One profile is loaded at a time: a request that names another profile waits
-for the running request, then the model server unloads the loaded model and
-reads the other one's file from disk, so keep one profile for a session.
+One profile is loaded at a time: a request that names another profile
+unloads the loaded model and reads the other one's file from disk, so keep
+one profile for a session.
 
 Any OpenAI-compatible client on the host can use the running model server at
-`http://127.0.0.1:4207/v1` (port `LLM_PORT`). Every request names a
-profile id from `/v1/models` in its `model` field, and the model server loads
-that profile on first use. A client on the host is outside the
-containment of the agent containers ([Privacy and
-containment](privacy.md#llama-api)).
+`http://127.0.0.1:4207/v1` (port `LLM_PORT`), with a profile id from
+`/v1/models` in its `model` field. Such a client is outside the
+containment of the agent containers ([llama API](privacy.md#llama-api)).
 
 ## Reasoning effort
 
@@ -115,46 +103,35 @@ their effort from the request. The effort is an instruction to the
 model, not a token budget. Higher effort means longer turns, and the
 Qwen template keeps earlier reasoning in the prompt, so a slot fills
 sooner. A client that sends no effort gets the profile's default:
-`xhigh` for Qwen, the default of the [model
-card](https://huggingface.co/Qwen/Qwen3.8-27B), and `medium` for gpt-oss,
-whose purpose is speed.
+`xhigh` for Qwen, the default of its [model
+card](https://huggingface.co/Qwen/Qwen3.8-27B), `medium` for gpt-oss (`low`
+in `gpt-oss-20b-igpu-32k`), and `high` for GLM. Choose another effort
+without reloading the model:
 
-The profiles declare these efforts: Qwen3.8 27B and Flash-Next `low`,
-`medium`, and `xhigh`, with thinking switchable off; gpt-oss `low`,
-`medium`, and `high`; GLM-5.3-Flash `low`, `high`, and `max`. Choose
-another effort without reloading the model:
-
-- **In pi**, use the thinking level: `/thinking low` in the session,
-  `--thinking low` on the command line, or `defaultThinkingLevel` in
-  the agent settings. pi starts at `xhigh`, sends the level with every
-  request, and offers only the declared levels, plus `off` where
-  thinking can be switched off. On gpt-oss, pi's starting `xhigh` is
-  not a declared level; the effort pi then sends is a [known
-  gap](validation.md#known-gaps).
+- **In pi**, use the thinking level: `/thinking low` in the session or
+  `--thinking low` on the command line. pi starts at `xhigh` and offers
+  only the levels the profile declares, plus `off` where thinking can be
+  switched off. Where `xhigh` is not declared, pi takes the next higher
+  level, else the next lower one: `high` on gpt-oss, `max` on GLM.
 - **In any other client**, send `reasoning_effort` at the top level of
   the chat completion body, or `chat_template_kwargs` with
-  `reasoning_effort` and, for Qwen, `enable_thinking`.
+  `reasoning_effort` and, for Qwen, `enable_thinking`. The Qwen profiles
+  take `low`, `medium`, and `xhigh`, gpt-oss `low`, `medium`, and `high`,
+  and GLM-5.3-Flash `low`, `high`, and `max`.
 
 ## Vision
 
 A profile on weights with a multimodal projector, the file with
-`role = "mmproj"`, loads it and then accepts images in chat requests;
-the notes of [Included weights](#included-weights) name the weights
-that carry one. `mmproj` in `[server]` overrides this default:
+`role = "mmproj"`, accepts images in chat requests; the notes of [Included
+weights](#included-weights) name these weights. `mmproj = false` in a
+profile's `[server]` keeps it text-only and frees the projector's GPU
+memory, as `qwen3.8-27b-q4-mtp-3x56k` does.
 
-- `mmproj = false` keeps a profile text-only and frees the projector's
-  GPU memory, as `qwen3.8-27b-q4-mtp-3x56k` does.
-- `mmproj = true` states the default; `profiles check` refuses it for
-  weights without a projector.
-
-The agent's model list declares image input only for a profile that
-loads the projector, so pi's `read` tool sends an image file (PNG, JPEG,
-GIF, WebP) to the model; with any other profile, pi leaves the image out
-of the request. A request carries an image inline, as a `data:` URL; an
-`http` or `https` image URL fails, because the model server has no
-network ([What leaves the machine](privacy.md#what-leaves-the-machine)).
-A profile that loads the projector is skipped until the file is
-downloaded; `weights fetch` downloads it with the model file.
+With a profile that loads the projector, pi's `read` tool sends an image
+file (PNG, JPEG, GIF, WebP) to the model; with any other profile, pi leaves
+the image out of the request. A client sends an image inline, as a `data:`
+URL; an `http` or `https` image URL fails, because the model server has no
+network.
 
 On an RTX 5090 the projector takes about 1.3 GiB of GPU memory and does not
 slow generation. The Qwen projectors each judged 12 of 12 test pages
@@ -162,23 +139,18 @@ correctly, faults such as a missing sprite or a wrong colour included.
 
 ## Uncensored profiles
 
-The uncensored profiles appear wherever the other profiles do; their
-descriptions carry the word "uncensored" and the method.
-
 - `qwen3.8-27b-q4-uncensored-mtp-160k` and
   `qwen3.8-27b-q4-uncensored-mtp-256k` run [huihui-ai's
   abliteration](https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF)
-  of the default's file with the settings of `qwen3.8-27b-q4-mtp-160k` and
-  `qwen3.8-27b-q4-mtp-256k`; both load the repository's own projector.
-  Abliterated builds can loop in their reasoning; the `reply terminates`
-  check of `smoke` shows such a loop (the reply ends with `length` instead
-  of `stop`), and `n_predict` ends it.
+  of the default's file with the settings of the profiles they are named
+  after. Abliterated builds can loop in their reasoning until `n_predict`
+  ends the reply; the `reply terminates` check of `smoke` shows such a
+  loop.
 - `qwen3.8-flash-next-q4-uncensored-128k` and `glm-5.3-flash-q2-uncensored-64k`
   run orcarouter's abliterations. The GLM files drop the MTP head, so
   that profile does not draft, and its plain 2-bit experts leave no
   memory margin on a 96 GB host: its first run decides whether the 64K
-  slot fits, and if it does not, it is expected to swap through the
-  memory map rather than crash.
+  slot fits.
 
 ## The 96 GB RAM tier
 
@@ -190,38 +162,27 @@ it answered a 6,000-token prompt at about 5 tokens per second.
 
 The weights in system memory are memory-mapped, so the host counts them
 as page cache, not as used memory. The first Flash-Next request after a
-load waits for the page faults of the memory map before the first word,
-an estimated 25 to 45 seconds on an RTX 5090 host. Prompts are slow on
-this tier: a 128K prompt with no cached prefix takes about 3 minutes on
+load waits an estimated 25 to 45 seconds before the first word on an RTX
+5090 host. A 128K prompt with no cached prefix takes about 3 minutes on
 Flash-Next and 16 minutes on GLM. The profile comments
 ([Flash-Next](../config/profiles/qwen3.8-flash-next-q4-128k.toml),
 [GLM](../config/profiles/glm-5.3-flash-q2-128k.toml)) break down the memory
-on the card and in system memory, and say what `load-mode` does to each.
+on the card and in system memory.
 
-The orcarouter GLM weights wait behind the [build gate](#build-gate) as
-`unreleased`: its files declare the pre-release architecture name
-`glm5next`, which no llama.cpp release loads; its profile is untested, a
-[known gap](validation.md#known-gaps).
+The orcarouter GLM weights wait behind the [build gate](#build-gate): no
+llama.cpp release loads their pre-release architecture name `glm5next`.
 
 ## Build gate
 
 Weights whose architecture the pinned llama.cpp build does not know
 declare `[requires] llama_build`: the first build that loads them, as
-`pins.env` spells it (`b13800`), or `unreleased`. The gate compares that
-build with the build number the `LLAMA_CPP_*_TAG` pins share;
-`unreleased` weights wait for every pin. While weights wait, each of
-their profiles:
+`pins.env` spells it (`b13800`), or `unreleased`. Until the pin reaches
+that build, their profiles are listed as waiting, `up` does not prepare
+them, pi does not list them, and `up`, `smoke`, `bench`, `agent`, and `ui`
+refuse them.
+`weights fetch` downloads waiting weights all the same.
 
-- is listed as waiting by `profiles check` and `profiles list` (`waits for
-  llama.cpp build b13800 (pinned: b13709)`); `doctor --profile` warns,
-  and `pins check` names the waiting weights;
-- stays out of the profiles that `up` prepares and of pi's model list;
-- is refused, with the same reason, as `LLM_DEFAULT_PROFILE` (by
-  `profiles check` and `up`), as `--profile` of `smoke`, `agent`, and
-  `ui`, and in `--profiles` of `bench`.
-
-`weights fetch` downloads waiting weights all the same. When a
-llama.cpp release loads the model, write its build number into the
+When a llama.cpp release loads the model, write its build number into the
 weights manifest and raise the pin to that build or later ([Upgrade a
 pin](../CONTRIBUTING.md#upgrade-a-pin)).
 
@@ -229,46 +190,35 @@ pin](../CONTRIBUTING.md#upgrade-a-pin)).
 
 The template embedded in the Qwen GGUF files raises `System message must
 be at the beginning.` for a system or developer message after the first
-turn, which some clients send mid-conversation. The Qwen weights, the
-Flash-Next and abliterated ones included, therefore use a copy under
-`config/chat-templates/` that renders such a message as a normal system
-turn and is otherwise identical; the header of [the template
-file](../config/chat-templates/qwen3.8-27b-agent.jinja) names the
-upstream source and the reasons. `smoke` checks it on the running
-server.
+turn, which some clients send mid-conversation. The Qwen weights therefore
+use [a copy](../config/chat-templates/qwen3.8-27b-agent.jinja) that renders
+such a message as a normal system turn and is otherwise identical. `smoke`
+checks it on the running server.
 
 ## Add a model
 
 1. Print a manifest draft for the GGUF file and save it under
-   `config/weights/` with a `<name>` that `weights list` does not
-   show:
+   `config/weights/` with a new `<name>`:
 
    ```bash
    bash bin/tokencrate weights draft hf:<owner>/<repository>:<file>.gguf \
      > config/weights/<name>.toml
    ```
 
-   The draft pins the repository's current commit, fills sizes and checksums
-   from the Hub, and sets `mtp` from the GGUF header, whose architecture it
-   names in a comment. Each GGUF file of the repository with `mmproj` in its
-   name follows as a commented-out `mmproj` row; uncomment one, and every
-   profile of the weights loads it ([vision](#vision)). Replace the `TODO`
-   markers, point the license `url` at the license file when the repository
-   has one (the draft uses the pinned README), and add `chat_template_file`
-   when the model needs the patched template. A model whose architecture the
-   pinned llama.cpp build cannot load also gets `[requires] llama_build`.
-   [Manifest keys](#manifest-keys) lists every key.
+   Replace the `TODO` markers. Uncomment one `mmproj` row, if the draft has
+   any, to load that projector ([vision](#vision)). Point the license `url`
+   at the license file when the repository has one, and add
+   `chat_template_file` when the model needs the patched template. A model
+   whose architecture the pinned llama.cpp build cannot load also gets
+   `[requires] llama_build`. [Manifest keys](#manifest-keys) lists every
+   key.
 
 2. Copy the closest profile under `config/profiles/`, point its `weights =
    "<name>"` at the new weights, and adjust the context size and `[requires]
-   vram_gib`. The profile id is the file name without `.toml`. Profiles
-   express llama-server settings through typed keys; the `[server.extra]`
-   table passes a short list of further options through as `name = value`,
-   and another option joins the list by a code change in
-   `tokencrate/profiles.py`. Run `profiles check` after every edit; it names
-   what it rejects, such as an unknown key, an option outside the list, an
-   invalid combination (MTP drafting on weights without `mtp = true`), or a
-   value that llama-server would cut at a `;` or `#`.
+   vram_gib`. The profile id is the file name without `.toml`. The
+   `[server.extra]` table passes a short list of further llama-server
+   options through as `name = value`; another option joins the list by a
+   code change in `tokencrate/profiles.py`.
 
 3. Check, fetch, start, and measure:
 
@@ -287,9 +237,6 @@ as [Validation](validation.md#record-a-run) describes.
 
 ### Manifest keys
 
-A weights manifest is `config/weights/<name>.toml`; `profiles check`
-refuses any key not listed here.
-
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `schema` | yes | `1` |
@@ -304,18 +251,13 @@ refuses any key not listed here.
 | `[[file]] repository`, `revision`, `source` | yes | The Hugging Face repository (owner and name, neither `.` nor `..`), its full 40-character commit, and the file's path in it; the library keeps the file at `<repository>/<source>` |
 | `[[file]] size`, `sha256` | yes | The byte size and the lowercase SHA-256 of the file |
 
-Exactly one file has `role = "main"`. A main file named
-`*-00001-of-NNNNN.gguf` needs NNNNN−1 `split` rows with the same stem,
-one for each of the parts `00002` to `NNNNN`; a `-00001-of-00001` file
-needs none. At most one file has `role = "mmproj"`, the projector that
-the weights' profiles load ([vision](#vision)).
+Exactly one file has `role = "main"`, and at most one `role = "mmproj"`. A
+main file named `*-00001-of-NNNNN.gguf` needs one `split` row for each
+other part.
 
 ## Write a profile for another card
 
-The smallest shipped profiles, `gpt-oss-20b-32k` at 15 GiB and
-`qwen3.8-27b-q3-32k` at 16 GiB, are measured on a 32 GB card, not on a
-16 GB one ([known gaps](validation.md#known-gaps)). `[requires]
-vram_gib` is what `doctor --profile` compares with the memory of the
+`[requires] vram_gib` is what `doctor --profile` compares with the memory of the
 model server's device; nothing else in TokenCrate is tied to a card
 size:
 
@@ -352,14 +294,11 @@ integrated.
 Gated repositories need a read token. Accept the license on Hugging Face,
 create a token, and add `HF_TOKEN=hf_...` to the uncommitted `.env`.
 TokenCrate keeps it out of every subprocess and sends it to huggingface.co
-only ([What leaves the machine](privacy.md#what-leaves-the-machine)).
+only.
 
-Files download into a hidden staging directory beside their destination
-and become visible only after the size and checksum match. An
-interrupted download resumes on the next run. `fetch` refuses to start
-when the bytes still to download exceed the free space, naming both
-figures. A file at the same destination with different content is never
-overwritten, and a file another tool downloaded into the library layout
-([Storage layout](configuration.md#storage-layout)) is reused when its
-checksum matches. [`weights`](cli.md#weights) says how `weights status`
-verifies files without network access.
+An interrupted download resumes on the next run. `fetch` refuses to start
+when the bytes still to download exceed the free space. A file at the same
+destination with different content is never overwritten, and a file another
+tool downloaded into the library layout ([Storage
+layout](configuration.md#storage-layout)) is reused when its checksum
+matches.

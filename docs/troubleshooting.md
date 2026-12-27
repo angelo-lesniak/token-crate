@@ -14,15 +14,12 @@ The log shows `no CUDA-capable device is detected` or a driver version
 mismatch, or the model server loads every layer on the CPU. The likely
 cause is a CDI specification left stale by a driver upgrade; under
 Podman, `doctor` warns `the CDI spec references driver <version> but
-the host runs <version>`. Regenerate the specification and start again:
+the host runs <version>`. Regenerate the specification, then run `down`
+and `up`:
 
 ```bash
 sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
-bash bin/tokencrate doctor
-bash bin/tokencrate up
 ```
-
-The warning is gone and `bash bin/tokencrate logs` names the GPU.
 
 ## `up` fails with `crun: mount_setattr ...: Operation not permitted`
 
@@ -32,16 +29,7 @@ OCI permission denied`, and `doctor` fails with `Podman 6.2.0 cannot
 start a rootless container with an NVIDIA CDI device`. Podman 6.2.0
 applies each CDI mount in a way a rootless container may not, so no GPU
 service starts; the CPU path is not affected. Install Podman 6.1 or
-6.2.1 with your distribution's package manager, then check and start
-again:
-
-```bash
-podman --version
-bash bin/tokencrate doctor
-bash bin/tokencrate up
-```
-
-`doctor` reports no failure and `up` starts the model server.
+6.2.1 with your distribution's package manager.
 
 ## `doctor` or `up` cannot open the AMD render node or `/dev/kfd`
 
@@ -55,8 +43,6 @@ open to group root only`, a node no container is given:
 ls -l /dev/dri/renderD* /dev/kfd
 sudo usermod -aG render "$USER"
 ```
-
-After the new login, `doctor` reports the AMD GPU without a failure.
 
 ## The agent starts but every request fails
 
@@ -72,9 +58,9 @@ larger slot, choose a profile whose id ends in a larger context from
 The port of a browser UI or of the llama API refused the request's
 `Host`, `Origin`, or `Sec-Fetch-Site` header; the response names the
 header and the address to use. Open that address directly, not through a
-page of another site. [Browser UIs](privacy.md#browser-uis), for a browser
-UI, and [llama API](privacy.md#llama-api) list the values a reverse
-proxy must pass on.
+page of another site. For a reverse proxy, [Browser
+UIs](privacy.md#browser-uis) and [llama API](privacy.md#llama-api) list the
+values it must pass on.
 
 ## A published port closes the connection without an answer
 
@@ -100,20 +86,18 @@ with `page.addInitScript` when the app depends on it.
 
 `CONNECT tunnel failed, response 403`, `Proxy response (403)`,
 `ERR_PROXY_TUNNEL`, or a page that starts with `TokenCrate: the session
-proxy refuses`, in a session started with an allowlist or `report`: the
-[session proxy](privacy.md#session-proxy) refused the host. The start
-printed the log file; its lines with `"status":"403"` name the refused
-hosts. If the host is on the allowlist, its name did not resolve or one
-of its addresses is not on the internet: check the name and the
-machine's resolver (`getent ahosts <host>` lists the addresses), and
-retry. A resolver with DNS64 that puts its IPv6 addresses in the
-local-use prefix `64:ff9b:1::/48` gets every IPv4-only host refused;
-the well-known prefix `64:ff9b::/96` works. Otherwise end the
-session and start it again with the host added to the `--egress` value
-or to an [allowlist](privacy.md#allowlists). An address in place of a
-name, a port other than 443 and 80, a name that does not resolve, and a
-name that resolves to a private address are refused whatever the value
-names.
+proxy refuses`: the [session proxy](privacy.md#session-proxy) refused the
+host. The start printed the log file; its lines with `"status":"403"` name
+the refused hosts. End the session and start it again with the host added
+to the `--egress` value or to an [allowlist](privacy.md#allowlists).
+
+If the host is on the allowlist, or the session runs with `report`, the
+request used an address instead of a name or a port other than 443 and 80,
+a `deny` entry covers the host, its name did not resolve, or one of its
+addresses is not on the internet. `getent ahosts <host>` lists the
+addresses. A resolver with DNS64 that
+puts its IPv6 addresses in the local-use prefix `64:ff9b:1::/48` gets every
+IPv4-only host refused; the well-known prefix `64:ff9b::/96` works.
 
 ## pi reports `Summarization failed` and refuses the next prompt
 
@@ -132,9 +116,8 @@ compaction and a task advances slowly. pi cannot compact between the
 tool calls of one turn: when they return more than the slot holds, the
 turn ends with `exceeds the available context size`. An orchestrator
 that runs a project in `work/` is back at about 24K after each
-compaction, so its replies end with `length` and every turn compacts
-until a request exceeds the slot; on a 64K slot the same project ran
-without a compaction. Use a profile with a 128K slot for agent work that
+compaction and cannot work on such a slot; on a 64K slot the same project
+ran without a compaction. Use a profile with a 128K slot for agent work that
 reads files; the 32K profiles suit short tasks.
 
 ## A `bash` call never ends
