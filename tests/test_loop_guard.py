@@ -296,6 +296,27 @@ const editOf = (oldText, result) => ["edit", { path: "src/a.ts", edits: [{ oldTe
     u.turn([n % 2 ? change("x", "y") : change("y", "x")]),
     u.turn([["bash", { command: "npm test" }, error("Tests: 2 failed\nCommand exited with code 1")]]),
   ]).flat();
+  // The same with a check whose failure has the exit status 0, behind a pipe.
+  const v = session();
+  range(100, (n) => v.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  out.budgetPipe = range(14, (n) => [
+    v.turn([n % 2 ? change("x", "y") : change("y", "x")]),
+    v.turn([["bash", { command: "npm test | tail" }, ok("Tests: 2 failed")]]),
+  ]).flat();
+  // One subagent call that returns the same result each time.
+  const w = session();
+  range(100, (n) => w.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  out.budgetSameWorker = range(8, (n) => [
+    w.turn([["subagent", { agent: "worker", task: "T-1" }, ok("blocked: nothing done")]]),
+    w.turn([["bash", { command: `ls ${n}` }, ok(`${n}`)]]),
+  ]).flat();
+  // An edit that fails forgets nothing.
+  const x = session();
+  range(100, (n) => x.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  out.budgetFailedEdit = range(7, (n) => [
+    x.turn([["edit", { path: `src/${n}.ts`, edits: [{ oldText: "a", newText: "b" }] }, error(`no match ${n}`)]]),
+    x.turn([["bash", { command: "npx tsc --noEmit" }, ok("(no output)")]]),
+  ]).flat();
   // The user's next prompt forgets the results past the soft cap.
   const p = session();
   const check = () => p.turn([["bash", { command: "./check.sh" }, ok("2 failing")]]);
@@ -527,6 +548,11 @@ class LoopGuardTests(unittest.TestCase):
         turns = self.out["budgetUndo"]
         self.assertEqual(self.noted(turns), [8])
         self.assertEqual(self.terminated(turns), [12])
+
+    def test_work_that_goes_in_circles_ends_the_run(self) -> None:
+        for name, last in (("budgetPipe", 21), ("budgetSameWorker", 11), ("budgetFailedEdit", 12)):
+            with self.subTest(name):
+                self.assertEqual(self.terminated(self.out[name])[:1], [last])
 
     def test_the_users_next_prompt_forgets_the_repeats_past_the_soft_cap(self) -> None:
         turn = self.out["budgetNewPrompt"]

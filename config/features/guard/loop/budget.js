@@ -24,7 +24,7 @@ const HARD = 1000;
 
 export class Budget {
   #calls = 0; // model calls since the user's prompt
-  #repeats = new Map(); // call key -> { result, count, failing }, past the soft cap
+  #repeats = new Map(); // call key -> { result, count, failing, work }, past the soft cap
 
   reset() {
     this.#calls = 0;
@@ -67,17 +67,19 @@ export class Budget {
     const notes = [];
     const failing = failed(result);
     // A check that passes again after an edit, or after a subagent's work, is
-    // progress; one that fails the same way after every edit still counts:
-    // the edits go in circles.
-    if ((changesFiles(call) || call.name === "subagent") && !failing) {
-      for (const [key, repeat] of this.#repeats) if (!repeat.failing) this.#repeats.delete(key);
+    // progress; one that exits with the same failure after every edit still
+    // counts, and so does the same edit or subagent call made again: the
+    // work goes in circles.
+    const work = changesFiles(call) || call.name === "subagent";
+    if (work && !failing) {
+      for (const [key, repeat] of this.#repeats) if (!repeat.failing && !repeat.work) this.#repeats.delete(key);
     }
     if (turn.numbers.get(call.id) > SOFT) {
       const key = callKey(call);
       const returned = digest(result.content);
       const previous = this.#repeats.get(key);
       const count = previous?.result === returned ? previous.count + 1 : 1;
-      this.#repeats.set(key, { result: returned, count, failing });
+      this.#repeats.set(key, { result: returned, count, failing, work });
       if (count === REMIND) {
         notes.push(
           `Loop guard: this same call returned the same result ${count} times since tool call ${SOFT}. ` +
