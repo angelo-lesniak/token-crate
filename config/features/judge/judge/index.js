@@ -1,7 +1,7 @@
-// Advice from Kev-4B, a decision model on the judge service; it never
-// blocks a call. client.js talks to the service, each check has its
-// module (done.js, stall.js, and on-task.js), and report.js shows the user
-// what the judge did.
+// Advice from Nemotron-3.5-Decision-8B, a decision model on the judge
+// service; it never blocks a call. client.js talks to the service, each
+// check has its module (done.js, stall.js, and on-task.js), and report.js
+// shows the user what the judge did.
 //
 // TOKENCRATE_JUDGE_URL is http://judge:4202, a loopback port of the
 // session, and empty without the service; the extension registers nothing

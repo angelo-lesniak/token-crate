@@ -4,15 +4,16 @@
 // skips that check only, so a judge that restarts is asked again once it is
 // back; after three such failures with no answer in between it is not asked
 // again in this process, so an absent or hung one costs three attempts and
-// not one per check. Before every question, /v1/models must name kev-4b: a
-// server that answers with other models is not the judge and is not asked
-// again; one still loading (503) is asked at the next check.
+// not one per check. HTTP 400 is no such failure: the judge works, and that
+// question is too long for it. Before every question, /v1/models must name
+// MODEL: a server that answers with other models is not the judge and is not
+// asked again; one still loading (503) is asked at the next check.
 // The first failure, and giving up after three, are recorded once each as a
 // `judge` entry in the session file, which the model never reads; `onOff`
 // hears why the judge is not asked again. `timeoutMs` bounds each request.
 
 // The judge service's --alias (tokencrate/services.py).
-const MODEL = "kev-4b";
+const MODEL = "nemotron-3.5-decision-8b";
 const MAX_FAILURES = 3;
 
 export class Judge {
@@ -52,7 +53,7 @@ export class Judge {
       );
       if (!response.ok) {
         this.#record(`HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
-        this.#failed();
+        if (response.status !== 400) this.#failed();
         return undefined;
       }
       const answers = (await response.json())?.answers;

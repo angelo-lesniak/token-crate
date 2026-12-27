@@ -367,7 +367,7 @@ against its reason.
   profile is recorded, not worked around. Reconsider if upstream ships
   the target, or a validated ROCm run needs a named system call.
 - **The judge feature's timeout follows the judge's device.** A done
-  check takes under a second on the card and up to a minute on the CPU
+  check takes under a second on the card and up to minutes on the CPU
   or an iGPU ([measurements](docs/configuration.md#judge-service)), so
   one timeout for all would either give up on every check off the GPU
   or let a hung judge stall each run. A judge on the CPU runs at

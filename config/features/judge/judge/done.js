@@ -9,8 +9,10 @@ const FOLLOW_UP = advice(
   "before you call this done, run the project's tests or build and report the result. " +
     "If the user ruled that out, run nothing and say that the change is not verified.",
 );
-const QUESTIONS = {
+const DONE = {
   done: yesNo("Does `final` tell the user the requested work is finished?", "Claims the work is finished", "Progress, a question, or a blocker"),
+};
+const VERIFIED = {
   verified: yesNo(
     "Did a call in `calls` that tests, builds, or lints the change succeed after the last edit?",
     "A passing check ran after the last edit",
@@ -18,11 +20,11 @@ const QUESTIONS = {
   ),
 };
 
-// The judge's context is 8192 tokens (tokencrate/services.py), and dense command
-// output costs about 1.5 characters a token, so the state the done check
-// sends stays below 9000 characters: the oldest calls go first, and the
+// The judge's context is 4096 tokens (tokencrate/services.py), and dense command
+// output costs about 1.3 characters a token, so the state the done check
+// sends stays below 5000 characters: the oldest calls go first, and the
 // last one, which settles `verified`, stays.
-const MAX_STATE = 9000;
+const MAX_STATE = 5000;
 
 // The messages after the last user message.
 const sinceLastUser = (messages) => messages.slice(messages.findLastIndex((message) => message.role === "user") + 1);
@@ -60,9 +62,17 @@ export class DoneCheck {
     if (!final) return undefined;
     let calls = callsOf(run).slice(-20);
     while (calls.length > 1 && JSON.stringify({ request, final, calls }).length > MAX_STATE) calls = calls.slice(1);
-    const answers = await this.#judge.ask({ request, final, calls }, QUESTIONS, { signal });
+    // The judge reads the whole state once per question, on a CPU for many
+    // seconds, so a run that was checked costs one question only.
+    let answers = await this.#judge.ask({ request, final, calls }, VERIFIED, { signal });
     if (!answers) return undefined;
-    const advise = answers.done?.noul >= 0.8 && answers.verified?.noul < 0.5;
+    let advise = false;
+    if (answers.verified?.noul < 0.5) {
+      const claim = await this.#judge.ask({ request, final, calls }, DONE, { signal });
+      if (!claim) return undefined;
+      answers = { ...claim, ...answers };
+      advise = claim.done?.noul >= 0.8;
+    }
     this.#report.answered("done", answers, advise);
     if (!advise) return undefined;
     this.#asked = true;

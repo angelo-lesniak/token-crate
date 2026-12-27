@@ -227,8 +227,8 @@ jobs:
           # The judge answers no request here: any model file serves.
           (
             cd data/weights
-            mkdir -p ggml-org/Kev-4B-GGUF
-            cp unsloth/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q4_K_M.gguf ggml-org/Kev-4B-GGUF/Kev-4B-Q4_K_M.gguf
+            mkdir -p ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF
+            cp unsloth/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q4_K_M.gguf ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF/NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M.gguf
           )
           python3 tests/engine_contract.py --judge --down < /dev/null
 

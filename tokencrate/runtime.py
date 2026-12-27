@@ -86,11 +86,10 @@ def config_digest(settings: Settings) -> str:
 
 # The judge service (LLM_JUDGE_SERVER=true) serves these weights, at the path
 # services.JUDGE_MODEL names, and takes about this much memory of its device
-# beside the default profile: VRAM on nvidia, the 4.6 GiB it took of a
-# Radeon 610M's GTT on amd, and the 5.7 GiB it held resident on cpu, each
-# rounded up.
-JUDGE_WEIGHTS = "kev-4b-q4-k-m"
-JUDGE_MEMORY_GIB = {"nvidia": 4, "amd": 5, "cpu": 6}
+# beside the default profile, measured and rounded up: 6.9 GiB of an RTX
+# 5090, 7.0 GiB of a Radeon 610M's VRAM and GTT, and 9.7 GiB resident on cpu.
+JUDGE_WEIGHTS = "nemotron-3.5-decision-8b-q4-k-m"
+JUDGE_MEMORY_GIB = {"nvidia": 7, "amd": 7, "cpu": 10}
 
 
 def shares_card(settings: Settings) -> bool:
@@ -181,7 +180,7 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
             engine.ensure_volume(services.judge_volume(engine.host))
             engine.ensure(judge)
         wait_for_judge(engine, judge.name, timeout)
-        print(f"Judge service ready for the judge feature (Kev-4B, weights {JUDGE_WEIGHTS})")
+        print(f"Judge service ready for the judge feature (weights {JUDGE_WEIGHTS})")
 
 
 def prepare_metrics_directory(settings: Settings) -> Path:
@@ -376,7 +375,7 @@ def wait_until_ready(
 
 def wait_for_judge(engine: Engine, name: str, timeout: int, **poll_options) -> None:
     """Wait until the judge service answers /health. llama-server listens
-    before it loads Kev-4B and answers 503 until then; the host has no way
+    before it loads the model and answers 503 until then; the host has no way
     to the judge, so the check runs in its container."""
     url = f"http://127.0.0.1:{services.SERVICE_PORT}/health"
     hint = f"Check its logs: {engine.name} logs {name}, or set LLM_JUDGE_SERVER=false"

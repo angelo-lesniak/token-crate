@@ -43,7 +43,8 @@ container's first process (/proc) with the tables below:
   wrapper left.
 
 `--judge` starts the judge service first and needs its weights
-(kev-4b-q4-k-m, or a stand-in file at its path); it runs until `down`.
+(nemotron-3.5-decision-8b-q4-k-m, or a stand-in file at its path); it runs
+until `down`.
 `--down` ends with `down` and checks that nothing of the project is left.
 
 Run it after `up`, with no pi-web UI and no other session running, on each

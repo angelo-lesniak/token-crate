@@ -1,5 +1,5 @@
 schema = 1
-description = "Advice from Kev-4B on the judge service (LLM_JUDGE_SERVER=true): a follow-up to run the tests before work is called done, a steer when failed attempts repeat, a notice of an edit off the task; silent without the service"
+description = "Advice from Nemotron-3.5-Decision-8B on the judge service (LLM_JUDGE_SERVER=true): a follow-up to run the tests before work is called done, a steer when failed attempts repeat, a notice of an edit off the task; silent without the service"
 # judge/ asks $TOKENCRATE_JUDGE_URL/v1/systemone directly, with no
 # models.json entry, so the judge never appears as a model to pick. The
 # variable is http://judge:4202, or empty when the service does not run,

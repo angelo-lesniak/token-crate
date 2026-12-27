@@ -137,7 +137,7 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(self.clock, 6)
 
     def test_the_judge_wait_fails_on_a_stopped_judge_or_the_deadline(self) -> None:
-        # Too little GPU memory for Kev-4B: the server exits, and the restart
+        # Too little GPU memory for the judge: the server exits, and the restart
         # policy turns that into `restarting`.
         with self.assertRaisesRegex(
             TokenCrateError,
@@ -642,8 +642,8 @@ class StackTests(unittest.TestCase):
             (
                 {},
                 False,
-                "^LLM_JUDGE_SERVER needs the weights kev-4b-q4-k-m "
-                r"\(run: bash bin/tokencrate weights fetch kev-4b-q4-k-m, or set LLM_JUDGE_SERVER=false\)$",
+                f"^LLM_JUDGE_SERVER needs the weights {runtime.JUDGE_WEIGHTS} "
+                rf"\(run: bash bin/tokencrate weights fetch {runtime.JUDGE_WEIGHTS}, or set LLM_JUDGE_SERVER=false\)$",
             ),
             ({"LLM_DEFAULT_PROFILE": "", "LLM_JUDGE_DEVICE": "cpu"}, True, "^LLM_JUDGE_SERVER needs LLM_DEFAULT_PROF"),
         ):
@@ -655,7 +655,9 @@ class StackTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()) as stderr:
             self.up(LLM_DEVICE="nvidia", LLM_DEFAULT_PROFILE="", LLM_JUDGE_SERVER="true", LLM_JUDGE_DEVICE="cpu")
         self.assertEqual(self.started()[-1], "tokencrate-judge")
-        self.assertRegex(stderr.getvalue(), r"\.gguf is not the pinned version; .* weights fetch kev-4b-q4-k-m \(")
+        self.assertRegex(
+            stderr.getvalue(), rf"\.gguf is not the pinned version; .* weights fetch {runtime.JUDGE_WEIGHTS} \("
+        )
 
 
 if __name__ == "__main__":

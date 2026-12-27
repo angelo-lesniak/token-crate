@@ -177,7 +177,7 @@ podman build -f services/llama/Dockerfile -t tokencrate/llama:<LLAMA_CPP_ROCM_TA
   --build-arg LLAMA_CPP_TAG=<LLAMA_CPP_ROCM_TAG> --build-arg LLAMA_CPP_DIGEST=<LLAMA_CPP_ROCM_DIGEST> .
 podman run --rm -d --name rocm-cpu -v <LLM_WEIGHTS_DIR>:/models:ro -p 127.0.0.1:4299:8080 \
   --entrypoint /app/llama-server tokencrate/llama:<LLAMA_CPP_ROCM_TAG> \
-  --host 0.0.0.0 --port 8080 -c 4096 -m /models/ggml-org/Kev-4B-GGUF/Kev-4B-Q4_K_M.gguf
+  --host 0.0.0.0 --port 8080 -c 4096 -m /models/ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF/NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M.gguf
 podman logs rocm-cpu
 curl -s http://127.0.0.1:4299/health
 podman stop rocm-cpu
@@ -335,12 +335,12 @@ not make must be refused. An interrupted session must leave nothing
 behind, and the next start must remove what a killed one left. The
 script's docstring lists the expectations.
 
-`--judge` needs the judge's weights (`kev-4b-q4-k-m`, or a stand-in file
-at its path), and the judge service runs until `down`. `--down` ends with
-`down` and expects no container, volume, or network of the project to be
-left. The script prints `[ok]` or `[fail]` per expectation and exits with
-status 1 when one failed. It stops the UIs and removes the scratch
-projects that it started.
+`--judge` needs the judge's weights (`nemotron-3.5-decision-8b-q4-k-m`,
+or a stand-in file at its path), and the judge service runs until `down`.
+`--down` ends with `down` and expects no container, volume, or network of
+the project to be left. The script prints `[ok]` or `[fail]` per
+expectation and exits with status 1 when one failed. It stops the UIs and
+removes the scratch projects that it started.
 
 ### Egress contract check
 

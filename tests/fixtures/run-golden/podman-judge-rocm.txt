@@ -34,10 +34,12 @@ tokencrate/llama:rocm-b1
 /opt/tokencrate/entrypoint.sh /app/llama-server
 --host 127.0.0.1,/run/tc/judge/judge.sock
 --port 8080
---model /models/ggml-org/Kev-4B-GGUF/Kev-4B-Q4_K_M.gguf
---alias kev-4b
---ctx-size 8192
+--model /models/ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF/NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M.gguf
+--alias nemotron-3.5-decision-8b
 --parallel 1
+--ctx-size 4096
+--batch-size 4096
+--ubatch-size 4096
 --gpu-layers all
 --fit off
 --no-webui

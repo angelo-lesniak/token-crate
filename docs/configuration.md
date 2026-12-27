@@ -103,17 +103,19 @@ edited file by replacing the model server.
 ## Judge service
 
 `LLM_JUDGE_SERVER=true` makes [`up`](cli.md#up) start the judge service,
-which runs Kev-4B, a small model that answers the checks of the `judge`
-feature. It runs on `LLM_JUDGE_DEVICE` ([Devices](#devices)), `cpu` by
-default, so that the card's memory goes to the model's context. An agent
-run waits for the judge before it ends: about 0.3 s on an RTX 5090, 15 s
-on a 16-core CPU, and 60 s on an integrated Radeon 610M. The feature
-skips a check that takes longer than 5 s on `nvidia`, 60 s on `cpu`, or
-180 s on `amd`, and stops asking after three failed requests in a row.
+which runs Nemotron-3.5-Decision-8B, a small model that answers the
+checks of the `judge` feature. It runs on `LLM_JUDGE_DEVICE`
+([Devices](#devices)), `cpu` by default, so that the card's memory goes
+to the model's context. An agent run waits for the judge before it ends:
+after a long run about 0.2 s on an RTX 5090, 25 s on a 16-core CPU, and
+50 s on an integrated Radeon 610M, and twice that when no check passed
+after the last edit. The feature skips a check that takes longer than 5 s
+on `nvidia`, 120 s on `cpu`, or 180 s on `amd`, and stops asking after
+three failed requests in a row.
 
-`doctor` counts the judge's memory on its device: 4 GiB of the card on
-`nvidia`, 5 GiB on `amd`, and 6 GiB of system memory on `cpu`. A judge on
-`nvidia` needs a profile of 28 GiB or less on a 32 GB card ([Included
+`doctor` counts the judge's memory on its device: 7 GiB of the card on
+`nvidia`, 7 GiB on `amd`, and 10 GiB of system memory on `cpu`. A judge on
+`nvidia` needs a profile of 25 GiB or less on a 32 GB card ([Included
 profiles](models.md#included-profiles)), so with the default profile,
 `doctor` and `up` fail and name the remedies.
 

@@ -101,8 +101,9 @@ export class StallCheck {
     const calls = this.#attempts.map(({ target, ...attempt }) => attempt);
     const answers = await this.#judge.ask({ request, calls }, QUESTIONS, { signal });
     if (!answers) return undefined;
-    // Kev-4B rates scripted repeats without progress 0.72 to 0.88 on
-    // sameStrategy and 0.04 to 0.12 on progress; 0.75 steers on most.
+    // Nemotron rates labelled repeats without progress 0.87 or more on
+    // sameStrategy and 0 on progress; attempts that make progress also reach
+    // 0.98 on sameStrategy, so it is progress that tells the two apart.
     const advise = answers.sameStrategy?.noul >= 0.75 && answers.progress?.noul < 0.5;
     this.#report.answered("stall", answers, advise);
     if (!advise) return undefined;

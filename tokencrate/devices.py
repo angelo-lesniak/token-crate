@@ -61,11 +61,11 @@ GC_TARGET_VERSIONS = dict(
 # Strix Halo set to a larger carve-out then counts as discrete.
 DISCRETE_MIN_VRAM = 4 << 30
 # How long the judge feature waits for one answer of the judge service, by
-# the judge's device: a done check (about 3,500 prompt tokens) took 0.27 s
-# on an RTX 5090, 15 s on the 16 cores of a Ryzen 9 7950X (llama.cpp's
-# default of one thread per core) and 24 s beside 16 busy processes, and
-# 59 s on its Radeon 610M.
-JUDGE_TIMEOUT_MS = {"nvidia": 5000, "cpu": 60000, "amd": 180000}
+# the judge's device: the longest question done.js sends (3,650 tokens) took
+# 0.3 s on an RTX 5090, 48 s on the 16 cores of a Ryzen 9 7950X (llama.cpp's
+# default of one thread per core), more beside other busy processes, and
+# 92 s on its Radeon 610M.
+JUDGE_TIMEOUT_MS = {"nvidia": 5000, "cpu": 120000, "amd": 180000}
 
 
 def vendor_render_node(brand: str, who: str, drm: Path = DRM_CLASS, dri: Path = DRI_DIRECTORY) -> str:

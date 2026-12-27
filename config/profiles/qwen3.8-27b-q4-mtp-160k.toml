@@ -8,10 +8,7 @@ weights = "qwen3.8-27b-ud-q4-k-xl"
 # percent for the MTP layer.
 # With llama.cpp b13709 on an RTX 5090 beside a desktop that holds 1.1
 # GiB, 25.8 GiB of the card are in use after an image request, the weights'
-# projector included (26,448 MiB at most). With b12826, beside the judge
-# service too, 29.6 GiB were in use (30,345 MiB at most) and 1.7 GiB free
-# with a desktop that held 0.6 GiB, 1,530 MiB with one that held 0.8 GiB;
-# a 176K slot left 1.1 GiB.
+# projector included (26,448 MiB at most).
 [server]
 ctx_size = 163840
 # One turn's reasoning, answer, and tool calls: the max_tokens of the model

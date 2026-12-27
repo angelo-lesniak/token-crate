@@ -58,9 +58,9 @@ add about 5 KB to a request, and `guard` about 3 KB.
 bottom bar, such as `guard: 2 reminders, 1 steer` or `judge: 4 asked, 1
 advised`, and write each action and verdict to the session file.
 
-The judge is a 4B model with gaps: it sends a run back when its last check
-failed, but can let a run end that ran no check, or that edited a file
-after its last check.
+The judge is an 8B model with gaps: it can let a run end when the exit
+status of its last check hid a failure, as a pipe does, and can take
+different attempts at one failing test for a repeated strategy.
 
 ### browser
 

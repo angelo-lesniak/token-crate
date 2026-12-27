@@ -9,8 +9,7 @@ weights = "qwen3.8-flash-next-orcarouter-uncensored-q4-k-s"
 # so 36 stays.
 # With its projector, 26.4 GiB of an RTX 5090 are in use after an image
 # request and a bench beside a desktop, and 5.0 GiB are free. vram_gib is
-# the other Flash-Next profile's, so that `doctor` refuses the judge server
-# beside it, which would leave an estimated 1.4 GiB free.
+# the other Flash-Next profile's.
 [server]
 ctx_size = 131072
 n_predict = 32768

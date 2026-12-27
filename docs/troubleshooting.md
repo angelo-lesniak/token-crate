@@ -161,9 +161,9 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
   yet. The done check asks when a run ends with a final message, the
   stall check only after repeated failures.
 - `judge: off` with a reason: the judge is not asked again until pi
-  restarts. The reasons are a server that does not serve `kev-4b`, and
-  three failed requests in a row (refused, dropped, timed out, or an HTTP
-  error). A check that outlasts the [wait for the judge's
+  restarts. The reasons are a server that does not serve
+  `nemotron-3.5-decision-8b`, and three failed requests in a row (refused,
+  dropped, timed out, or an HTTP error). A check that outlasts the [wait for the judge's
   device](configuration.md#judge-service) counts as failed; a busy CPU
   slows a judge on `cpu`. A judge that is restarting fails for a moment;
   one still loading is asked at the next check. The transcript holds the

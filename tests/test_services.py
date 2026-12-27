@@ -393,7 +393,7 @@ class ShapeTests(ShapeTestCase):
 
     def test_the_judge_has_as_long_as_its_device_takes(self) -> None:
         for values, timeout in (
-            ({}, "60000"),
+            ({}, "120000"),
             ({"LLM_JUDGE_DEVICE": "nvidia"}, "5000"),
             ({"LLM_DEVICE": "cpu", "LLM_JUDGE_DEVICE": "amd"}, "180000"),
         ):
@@ -461,6 +461,11 @@ class ShapeTests(ShapeTestCase):
         command = judge(HOSTS[0], self.settings()).command
         alias = command[command.index("--alias") + 1]
         self.assertIn(f'const MODEL = "{alias}";', (feature / "client.js").read_text())
+
+    def test_a_question_to_the_judge_fits_one_micro_batch(self) -> None:
+        command = judge(HOSTS[0], self.settings()).command
+        sizes = [command[command.index(flag) + 1] for flag in ("--ctx-size", "--batch-size", "--ubatch-size")]
+        self.assertEqual(set(sizes), {services.JUDGE_CONTEXT})
 
 
 class AmdHostTests(unittest.TestCase):

@@ -68,8 +68,12 @@ SERVICE_PORT = 8080
 
 ETC = "/etc/tokencrate"
 HOME = "/home/agent"
-# The judge's weights (config/weights/kev-4b-q4-k-m.toml).
-JUDGE_MODEL = "/models/ggml-org/Kev-4B-GGUF/Kev-4B-Q4_K_M.gguf"
+# The judge's weights (config/weights/nemotron-3.5-decision-8b-q4-k-m.toml).
+JUDGE_MODEL = "/models/ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF/NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M.gguf"
+# In tokens; done.js sizes its questions for it. The model attends in both
+# directions, so a question has to fit one micro-batch: llama-server answers
+# a longer one with HTTP 400.
+JUDGE_CONTEXT = "4096"
 
 # The profile of every container that runs no code of a session or a project:
 # the engine's own, which it applies when none is named.
@@ -211,7 +215,8 @@ def judge(host: Host, settings: Settings, device: ModelDevice) -> Container:
         socket=JUDGE_SOCKET,
         sockets=_sockets("judge", judge_volume(host), read_only=False),
         arguments=(
-            *("--model", JUDGE_MODEL, "--alias", "kev-4b", "--ctx-size", "8192", "--parallel", "1"),
+            *("--model", JUDGE_MODEL, "--alias", "nemotron-3.5-decision-8b", "--parallel", "1"),
+            *("--ctx-size", JUDGE_CONTEXT, "--batch-size", JUDGE_CONTEXT, "--ubatch-size", JUDGE_CONTEXT),
             *("--gpu-layers", "all", "--fit", "off", "--no-webui", "--no-slots"),
         ),
     )

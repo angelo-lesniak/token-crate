@@ -336,7 +336,7 @@ class EvaluateTests(unittest.TestCase):
         # 31374 MiB free, less than a profile that takes the whole card asks for.
         for free in (31025, 31374):
             idle = NvidiaFacts("610.57.04", 32607, free, "Fake RTX 5090")
-            for judge, vram in ((True, 28), (False, 31), (False, 32)):
+            for judge, vram in ((True, 25), (False, 31), (False, 32)):
                 with self.subTest(free=free, judge=judge, vram=vram):
                     lines = evaluate(healthy_facts(nvidia=idle, judge_server=judge), required_vram_gib=vram)
                     self.assertEqual((failures(lines), warnings(lines)), ([], []))
@@ -344,7 +344,7 @@ class EvaluateTests(unittest.TestCase):
     def test_the_free_memory_warning_starts_where_another_program_matters(self) -> None:
         # A profile that takes the whole card warns once more than 2 GiB is
         # taken; a smaller one only when its own requirement is not free.
-        for judge, vram, limit in ((True, 28, 32607 - 2048), (False, 32, 32607 - 2048), (False, 24, 24064)):
+        for judge, vram, limit in ((True, 25, 32607 - 2048), (False, 32, 32607 - 2048), (False, 24, 24064)):
             for free, warned in ((limit - 1, 1), (limit, 0)):
                 with self.subTest(judge=judge, vram=vram, free=free):
                     gpu = NvidiaFacts("610.57.04", 32607, free, "Fake RTX 5090")
@@ -352,21 +352,21 @@ class EvaluateTests(unittest.TestCase):
                     self.assertEqual(len(warnings(lines)), warned)
 
     def test_the_judge_server_adds_its_memory_to_the_profile_requirement(self) -> None:
-        # A 32 GB card: 28 GiB fits with the judge's 4 GiB, 29 GiB does not.
-        lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=28)
+        # A 32 GB card: 25 GiB fits with the judge's 7 GiB, 26 GiB does not.
+        lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=25)
         self.assertEqual(failures(lines), [])
         self.assertIn(
-            "[ok] GPU memory 32 GiB covers the profile requirement of 28 GiB plus 4 GiB for the judge service", lines
+            "[ok] GPU memory 32 GiB covers the profile requirement of 25 GiB plus 7 GiB for the judge service", lines
         )
-        lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=29)
+        lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=26)
         self.assertEqual(
             failures(lines),
             [
-                "[fail] GPU memory 32 GiB is below the profile requirement of 29 GiB plus 4 GiB for the judge "
-                "service; choose a profile of 28 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
+                "[fail] GPU memory 32 GiB is below the profile requirement of 26 GiB plus 7 GiB for the judge "
+                "service; choose a profile of 25 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
             ],
         )
-        self.assertEqual(failures(evaluate(healthy_facts(judge_server=False), required_vram_gib=29)), [])
+        self.assertEqual(failures(evaluate(healthy_facts(judge_server=False), required_vram_gib=26)), [])
 
     def test_a_judge_on_another_device_leaves_the_card_to_the_profile(self) -> None:
         lines = evaluate(healthy_facts(judge_server=True), judge="cpu", required_vram_gib=31)
@@ -378,13 +378,13 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(judge_server=True), llama="cpu", required_vram_gib=31)
         self.assertEqual(failures(lines), [])
         self.assertEqual(lines[0], "[ok] devices: model server on cpu, judge service on nvidia")
-        self.assertIn("[ok] GPU memory 32 GiB covers the judge service's 4 GiB", lines)
+        self.assertIn("[ok] GPU memory 32 GiB covers the judge service's 7 GiB", lines)
         small = NvidiaFacts("610.57.04", 3072, 3072, "Fake small card")
         lines = evaluate(healthy_facts(nvidia=small, judge_server=True), llama="cpu")
         self.assertEqual(
             failures(lines),
             [
-                "[fail] GPU memory 3 GiB is below the judge service's 4 GiB; "
+                "[fail] GPU memory 3 GiB is below the judge service's 7 GiB; "
                 "set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
             ],
         )
@@ -667,13 +667,13 @@ class EvaluateTests(unittest.TestCase):
         ):
             self.assertIn(expected, lines)
         self.assertFalse(any(line.startswith("[ok] system memory") for line in lines))
-        # The judge on the same card adds its 5 GiB.
+        # The judge on the same card adds its 7 GiB.
         lines = evaluate(dataclasses.replace(facts, judge_server=True), llama="amd", judge="amd", required_vram_gib=15)
         self.assertEqual(
             failures(lines),
             [
-                "[fail] AMD GPU memory 16 GiB is below the profile requirement of 15 GiB plus 5 GiB for the judge "
-                "service; choose a profile of 11 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
+                "[fail] AMD GPU memory 16 GiB is below the profile requirement of 15 GiB plus 7 GiB for the judge "
+                "service; choose a profile of 9 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
             ],
         )
 
@@ -716,14 +716,14 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(facts, llama="cpu", judge="cpu", required_vram_gib=15)
         self.assertIn(
             "[ok] system memory 93 GiB covers the profile requirement of 15 GiB (vram_gib, on cpu) "
-            "plus 6 GiB for the judge service",
+            "plus 10 GiB for the judge service",
             lines,
         )
         self.assertIn(doctor.CPU_NOTE, lines)
         lines = evaluate(facts, llama="cpu", judge="cpu", required_vram_gib=15, required_ram_gib=64)
         self.assertIn(
             "[ok] system memory 93 GiB covers the profile requirement of 79 GiB (ram_gib 64 plus vram_gib 15, on cpu) "
-            "plus 6 GiB for the judge service",
+            "plus 10 GiB for the judge service",
             lines,
         )
         lines = evaluate(facts, llama="cpu", judge="cpu", required_vram_gib=15, required_ram_gib=96)
@@ -731,14 +731,14 @@ class EvaluateTests(unittest.TestCase):
             failures(lines),
             [
                 "[fail] system memory 93 GiB is below the profile requirement of 111 GiB (ram_gib 96 plus vram_gib "
-                "15, on cpu) plus 6 GiB for the judge service; choose a smaller profile or set LLM_JUDGE_SERVER=false"
+                "15, on cpu) plus 10 GiB for the judge service; choose a smaller profile or set LLM_JUDGE_SERVER=false"
             ],
         )
         # Only the services that add memory are named: llama on cpu
         # without a profile requirement adds none.
         lines = evaluate(dataclasses.replace(facts, ram_available_kb=4 * 1048576), llama="cpu", judge="cpu")
         self.assertIn(
-            "[warn] only 4 GiB of system memory is available right now, below the 6 GiB taken by the judge "
+            "[warn] only 4 GiB of system memory is available right now, below the 10 GiB taken by the judge "
             "service on cpu (close other programs)",
             lines,
         )
@@ -750,7 +750,7 @@ class EvaluateTests(unittest.TestCase):
 
     def test_each_service_counts_on_its_own_pool(self) -> None:
         # The judge on the 610M frees the card for a 31 GiB profile; its
-        # 5 GiB count against the iGPU and system memory.
+        # 7 GiB count against the iGPU and system memory.
         facts = amd_host(nvidia=NvidiaFacts("610.57.04", 32607, 31374, "Fake RTX 5090"), judge_server=True)
         facts.nvidia_ctk_present, facts.cdi_devices = True, [DEVICE]
         lines = evaluate(facts, llama="nvidia", judge="amd", required_vram_gib=31)
@@ -758,14 +758,14 @@ class EvaluateTests(unittest.TestCase):
         order = [
             "[ok] devices: model server on nvidia, judge service on amd",
             "[ok] GPU memory 32 GiB covers the profile requirement of 31 GiB",
-            "[ok] AMD GPU memory 47 GiB covers the judge service's 5 GiB",
-            "[ok] system memory 93 GiB covers the judge service's 5 GiB",
+            "[ok] AMD GPU memory 47 GiB covers the judge service's 7 GiB",
+            "[ok] system memory 93 GiB covers the judge service's 7 GiB",
             f"[ok] the CDI configuration lists the requested NVIDIA device: {DEVICE}",
         ]
         self.assertEqual([line for line in lines if line in order], order)
         # On the CPU it counts against system memory alone.
         lines = evaluate(facts, llama="nvidia", judge="cpu", required_vram_gib=31)
-        self.assertIn("[ok] system memory 93 GiB covers the judge service's 6 GiB", lines)
+        self.assertIn("[ok] system memory 93 GiB covers the judge service's 10 GiB", lines)
         self.assertFalse(any(line.startswith("[ok] AMD") for line in lines))
 
 

@@ -54,7 +54,7 @@ run
 --env 'TOKENCRATE_PROJECT_DIR=/src/a project'
 --env 'TOKENCRATE_SHIM=in:4201=/run/tc/model/llama.sock in:4202=/run/tc/judge/judge.sock in:3128=/run/tc/proxy/proxy.sock out:/run/tc/in/8504.sock=8504 out:/run/tc/in/80.sock=80 out:/run/tc/in/5000.sock=5000'
 --env TOKENCRATE_JUDGE_URL=http://judge:4202
---env TOKENCRATE_JUDGE_TIMEOUT_MS=60000
+--env TOKENCRATE_JUDGE_TIMEOUT_MS=120000
 --env GIT_AUTHOR_NAME=
 --env GIT_AUTHOR_EMAIL=
 --env GIT_COMMITTER_NAME=

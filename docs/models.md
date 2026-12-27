@@ -30,7 +30,7 @@ descriptions.
 | `glm-5.3-flash-orcarouter-uncensored-q2-k` | 116.9 GB | uncensored; 96 GB RAM tier; [gated](#hugging-face-access-and-storage); [build gate](#build-gate) |
 | `qwen3.8-flash-next-ud-q4-k-xl` | 112.2 GB | 96 GB RAM tier; includes the 0.9 GB projector |
 | `qwen3.8-flash-next-orcarouter-uncensored-q4-k-s` | 112.7 GB | uncensored; 96 GB RAM tier; gated; includes its own 0.9 GB projector |
-| `kev-4b-q4-k-m` | 3.0 GB | no profile; the [judge service](configuration.md#judge-service) serves it |
+| `nemotron-3.5-decision-8b-q4-k-m` | 5.8 GB | no profile; the [judge service](configuration.md#judge-service) serves it |
 
 `weights fetch` prints every license and model card before it writes
 files; review them yourself. The repository's MIT license does not
@@ -50,11 +50,11 @@ in that memory: `[29G]` of GPU memory, `[29G+96G]` with system memory.
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `qwen3.8-27b-q4-mtp-2x128k` (default) | 256K total, 128K per slot | 2 | 31 GiB | ~180 / ~160 | not measured | an agent beside its subagents or another client, such as the built-in chat UI, on one loaded model |
 | `qwen3.8-27b-q4-mtp-256k` | 256K | 1 | 32 GiB | ~180 / ~160 | ~50 | a single agent, for the longest sessions, at the model's trained context |
-| `qwen3.8-27b-q4-mtp-160k` | 160K | 1 | 27 GiB | ~180 / ~160 | ~70 | a single agent beside the judge service on the card |
+| `qwen3.8-27b-q4-mtp-160k` | 160K | 1 | 27 GiB | ~180 / ~160 | ~70 | a single agent, with 5 GiB of the card left for other programs |
 | `qwen3.8-27b-q4-mtp-3x80k` | 240K total, 80K per slot | 3 | 31 GiB | ~180 / ~160 | not measured | three clients |
 | `qwen3.8-27b-q4-mtp-4x64k` | 256K total, 64K per slot | 4 | 32 GiB | ~180 / ~160 | not measured | four clients |
-| `qwen3.8-27b-q4-mtp-2x80k` | 160K total, 80K per slot | 2 | 27 GiB | ~180 / ~160 | not measured | two clients beside the judge service on the card |
-| `qwen3.8-27b-q4-mtp-3x56k` | 168K total, 56K per slot | 3 | 27 GiB | ~180 / ~160 | not measured | three clients beside the judge service on the card, without vision |
+| `qwen3.8-27b-q4-mtp-2x80k` | 160K total, 80K per slot | 2 | 27 GiB | ~180 / ~160 | not measured | two clients, with the same room left |
+| `qwen3.8-27b-q4-mtp-3x56k` | 168K total, 56K per slot | 3 | 27 GiB | ~180 / ~160 | not measured | three clients without vision, with the same room left |
 | `qwen3.8-27b-q4-mtp-f16kv-160k` | 160K | 1 | 32 GiB | ~180 / ~160 | not measured | an unquantized KV cache, for long documents and tool calls |
 | `qwen3.8-27b-q6-mtp-96k` | 96K | 1 | 32 GiB | ~120 / ~110 | not measured | the larger Q6 quantization |
 | `qwen3.8-27b-q3-32k` | 32K | 1 | 16 GiB | ~100 / ~100 | ~80 | smaller cards with the 27B; quality on agent work is not measured |
@@ -143,8 +143,7 @@ the notes of [Included weights](#included-weights) name the weights
 that carry one. `mmproj` in `[server]` overrides this default:
 
 - `mmproj = false` keeps a profile text-only and frees the projector's
-  GPU memory. `qwen3.8-27b-q4-mtp-3x56k` sets it to fit beside the
-  judge service on the card.
+  GPU memory, as `qwen3.8-27b-q4-mtp-3x56k` does.
 - `mmproj = true` states the default; `profiles check` refuses it for
   weights without a projector.
 
