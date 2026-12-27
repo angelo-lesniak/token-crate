@@ -172,6 +172,19 @@ class BuildTests(unittest.TestCase):
         (self.root / "src/data/a.txt").touch()
         self.assertFalse(self.builds())
 
+    def test_the_modes_of_an_image_do_not_depend_on_the_umask_of_the_checkout(self) -> None:
+        source = self.root / "src"
+        paths = [path for path in (source, *source.rglob("*")) if not path.is_symlink()]
+        for path in paths:
+            path.chmod(path.stat().st_mode & 0o700)
+        self.builds()
+        modes = {name: mode for name, (mode, _text) in self.store.context.items() if name != "src/data/link"}
+        plain = ("src/data/a.txt", "src/data/deep/b.txt")
+        self.assertEqual(modes, {name: 0o644 if name in plain else 0o755 for name in modes})
+        for path in paths:
+            path.chmod(0o755 if path.stat().st_mode & 0o100 else 0o644)
+        self.assertFalse(self.builds())
+
     def test_a_failed_or_interrupted_build_is_tried_again(self) -> None:
         self.store.status = 125
         for _ in range(2):

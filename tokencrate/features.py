@@ -711,9 +711,6 @@ def render(root: Path, build_dir: Path, selected: list[Feature]) -> str:
     # not enter the build context.
     staging = Path(tempfile.mkdtemp(prefix=f".staging-{rendered.tag}-", dir=parent))
     try:
-        # The build context is read by the engine; a temporary directory is
-        # private by default.
-        staging.chmod(0o755)
         (staging / "Dockerfile").write_text(rendered.dockerfile, encoding="utf-8")
         (staging / "pi-packages.txt").write_text(rendered.packages, encoding="utf-8")
         (staging / "AGENTS.md").write_text(rendered.note, encoding="utf-8")

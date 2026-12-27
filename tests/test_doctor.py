@@ -987,6 +987,22 @@ class GatherTests(unittest.TestCase):
             (first.place.path, first.exists, first.accessible), (self.root / "data" / "weights", False, False)
         )
 
+    def test_gather_asks_for_the_gpu_that_the_device_names(self) -> None:
+        self.fake("nvidia-smi", "import sys\nprint(f'610.57.04, 1, 1, {sys.argv[3:]}')\n")
+        uuid = "GPU-5a1c0f3e-0000-1111-2222-333344445555"
+        for device, asked in (
+            ("nvidia.com/gpu=1", ["--id=1"]),
+            (f"nvidia.com/gpu={uuid}", [f"--id={uuid}"]),
+            # No single GPU by its index or UUID: the first line of all.
+            ("nvidia.com/gpu=all", []),
+            ("nvidia.com/gpu=1:0", []),
+            ("/dev/nvidia1", []),
+        ):
+            with self.subTest(device=device):
+                facts = doctor.gather(self.settings(LLM_DEVICE="nvidia", GPU_DEVICE=device))
+                assert facts.nvidia is not None
+                self.assertEqual(facts.nvidia.name, str(asked))
+
     def test_gather_keeps_the_first_line_nvidia_smi_gave_when_it_fails(self) -> None:
         self.fake("nvidia-smi", FAKE_NVIDIA_SMI_FAILING)
         facts = doctor.gather(self.settings(LLM_DEVICE="nvidia"))

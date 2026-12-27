@@ -27,7 +27,7 @@ run
 --mount 'type=bind,source=<ROOT>/build/agents/pi/models-cloud-only.json,target=/etc/tokencrate/agent-generated/models.json,readonly'
 --mount 'type=bind,source=<ROOT>/data/skills,target=/opt/tokencrate/skills,readonly'
 --mount 'type=bind,source=<ROOT>/local/skills,target=/opt/tokencrate/skills-local,readonly'
---mount 'type=bind,source=<ROOT>/build/sessions/agent-x.private/cloud-keys,target=/etc/tokencrate/cloud-keys,readonly'
+--mount 'type=bind,source=<ROOT>/build/sessions/tokencrate/agent-x.private/cloud-keys,target=/etc/tokencrate/cloud-keys,readonly'
 --mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
 --mount 'type=bind,source=<ROOT>/services/agents/hosts,target=/etc/hosts,readonly'
 --mount 'type=bind,source=<ROOT>/services/agents/resolv.conf,target=/etc/resolv.conf,readonly'

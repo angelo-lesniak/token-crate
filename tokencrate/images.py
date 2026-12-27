@@ -44,7 +44,7 @@ class Image:
 
 class Entry(NamedTuple):
     """One path of a build context: its `st_mode` (type and permissions)
-    and a file's content or a link's target."""
+    in the image, and a file's content or a link's target."""
 
     mode: int
     data: bytes = b""
@@ -142,7 +142,9 @@ def ignore_rule(text: str) -> Callable[[str], bool]:
 def read_context(root: Path, sources: list[str]) -> dict[str, Entry]:
     """Every path of the sources by its name below `root`, without what
     .dockerignore leaves out (a left-out directory with all it holds); a
-    source it leaves out whole is refused."""
+    source it leaves out whole is refused. Permissions are 0755 and 0644, by
+    the owner's execute bit, as Git keeps them: with a checkout's own, an
+    image built under umask 077 has files its user cannot read."""
     ignore_file = root / IGNORE_FILE
     ignored = ignore_rule(ignore_file.read_text(encoding="utf-8") if ignore_file.is_file() else "")
     entries: dict[str, Entry] = {}
@@ -153,13 +155,14 @@ def read_context(root: Path, sources: list[str]) -> dict[str, Entry]:
         path = root / name
         mode = path.lstat().st_mode
         if stat.S_ISDIR(mode):
-            entries[name] = Entry(mode)
+            entries[name] = Entry(stat.S_IFDIR | 0o755)
             for child in sorted(os.listdir(path)):
                 read(f"{name}/{child}")
         elif stat.S_ISLNK(mode):
             entries[name] = Entry(mode, os.fsencode(os.readlink(path)))
         elif stat.S_ISREG(mode):
-            entries[name] = Entry(mode, path.read_bytes())
+            permissions = 0o755 if mode & stat.S_IXUSR else 0o644
+            entries[name] = Entry(stat.S_IFREG | permissions, path.read_bytes())
         else:
             raise TokenCrateError(f"an image cannot copy {path}: not a file, directory, or link")
 
@@ -174,16 +177,14 @@ def write_context(directory: Path, entries: dict[str, Entry]) -> None:
     for name, entry in entries.items():
         path = directory / name
         path.parent.mkdir(parents=True, exist_ok=True)
+        if stat.S_ISLNK(entry.mode):
+            path.symlink_to(os.fsdecode(entry.data))
+            continue
         if stat.S_ISDIR(entry.mode):
             path.mkdir(exist_ok=True)
-        elif stat.S_ISLNK(entry.mode):
-            path.symlink_to(os.fsdecode(entry.data))
         else:
             path.write_bytes(entry.data)
-    # Last, and the deepest first: a directory may be read-only.
-    for name, entry in reversed(entries.items()):
-        if not stat.S_ISLNK(entry.mode):
-            (directory / name).chmod(stat.S_IMODE(entry.mode))
+        path.chmod(stat.S_IMODE(entry.mode))
 
 
 def build_arguments(engine: Engine, image: Image, directory: Path, digest: str) -> list[str]:

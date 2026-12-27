@@ -513,28 +513,30 @@ def abandon(engine: Engine, session_id: str) -> None:
 def end_session(engine: Engine, session_id: str) -> None:
     """Remove what a session owns: its agent or UI container before the
     others, so that the proxy logs what the session still had open; its
-    volumes, which an engine keeps while a container uses them; and its
-    proxy configuration and key copies. Every step runs; the first that
-    failed is raised after the last."""
+    proxy configuration and key copies; and its volumes, which an engine
+    keeps while a container uses them, last, because their label leads
+    `stale.sweep` to the rest when this is killed. Every step runs; the
+    first that failed is raised after the last."""
     mine = f"{SESSION_LABEL}={session_id}"
     directory = services.session_directory(engine.settings, session_id)
+    owned: list[dict] = []
     errors: list[TokenCrateError] = []
     with engine.uninterrupted():
         try:
-            owned = sorted(
-                engine.containers(only=mine), key=lambda item: label(item, ROLE_LABEL) not in services.SESSION_ROLES
-            )
-            steps = [partial(engine.remove_containers, [item["Id"]]) for item in owned]
-            for step in (*steps, partial(engine.remove_all, "volume", only=mine)):
-                try:
-                    step()
-                except TokenCrateError as error:
-                    errors.append(error)
+            owned = engine.containers(only=mine)
         except TokenCrateError as error:
             errors.append(error)
-        finally:
-            shutil.rmtree(directory, ignore_errors=True)
-            shutil.rmtree(keyfiles.private_directory(directory), ignore_errors=True)
+        owned.sort(key=lambda item: label(item, ROLE_LABEL) not in services.SESSION_ROLES)
+        for step in (
+            *(partial(engine.remove_containers, [item["Id"]]) for item in owned),
+            partial(shutil.rmtree, directory, ignore_errors=True),
+            partial(shutil.rmtree, keyfiles.private_directory(directory), ignore_errors=True),
+            partial(engine.remove_all, "volume", only=mine),
+        ):
+            try:
+                step()
+            except TokenCrateError as error:
+                errors.append(error)
     if errors:
         # A UI is nobody's leftover until `ui stop` (`stale.orphans`).
         stop = f"bash bin/tokencrate ui stop {session_id.removeprefix('ui-')}"

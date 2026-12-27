@@ -111,9 +111,9 @@ class SettingsTests(unittest.TestCase):
                     self.assertEqual(env.load(self.tmp, {"COMPOSE_PROJECT_NAME": ""}).project_name, "tokencrate")
         self.assertEqual(env.load(self.tmp, {"COMPOSE_PROJECT_NAME": "crate_2-b"}).project_name, "crate_2-b")
 
-    def test_an_empty_path_setting_is_refused_not_defaulted(self) -> None:
-        # An empty value would name the checkout itself.
-        for key in env.PATH_KEYS:
+    def test_an_empty_path_limit_or_device_is_refused_not_defaulted(self) -> None:
+        limits = ("GPU_DEVICE", "LLM_AGENT_MEMORY_LIMIT", "LLM_AGENT_TMPFS_SIZE", "LLM_TMPFS_SIZE")
+        for key in (*env.PATH_KEYS, *limits):
             with self.subTest(key=key):
                 with self.assertRaisesRegex(TokenCrateError, f"^{key} must not be empty; omit the line to take"):
                     env.load(self.tmp, {key: ""})
@@ -211,6 +211,11 @@ class SettingsTests(unittest.TestCase):
     def test_malformed_env_line_is_reported_with_its_number(self) -> None:
         self.write_env("LLM_PORT=1\nnot a setting\n")
         with self.assertRaisesRegex(TokenCrateError, r"\.env:2: expected KEY=VALUE"):
+            env.load(self.tmp, {})
+
+    def test_an_env_file_in_another_encoding_is_refused_by_name(self) -> None:
+        (self.tmp / ".env").write_bytes(b"GIT_AUTHOR_NAME=J\xf6rg\n")
+        with self.assertRaisesRegex(TokenCrateError, r"/\.env is not UTF-8 text$"):
             env.load(self.tmp, {})
 
     def test_the_env_file_is_read_whatever_its_mode(self) -> None:

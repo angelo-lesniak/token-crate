@@ -558,7 +558,7 @@ def logging_resolver(run: Run, ui: Session, verdict: Verdict, hosts: str = "") -
         *("--volume", f"{corefile}:/Corefile:ro", DNS_LOG_IMAGE, "-conf", "/Corefile"),
         timeout=300,
     )
-    conf = run.settings.build_dir / "sessions" / ui.id / "session.conf"
+    conf = run.settings.sessions_dir / ui.id / "session.conf"
     original = conf.read_text(encoding="utf-8")
     try:
         if started.returncode != 0:

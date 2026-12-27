@@ -13,7 +13,7 @@ from pathlib import Path
 from . import TokenCrateError, devices, images, legacy, profiles, services
 from .agenthome import AGENTS
 from .containers import PROJECT_LABEL, SESSION_LABEL
-from .engine import Engine, label, name_of
+from .engine import Engine, label, name_of, state_of
 from .env import Settings
 from .localhttp import http_get, http_post
 
@@ -165,11 +165,13 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         legacy.require_no_session(engine)
         legacy.remove(engine)
         engine.require_port(publisher.name, settings.port)
+        # Before anything exists, so that `down` and the next `up` look on this
+        # engine for what a failed or killed start leaves.
+        engine.record_stack()
         engine.ensure_volume(services.model_volume(engine.host))
         # The publisher first: a port fault shows before the model loads.
         engine.ensure(publisher)
         engine.ensure(llama)
-        engine.record_stack()
     # Doctor judged the card against the default profile beside the judge,
     # so another profile the running router kept loaded gives way first.
     names = (llama.name, publisher.name)
@@ -235,13 +237,18 @@ def stop_stack(engine: Engine) -> None:
     choose its engine; name the removed containers."""
     with engine.lock("down"):
         old = legacy.containers(engine)
-        legacy.remove(engine)
         # The sessions before the model services they use.
         owned = sorted(engine.containers(), key=lambda item: label(item, SESSION_LABEL) == "")
+        # Podman does not stop a paused container.
+        for item in (*old, *owned):
+            if state_of(item) == "paused":
+                engine.command("unpause", item["Id"], capture=True)
+        legacy.remove(engine)
         engine.remove_containers(item["Id"] for item in owned)
+        # Before the volumes, as `session.end_session` does.
+        shutil.rmtree(engine.settings.sessions_dir, ignore_errors=True)
         engine.remove_all("volume")
         engine.remove_all("network")
-        shutil.rmtree(engine.settings.build_dir / "sessions", ignore_errors=True)
         engine.forget_stack()
     names = ", ".join(name_of(item) for item in (*old, *owned))
     print(f"Removed {names}." if names else "No containers to remove.")

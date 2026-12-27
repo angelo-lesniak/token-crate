@@ -158,7 +158,7 @@ class StartTests(UiTestCase):
                     self.start(egress="pypi")
                 self.assertEqual(self.ours(), set())
                 self.assertEqual(set(self.fake.volumes()), {"tokencrate-model"})
-                self.assertEqual(list((self.settings.build_dir / "sessions").iterdir()), [])
+                self.assertEqual(list((self.settings.sessions_dir).iterdir()), [])
 
     def test_ctrl_c_while_a_ui_is_replaced_ends_the_start_with_nothing_left(self) -> None:
         self.start(egress="pypi")

@@ -220,22 +220,30 @@ class Engine:
 
     @contextlib.contextmanager
     def uninterrupted(self) -> Iterator[None]:
-        """Ctrl-C does not cut the block short; `interrupted` tells the
-        caller that one came. The block's engine commands run in a session
-        of their own, where the terminal's signal does not reach them: a
-        Podman command handles SIGINT even when it is started with the
-        signal ignored, and ends halfway."""
+        """No signal cuts the block short. A Ctrl-C is noted in
+        `interrupted` for the caller; a hang-up or termination takes effect
+        after the block. The block's engine commands run in a session of
+        their own, where the terminal's signals do not reach them: a Podman
+        command handles SIGINT even when it is started with the signal
+        ignored, and ends halfway."""
+        held: list[int] = []
 
         def note(*_) -> None:
             self.interrupted = True
 
-        before = signal.signal(signal.SIGINT, note)
+        before = {signal.SIGINT: signal.signal(signal.SIGINT, note)}
+        for signum in (signal.SIGHUP, signal.SIGTERM):
+            if signal.getsignal(signum) is not signal.SIG_IGN:
+                before[signum] = signal.signal(signum, lambda each, _frame: held.append(each))
         self._apart = True
         try:
             yield
         finally:
             self._apart = False
-            signal.signal(signal.SIGINT, before)
+            for signum, handler in before.items():
+                signal.signal(signum, handler)
+            if held:
+                signal.raise_signal(held[0])
 
     @property
     def lock_file(self) -> Path:

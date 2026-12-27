@@ -19,7 +19,7 @@ from tests.fake_engine import FakeEngine
 from tests.support import SOURCE_ROOT, Scratch
 from tokencrate import TokenCrateError, env, legacy, models, runtime
 from tokencrate.containers import ROLE_LABEL
-from tokencrate.engine import Engine, label, state_of
+from tokencrate.engine import Engine, label, recorded_engine, state_of
 
 NAMES = ("tokencrate-llama", "tokencrate-llama-publish")
 
@@ -487,6 +487,11 @@ class StackTests(unittest.TestCase):
         self.up()
         self.assertEqual(self.started(), ["tokencrate-llama-publish"])
         self.fake.forget_calls()
+        [template] = (self.scratch.root / "config" / "chat-templates").iterdir()
+        template.write_text(template.read_text() + "\n")
+        self.up()
+        self.assertEqual(self.started(), ["tokencrate-llama"])
+        self.fake.forget_calls()
         self.fake.end("tokencrate-llama")
         self.up()
         self.assertEqual(self.started(), ["tokencrate-llama"])
@@ -533,6 +538,23 @@ class StackTests(unittest.TestCase):
         runtime.stop_stack(engine)
         self.assertEqual(self.fake.containers(), {})
 
+    def test_a_start_that_fails_halfway_is_recorded(self) -> None:
+        with self.assertRaisesRegex(TokenCrateError, "docker run failed"):
+            self.up(FAKE_ENGINE_FAIL="--name tokencrate-llama ")
+        self.assertEqual(set(self.fake.containers()), {"tokencrate-llama-publish"})
+        self.assertEqual(recorded_engine(self.fake.engine().settings), "docker")
+
+    def test_down_removes_a_paused_container_and_leaves_another_projects(self) -> None:
+        engine = self.up(name="podman")
+        older = {legacy.PROJECT_LABEL: "tokencrate", legacy.SERVICE_LABEL: "agent"}
+        self.fake.add_container("older", older, state="paused")
+        self.fake.add_role("judge", state="paused")
+        self.fake.add_container("other-llama", {"io.tokencrate.project": "other"}, state="paused")
+        with contextlib.redirect_stdout(io.StringIO()):
+            runtime.stop_stack(engine)
+        left = {name: state_of(item) for name, item in self.fake.containers().items()}
+        self.assertEqual(left, {"other-llama": "paused"})
+
     def test_a_taken_port_is_refused_before_the_build(self) -> None:
         with socket.create_server(("127.0.0.1", int(self.scratch.port))):
             with self.assertRaisesRegex(TokenCrateError, f"cannot use host port {self.scratch.port}"):
@@ -548,8 +570,10 @@ class StackTests(unittest.TestCase):
         other = {"io.tokencrate.project": "other"}
         self.fake.add_container("other-llama", other)
         self.fake.add_volume("other-model", other)
-        sessions = self.scratch.root / "build" / "sessions" / "ui-pi-web.private"
-        sessions.mkdir(parents=True)
+        sessions = self.scratch.root / "build" / "sessions" / "tokencrate" / "ui-pi-web.private"
+        others = self.scratch.root / "build" / "sessions" / "other" / "agent-1.private"
+        for directory in (sessions, others):
+            directory.mkdir(parents=True)
         self.fake.forget_calls()
         with contextlib.redirect_stdout(io.StringIO()) as output:
             runtime.stop_stack(engine)
@@ -559,6 +583,7 @@ class StackTests(unittest.TestCase):
         self.assertEqual(set(self.fake.volumes()), {"other-model"})
         self.assertEqual(self.fake.networks(), {})
         self.assertFalse(sessions.parent.exists())
+        self.assertTrue(others.is_dir())
         # What went is named; a second `down` says that nothing is left.
         printed = output.getvalue()
         self.assertTrue(printed.startswith("Removed tokencrate-ui-") and "tokencrate-llama" in printed, printed)

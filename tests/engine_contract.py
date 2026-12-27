@@ -262,7 +262,7 @@ class Contract(Live):
         self.addresses = host_addresses()
         self.user = f"{os.getuid()}:{os.getgid()}"
         self.memory = memory_bytes(self.settings.get("LLM_AGENT_MEMORY_LIMIT"))
-        self.sessions_dir = self.settings.build_dir / "sessions"
+        self.sessions_dir = self.settings.sessions_dir
         self.pids = 4096 if "browser" in (self.features or self.settings.get("LLM_FEATURES")) else 512
         # By container name; then the names of what this run's starts made,
         # and the volumes' labels.

@@ -32,6 +32,7 @@ run
 --env LLAMA_CACHE=/tmp/llama-cache
 --label 'io.tokencrate.config-sha256=<DIGEST>'
 --label 'io.tokencrate.ui-config-sha256=<DIGEST>'
+--label 'io.tokencrate.chat-templates-sha256=<DIGEST>'
 --label io.tokencrate.project=crate
 --label io.tokencrate.role=llama
 --entrypoint /bin/sh

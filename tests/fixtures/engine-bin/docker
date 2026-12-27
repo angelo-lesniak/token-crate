@@ -279,7 +279,12 @@ def objects(state):
         if key is None:
             print(f"Error: no such container: {arguments[-1]}", file=sys.stderr)
             return 1
+        if name == "podman" and state["container"][key]["State"]["Status"] == "paused":
+            fail(f"container {key} is running or paused, refusing to clean up: container state improper")
         state["container"][key]["State"]["Status"] = "exited"
+        return 0
+    if first == "unpause":
+        state["container"][lookup(state, "container", arguments[1])]["State"]["Status"] = "running"
         return 0
     if first == "rm":
         return remove(state, "container", arguments[1:])

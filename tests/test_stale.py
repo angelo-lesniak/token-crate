@@ -15,7 +15,7 @@ from unittest import mock
 
 from tests.fake_engine import FakeEngine
 from tests.support import Scratch
-from tokencrate import session, stale
+from tokencrate import runtime, session, stale
 from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL, SESSION_LABEL, WRAPPER_LABEL
 
 # A wrapper mark no process carries: its wrapper was killed.
@@ -46,7 +46,7 @@ class SweepTests(unittest.TestCase):
         self.files(session).mkdir(parents=True)
 
     def files(self, session: str) -> Path:
-        return self.scratch.root / "build" / "sessions" / f"{session}.private"
+        return self.scratch.root / "build" / "sessions" / "tokencrate" / f"{session}.private"
 
     def left(self) -> set[str]:
         return {*self.fake.containers(), *self.fake.volumes()}
@@ -64,6 +64,20 @@ class SweepTests(unittest.TestCase):
         stale.sweep(self.engine)
         self.assertEqual(self.left(), set())
         self.assertFalse(self.files("agent-1").exists())
+
+    def test_the_key_copies_go_before_the_volume_that_leads_to_them(self) -> None:
+        def remove(kind: str, **_) -> None:
+            if kind == "volume":
+                self.assertFalse(self.files("agent-1").exists())
+                volumes.append(end)
+
+        volumes: list[object] = []
+        self.session("agent-1", DEAD, state="")
+        for end in (stale.sweep, runtime.stop_stack):
+            self.files("agent-1").mkdir(parents=True, exist_ok=True)
+            with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(self.engine, "remove_all", remove):
+                end(self.engine)
+        self.assertEqual(volumes, [stale.sweep, runtime.stop_stack])
 
     def test_what_still_has_an_owner_is_left_alone(self) -> None:
         # The wrapper was killed, but the agent lives on.

@@ -41,6 +41,9 @@ PATH_KEYS = (
     "LLM_CLOUD_KEYS_FILE",
     "LLM_GIT_TOKENS_FILE",
 )
+# What must not be empty: a path would name the checkout itself, and a start
+# would go without the limit, or stop at an engine error that names no setting.
+REQUIRED_KEYS = (*PATH_KEYS, "GPU_DEVICE", "LLM_TMPFS_SIZE", "LLM_AGENT_TMPFS_SIZE", "LLM_AGENT_MEMORY_LIMIT")
 # The switches: a misspelling must not silently mean false.
 BOOLEAN_KEYS = ("LLM_MODEL_SERVER", "LLM_DASHBOARD", "LLM_JUDGE_SERVER")
 # The services that read the local model, so LLM_MODEL_SERVER=false refuses them.
@@ -116,7 +119,11 @@ def parse_env_file(path: Path, *, plain: bool = False) -> dict[str, str]:
     pins file), keys are upper case and a value is a bare token: no quotes,
     no whitespace."""
     values: dict[str, str] = {}
-    for number, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), start=1):
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise TokenCrateError(f"{path} is not UTF-8 text") from None
+    for number, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -307,6 +314,12 @@ class Settings:
         return self.root / "build"
 
     @property
+    def sessions_dir(self) -> Path:
+        """What this project's sessions mount while they run. Another
+        project of the same checkout has its own, which `down` leaves."""
+        return self.build_dir / "sessions" / self.project_name
+
+    @property
     def metrics_dir(self) -> Path:
         """The metrics collector's day files (LLM_DASHBOARD=true)."""
         return Path(os.path.realpath(self.root)) / "data" / "metrics"
@@ -388,12 +401,13 @@ def load(root: Path, environ: dict[str, str] | None = None) -> Settings:
             f"{project_name!r}"
         )
     values["COMPOSE_PROJECT_NAME"] = project_name
+    for key in REQUIRED_KEYS:
+        if not values[key]:
+            raise TokenCrateError(f"{key} must not be empty; omit the line to take the default ({defaults[key]})")
     # Relative paths are relative to the repository root, whichever
     # directory the wrapper runs from (for example a project, with `agent`).
     for key in PATH_KEYS:
         value = values[key]
-        if not value:
-            raise TokenCrateError(f"{key} must not be empty; omit the line to take the default ({defaults[key]})")
         values[key] = os.path.realpath(value if value.startswith("/") else root / value.removeprefix("./"))
     for key in BOOLEAN_KEYS:
         is_true(values[key], key)

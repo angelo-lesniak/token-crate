@@ -287,7 +287,7 @@ class BoundaryTests(ShapeTestCase):
             self.assertEqual(written, expected.get(role, []), role)
 
     def test_only_the_session_container_mounts_its_keys(self) -> None:
-        private = self.root / "build" / "sessions" / "ui-x.private"
+        private = self.root / "build" / "sessions" / "tokencrate" / "ui-x.private"
         for role, container in self.stack.items():
             keys = [mount for mount in container.mounts if Path(mount.source).is_relative_to(private)]
             self.assertEqual(

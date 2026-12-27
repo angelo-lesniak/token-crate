@@ -81,7 +81,7 @@ def in_agent(held: Held, script: str, *arguments: str) -> str:
 
 def with_token(live: Live, verdict: Verdict, tokens: dict[str, str]) -> None:
     held = live.hold("github", "--egress", "github", "--cloud").ready()
-    copy = live.settings.build_dir / "sessions" / f"{held.id}.private" / "git-tokens"
+    copy = live.settings.sessions_dir / f"{held.id}.private" / "git-tokens"
     if verdict.expect(copy.is_file(), f"the copy {copy} exists while the session runs"):
         modes = (oct(copy.parent.stat().st_mode & 0o777), oct(copy.stat().st_mode & 0o777))
         verdict.expect(modes == ("0o700", "0o600"), f"the copy is 0600 in a 0700 directory ({modes})")

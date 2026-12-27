@@ -14,7 +14,7 @@ run
 --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
 --volume crate-agent-x-proxy:/run/tc/proxy:rw,z
 --mount 'type=bind,source=<ROOT>/services/egress,target=/etc/tokencrate/egress,readonly'
---mount 'type=bind,source=<ROOT>/build/sessions/agent-x,target=/etc/tokencrate/egress-session,readonly'
+--mount 'type=bind,source=<ROOT>/build/sessions/tokencrate/agent-x,target=/etc/tokencrate/egress-session,readonly'
 --mount type=bind,source=/agents/egress/project-x/agent-x.jsonl,target=/var/log/tokencrate/egress.jsonl
 --mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
 --env http_proxy=

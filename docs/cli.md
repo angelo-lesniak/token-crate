@@ -62,7 +62,7 @@ In order:
 4. Builds the server's image when it is missing or its inputs changed.
 5. Starts the model server and the container that publishes its port. A
    running model server is kept, and with it the loaded model, unless its
-   image, its settings, a prepared profile, or
+   image, its settings, a prepared profile, a chat template, or
    [`ui-config.json`](configuration.md#built-in-chat-ui) changed. Running
    sessions reach a replaced model server without a restart.
 6. Waits until `LLM_DEFAULT_PROFILE` is loaded. When a running model

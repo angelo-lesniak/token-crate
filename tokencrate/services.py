@@ -31,6 +31,7 @@ from pathlib import Path, PurePosixPath
 from . import TokenCrateError, allowlists, devices, images, keyfiles, profiles
 from .agenthome import MEMORY_DIRECTORY, persistent_directories
 from .containers import (
+    CHAT_TEMPLATES_LABEL,
     CONFIG_LABEL,
     SESSION_LABEL,
     UI_CONFIG_LABEL,
@@ -120,7 +121,7 @@ class Session:
 def session_directory(settings: Settings, session_id: str) -> Path:
     """The rendered proxy configuration of a session; its key copies are
     beside it (`keyfiles.private_directory`)."""
-    return settings.build_dir / "sessions" / session_id
+    return settings.sessions_dir / session_id
 
 
 # --- Volumes ----------------------------------------------------------------
@@ -172,6 +173,7 @@ def llama(host: Host, settings: Settings, device: ModelDevice) -> Container:
     image URLs of a request itself, and no switch turns that off."""
     models_ini = settings.build_dir / profiles.CONFIG_FILE_NAME
     ui_config = settings.config_dir / "llama" / "ui-config.json"
+    chat_templates = settings.config_dir / "chat-templates"
     container = _model_server(
         host,
         settings,
@@ -186,7 +188,7 @@ def llama(host: Host, settings: Settings, device: ModelDevice) -> Container:
     )
     mounts = [
         Mount(str(models_ini), f"{ETC}/models.ini"),
-        Mount(str(settings.config_dir / "chat-templates"), f"{ETC}/chat-templates"),
+        Mount(str(chat_templates), f"{ETC}/chat-templates"),
         Mount(str(ui_config), f"{ETC}/ui-config.json"),
     ]
     environment = container.environment
@@ -199,7 +201,11 @@ def llama(host: Host, settings: Settings, device: ModelDevice) -> Container:
         container,
         environment=environment,
         mounts=(*container.mounts, *mounts),
-        labels=((CONFIG_LABEL, _digest(models_ini)), (UI_CONFIG_LABEL, _digest(ui_config))),
+        labels=(
+            (CONFIG_LABEL, _digest(models_ini)),
+            (UI_CONFIG_LABEL, _digest(ui_config)),
+            (CHAT_TEMPLATES_LABEL, _digest(*sorted(chat_templates.glob("*.jinja")))),
+        ),
     )
 
 
@@ -567,5 +573,6 @@ def _script(settings: Settings, name: str) -> Mount:
     return Mount(str(settings.root / "services" / "agents" / name), f"{ETC}/{name}")
 
 
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _digest(*paths: Path) -> str:
+    """The digest of a file, or of several together."""
+    return hashlib.sha256(b"".join(path.read_bytes() for path in paths)).hexdigest()

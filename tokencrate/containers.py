@@ -25,6 +25,8 @@ CONFIG_LABEL = "io.tokencrate.config-sha256"
 # The model server's second such file, its chat UI's defaults. Apart, because
 # a session refuses to start while the first differs, and needs no chat UI.
 UI_CONFIG_LABEL = "io.tokencrate.ui-config-sha256"
+# Its chat templates, which `models.ini` names by path; apart as above.
+CHAT_TEMPLATES_LABEL = "io.tokencrate.chat-templates-sha256"
 # On everything a session starts: the session (`services.Session.id`), the
 # browser UI's name, and the process that started it (`session.process_mark`),
 # so that `stale.sweep` leaves a start that still runs alone.

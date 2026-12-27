@@ -40,7 +40,6 @@ from .env import CLOUD_ONLY_HINT, HostPath, Settings
 from .names import NAME_RE, parse_list
 from .runtime import JUDGE_MEMORY_GIB
 
-DEFAULT_GPU_DEVICE = "nvidia.com/gpu=all"
 # What the driver's reserve and a desktop take of an idle card, rounded up:
 # 1.2 to 1.6 GiB on the RTX 5090.
 IDLE_GPU_MIB = 2048
@@ -78,11 +77,14 @@ NVIDIA_SMI_QUERY = [
     "--query-gpu=driver_version,memory.total,memory.free,name",
     "--format=csv,noheader,nounits",
 ]
+# A CDI device that is one whole GPU, by what nvidia-smi --id takes too.
+CDI_GPU_RE = re.compile(r"nvidia\.com/gpu=([0-9]+|GPU-[0-9a-f-]+)")
 
 
 @dataclass
 class NvidiaFacts:
-    """nvidia-smi's answer for the first GPU; memory is None when not numeric."""
+    """nvidia-smi's answer for the GPU that GPU_DEVICE names, the first one
+    when it names no single GPU; memory is None when not numeric."""
 
     driver_version: str
     total_mib: int | None
@@ -382,7 +384,9 @@ def gather(settings: Settings) -> HostFacts:
         model_server=settings.model_server,
     )
     if settings.uses("nvidia"):
-        gpu_output, facts.nvidia_error = run_tool(NVIDIA_SMI_QUERY, env)
+        named = CDI_GPU_RE.fullmatch(settings.get("GPU_DEVICE"))
+        query = [*NVIDIA_SMI_QUERY, f"--id={named[1]}"] if named else NVIDIA_SMI_QUERY
+        gpu_output, facts.nvidia_error = run_tool(query, env)
         cdi_output = tool_output(["nvidia-ctk", "cdi", "list"], env) or ""
         facts.nvidia = parse_gpu_query(gpu_output) if gpu_output else None
         facts.nvidia_ctk_present = shutil.which("nvidia-ctk", path=path) is not None
@@ -826,7 +830,7 @@ def run(
         required_ram_gib=required_ram_gib,
         profile=profile,
         build_wait=build_wait,
-        device=settings.get("GPU_DEVICE") or DEFAULT_GPU_DEVICE,
+        device=settings.get("GPU_DEVICE"),
     )
     for finding in findings:
         print(format_finding(finding))

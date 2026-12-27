@@ -379,7 +379,7 @@ class SessionTestCase(unittest.TestCase):
         self.engine = self.fake.engine(**values)
         self.settings = self.engine.settings
         self.configuration = profiles.load(self.settings.config_dir, 999999)
-        self.sessions = self.settings.build_dir / "sessions"
+        self.sessions = self.settings.sessions_dir
 
     def plan(self, **options) -> tuple[session.Launch, str, str]:
         with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
@@ -1133,9 +1133,15 @@ class CloudSessionTests(unittest.TestCase):
         """The arguments of the last foreground container."""
         return [call for call in self.fake.calls("run") if "--detach" not in call][-1]
 
-    def test_ctrl_c_during_the_end_cannot_cut_it_short(self) -> None:
+    def test_a_signal_during_the_end_cannot_cut_it_short(self) -> None:
+        for signum, status in ((signal.SIGINT, 0), (signal.SIGTERM, 128 + signal.SIGTERM)):
+            with self.subTest(signal=signum.name):
+                self.end_with_signal(signum, status)
+
+    def end_with_signal(self, signum: signal.Signals, status: int) -> None:
         # From the terminal the signal goes to the whole process group.
         slow = self.scratch.tmp / "engine.slow"
+        slow.unlink(missing_ok=True)
         with subprocess.Popen(
             [sys.executable, "-m", "tokencrate", *self.agent("--egress", "pypi")],
             cwd=self.scratch.root,
@@ -1149,11 +1155,11 @@ class CloudSessionTests(unittest.TestCase):
             deadline = time.monotonic() + 30
             while not slow.exists() and wrapper.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.02)
-            os.killpg(wrapper.pid, signal.SIGINT)
+            os.killpg(wrapper.pid, signum)
             _, err = wrapper.communicate(timeout=30)
         self.assertTrue(slow.exists(), err)
         self.assertNotIn("failed", err)
-        self.assertEqual(wrapper.returncode, 0, err)
+        self.assertEqual(wrapper.returncode, status, err)
         self.assertEqual(set(self.fake.containers()), {"tokencrate-llama", "tokencrate-llama-publish"})
         self.assertEqual(set(self.fake.volumes()), {"tokencrate-model"})
 
@@ -1179,7 +1185,7 @@ class CloudSessionTests(unittest.TestCase):
         variables = environment(run)
         self.assertEqual((variables["TOKENCRATE_CLOUD"], variables["TOKENCRATE_EGRESS_REPORT"]), ("1", "1"))
         source, writable = binds(run)[keyfiles.CLOUD_KEYS_MOUNT_TARGET]
-        self.assertRegex(source, r"/build/sessions/agent-[0-9a-f]{12}\.private/cloud-keys$")
+        self.assertRegex(source, r"/build/sessions/tokencrate/agent-[0-9a-f]{12}\.private/cloud-keys$")
         self.assertFalse(writable)
         # A provider's allowlist gets its line alone; one without a line, none.
         output = self.succeed(*self.agent("--cloud", "anthropic"))
@@ -1194,7 +1200,7 @@ class CloudSessionTests(unittest.TestCase):
         self.assertIn("cloud_keys=0o600/0o700 ", output)
         self.assertNotIn("sk-ant-test", output + str(self.fake.calls()))
         self.assertNotIn("sk-openai-test", output + str(self.fake.calls()))
-        self.assertEqual(list((self.scratch.root / "build" / "sessions").iterdir()), [])
+        self.assertEqual(list((self.scratch.root / "build" / "sessions" / "tokencrate").iterdir()), [])
         # A Git token line in the file refuses the start, naming the line.
         self.keys.write_text("ANTHROPIC_API_KEY=sk-ant-test\nGIT_TOKEN_GITHUB_COM=sk-ant-test\n")
         self.expect_failure("the cloud keys file line 2 sets GIT_TOKEN_GITHUB_COM", *self.agent("--cloud", "anthropic"))
@@ -1280,7 +1286,7 @@ class CloudSessionTests(unittest.TestCase):
         self.assertIn("this session gets the Git tokens GIT_TOKEN_GITHUB_COM", output)
         self.assertEqual(self.mounted(keyfiles.CLOUD_KEYS_MOUNT_TARGET), ["ui"])
         self.assertEqual(self.mounted(keyfiles.GIT_TOKENS_MOUNT_TARGET), ["ui"])
-        private = self.scratch.root / "build" / "sessions" / "ui-pi-web.private"
+        private = self.scratch.root / "build" / "sessions" / "tokencrate" / "ui-pi-web.private"
         self.assertEqual((private / "cloud-keys").read_text(), "ANTHROPIC_API_KEY=sk-ant-test\n")
         self.assertEqual((private / "git-tokens").read_text(), f"GIT_TOKEN_GITHUB_COM={dummy}\n")
         self.assertNotIn(dummy, output + str(self.fake.calls()))
@@ -1298,7 +1304,7 @@ class CloudSessionTests(unittest.TestCase):
         [proxy] = [call for call in self.fake.calls("run") if "--detach" in call and "proxy" in str(call)]
         self.assertNotIn(".private", str(proxy))
         self.assertNotIn(dummy, output + str(self.fake.calls()))
-        self.assertEqual(list((self.scratch.root / "build" / "sessions").iterdir()), [])
+        self.assertEqual(list((self.scratch.root / "build" / "sessions" / "tokencrate").iterdir()), [])
 
     def test_the_containment_check_carries_no_key(self) -> None:
         for flags, access in (((), "offline"), (("--egress", "report"), "report")):

@@ -311,7 +311,6 @@ class FeatureTests(unittest.TestCase):
             sorted(path.name for path in output.iterdir()),
             ["AGENTS.md", "Dockerfile", "checks", "pi-lens.json", "pi-packages.txt"],
         )
-        self.assertEqual(output.stat().st_mode & 0o777, 0o755)
         self.assertEqual([path.name for path in output.parent.iterdir()], [tag])
         # A directory that exists is complete: nothing is rewritten.
         (output / "Dockerfile").write_text("kept\n")
