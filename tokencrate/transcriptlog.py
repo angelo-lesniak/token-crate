@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import os
 import time
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -36,6 +35,8 @@ from .stats.transcripts import (
     integer,
     level_name,
     open_transcript,
+    order,
+    printable,
     read_request,
     sessions_directory,
     timestamp,
@@ -92,16 +93,9 @@ class Selection:
         return f"transcripts {where}{when}"
 
 
-def order(path: Path) -> tuple[str, ...]:
-    """A session before its children: pi-subagents writes them below a
-    directory named like the session's own file, without `.jsonl`."""
-    return (*path.parts[:-1], path.name.removesuffix(".jsonl"))
-
-
 def clean(value: object, width: int = WIDTH) -> str:
     """`value` as one printable line of at most `width` characters."""
-    text = "".join(" " if unicodedata.category(character)[0] == "C" else character for character in str(value))
-    text = " ".join(text.split())
+    text = printable(value)
     return text if len(text) <= width else text[: width - 3] + "..."
 
 

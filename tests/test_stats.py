@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 from tests.support import Scratch
 from tokencrate import TokenCrateError, stats
+from tokencrate.stats import page as statspage
 from tokencrate.stats import tables, transcripts
 from tokencrate.stats.report import meta_text, recent_clause
 
@@ -218,6 +219,48 @@ class StatsReportTests(unittest.TestCase):
         self.assertEqual([session.agent for session in sessions], ["pi", "pi", "pi"])
         self.assertEqual(sum(len(session.requests) for session in sessions), 6)
 
+    def test_a_copied_session_counts_its_entries_once(self) -> None:
+        # pi's `/clone` writes the entries into the new session's file, ids
+        # and timestamps kept; the level that was current goes on in the copy.
+        before = stats.read_sessions(self.agents_dir)
+        sessions = self.agents_dir / "pi" / "PROJECTSECRET-9z8y7x" / ".pi" / "agent" / "sessions" / CWD_DIRECTORY
+        header, *entries = SECOND_SESSION.split("\n")
+        # pi stamps every entry.
+        entries = [line for line in entries if '"timestamp"' in line]
+        entries.append(entry(type="compaction", id="c", timestamp="2026-09-21T18:12:40.000Z", tokensBefore=9))
+        (sessions / "2026-09-21T17-00-00-000Z_b.jsonl").write_text("\n".join([header, *entries]), encoding="utf-8")
+        more = [user("19:00:00"), assistant("tokencrate", "qwen-fixture", "stop", tokens(7, 7, 0), "19:00:04")]
+        # A session of its own, and a subagent's that started from its parent's.
+        for name in ("2026-09-21T19-00-00-000Z_d.jsonl", "2026-09-21T17-00-00-000Z_b/run/session.jsonl"):
+            copy = sessions / name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_text("\n".join([header, *entries]), encoding="utf-8")
+            self.assertEqual(len(stats.read_sessions(self.agents_dir)), len(before), "a copy that never went on")
+            copy.write_text("\n".join([header, *entries, *more]), encoding="utf-8")
+            (original, copied) = stats.read_sessions(self.agents_dir)[-2:]
+            self.assertEqual((len(original.requests), original.turns, original.compaction_tokens), (2, 1, [9]))
+            self.assertEqual((len(copied.requests), copied.turns, copied.compaction_tokens), (1, 1, []))
+            self.assertEqual((copied.requests[0].level, copied.duration_s), ("high", 4.0))
+            copy.unlink()
+
+    def test_a_name_that_steers_a_terminal_or_does_not_encode_prints_as_spaces(self) -> None:
+        # An agent writes its transcripts, so a model's name can hold any character.
+        sessions = self.agents_dir / "pi" / "PROJECTSECRET-1a2b3c" / ".pi" / "agent" / "sessions" / CWD_DIRECTORY
+        name = "\x1b]0;title\x07 \x1b[31mred\u202e \ud800end"
+        (sessions / "hostile.jsonl").write_text(assistant(name, name, name, tokens(1, 1, 0)), encoding="utf-8")
+        read = stats.read_sessions(self.agents_dir)
+        for text in (stats.report(read), statspage.html(read)):
+            text.encode("utf-8")
+            self.assertIn("]0;title [31mred end", text)
+            self.assertNotRegex(text, "[\x00-\x08\x0b-\x1f\x7f-\x9f\u202e]")
+
+    def test_a_context_of_exactly_the_slot_fits(self) -> None:
+        # A request that fills its slot was served.
+        sessions = stats.read_sessions(self.agents_dir)
+        peak = max(session.peak_context for session in sessions)
+        self.assertEqual(tables.fit_verdict(sessions, peak), (0, 0, True))
+        self.assertEqual(tables.fit_verdict(sessions, peak - 1), (1, 1, False))
+
     def test_since_keeps_whole_sessions(self) -> None:
         # A session counts whole when its last message is at or after the
         # cutoff; the summary names the cutoff; nothing matching is its own
@@ -298,14 +341,16 @@ class StatsReportTests(unittest.TestCase):
         # json.loads raises a plain ValueError for it, not a JSONDecodeError.
         session = stats.Session("pi")
         transcripts.read_line(
-            '{"type": "message", "message": {"role": "assistant", "usage": {"input": ' + "9" * 5000 + "}}}", session
+            '{"type": "message", "message": {"role": "assistant", "usage": {"input": ' + "9" * 5000 + "}}}",
+            session,
+            set(),
         )
         self.assertEqual(session.requests, [])
 
     def test_a_deeply_nested_line_is_skipped(self) -> None:
         # json.loads raises RecursionError, not ValueError, for it.
         session = stats.Session("pi")
-        transcripts.read_line("[" * 100000, session)
+        transcripts.read_line("[" * 100000, session, set())
         self.assertEqual(session.requests, [])
 
     def test_a_line_beyond_the_limit_is_skipped(self) -> None:
@@ -333,7 +378,7 @@ class StatsReportTests(unittest.TestCase):
     def test_an_unrepresentable_timing_does_not_discard_the_request(self) -> None:
         session = transcripts.Session("pi")
         transcripts.read_line(
-            assistant("tokencrate", "fixture", "stop", tokens(5, 2, 0), ttft=10**400, duration=10**400), session
+            assistant("tokencrate", "fixture", "stop", tokens(5, 2, 0), ttft=10**400, duration=10**400), session, set()
         )
         self.assertEqual(len(session.requests), 1)
         self.assertIsNone(session.requests[0].ttft_ms)

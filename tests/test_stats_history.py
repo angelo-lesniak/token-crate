@@ -153,6 +153,49 @@ class HistoryTests(unittest.TestCase):
         zoomed = self.history.answer(f"from={t0 + 12}&to={t0 + 22}", NOW)
         self.assertEqual(zoomed["profiles"], [[t0 + 10, t0 + 15, "a"], [t0 + 15, t0 + 22, "b"]])
 
+    def test_no_counter_delta_is_taken_across_a_switch_or_a_restart(self) -> None:
+        t0 = MIDNIGHT + 3600
+        write(
+            self.directory,
+            TODAY,
+            HEADER
+            + line(t0, "a", (100, 1, 100, 10))
+            # Another profile, its counters already higher.
+            + line(t0 + 5, "b", (900, 9, 900, 90))
+            + line(t0 + 10, "b", (910, 9.5, 940, 91))
+            # The same profile again after a restart of the server.
+            + line(t0 + 15, "b", (0, 0, 0, 0))
+            + line(t0 + 20, "b", (20, 0.5, 40, 1)),
+            packed=False,
+        )
+        series = self.history.answer(f"from={t0}&to={t0 + 20}", NOW)["series"]
+        self.assertEqual(series["generated_tokens"], [None, None, 40, None, 40])
+        self.assertEqual(series["prompt_tokens"], [None, None, 10, None, 20])
+        self.assertEqual(series["generation_busy"], [None, None, 40.0, None, 40.0])
+
+    def test_samples_of_a_clock_that_ran_ahead_are_not_the_newest(self) -> None:
+        def newest(query: str, now: int = NOW) -> tuple:
+            answer = self.history.answer(query, now)
+            return answer["newest_t"], answer["newest_profile"]
+
+        # Two hours ahead, and in two days of the next year.
+        ahead = line(NOW + 7200, "old") + line(NOW + 7205, "old")
+        path = write(self.directory, TODAY, HEADER + ahead, packed=False)
+        for days in (365, 366):
+            start = MIDNIGHT + days * history.DAY
+            write(self.directory, TODAY + datetime.timedelta(days=days), HEADER + line(start, "old"), packed=False)
+        self.assertEqual(newest("range=15m"), (None, None))
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(line(NOW - 10, "new") + line(NOW - 5, "new"))
+        self.history.prime()
+        for query in ("range=15m", "range=90d", f"since={NOW - 30}", f"from={NOW - 900}&to={NOW}"):
+            self.assertEqual(newest(query), (NOW - 5, "new"), query)
+        # A sample one interval ahead is the collector's next one.
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(line(NOW + 5, ""))
+        self.assertEqual(newest("range=15m"), (NOW + 5, None))
+        self.assertEqual(newest("range=15m", NOW + 7200), (NOW + 7205, "old"))
+
     def test_the_profiles_table_and_takeaway_come_from_each_profiles_own_minutes(self) -> None:
         t0 = MIDNIGHT + 7200
         lines, gen, prompt = [HEADER], 0, 0

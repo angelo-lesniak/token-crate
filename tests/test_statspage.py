@@ -592,6 +592,56 @@ class NowStateTests(unittest.TestCase):
                 self.assertEqual(kind, name.split(" ")[0], case)
 
 
+@unittest.skipUnless(shutil.which("node"), "node is required to run the Now row")
+class NowRowTests(unittest.TestCase):
+    # A minute of samples, 5 s each: 80 tokens over 1.5 busy seconds, then a
+    # request too short to time, then none.
+    SERIES = {
+        "generation_busy": [None, 40, 80, None, None],
+        "generated_tokens": [None, 40, 40, 1, 0],
+        "prompt_busy": [None, 2000, None, None, None],
+        "prompt_tokens": [None, 500, 0, 0, 0],
+        "gpu_memory_mib": [None, None, None, None, 8192],
+        "gpu_memory_total_mib": [None, None, None, None, 32768],
+    }
+
+    def run_script(self, names: tuple[str, ...], script: str) -> dict:
+        # These functions of served.js touch no page state but what `script`
+        # hands them, so they run alone under node.
+        source = statspage.asset("served.js")
+        found = [re.search(rf"\n  function {name}\(.*?\n  }}\n", source, re.DOTALL) for name in names]
+        assert all(found), f"served.js lacks one of {names}"
+        driver = "".join(match.group(0) for match in found) + script
+        run = subprocess.run(["node", "-e", driver], capture_output=True, text=True, check=True, timeout=60)
+        return json.loads(run.stdout)
+
+    def test_a_speed_is_tokens_over_busy_seconds_and_memory_is_in_gib(self) -> None:
+        out = self.run_script(
+            ("number", "windowSpeed", "gpuParts"),
+            f"var series = {json.dumps(self.SERIES)};"
+            "console.log(JSON.stringify({ generation: windowSpeed(series, 'generation'),"
+            " prompt: windowSpeed(series, 'prompt'), idle: windowSpeed({ generation_busy: [null],"
+            " generated_tokens: [0] }, 'generation'), gpu: gpuParts(series, 4) }));",
+        )
+        # 80 tokens in 1 s at 40 tokens/s and 0.5 s at 80.
+        self.assertAlmostEqual(out["generation"], 80 / 1.5)
+        self.assertEqual((out["prompt"], out["idle"]), (2000, None))
+        self.assertEqual(out["gpu"], {"parts": ["8.0", ["small", "of 32.0 GiB"]], "share": 25})
+
+    def test_text_reaches_the_page_as_text(self) -> None:
+        out = self.run_script(
+            ("fill",),
+            "var made = []; var document = { createTextNode: (text) => ({ text }),"
+            " createElement: (tag) => { var element = { tag }; made.push(element); return element; } };"
+            "var node = { children: [], appendChild(child) { this.children.push(child); } };"
+            "fill(node, ['<i>a</i>', ['b', '<img onerror=x>']]); console.log(JSON.stringify(node.children));",
+        )
+        self.assertEqual(out, [{"text": "<i>a</i>"}, {"tag": "b", "textContent": "<img onerror=x>"}])
+
+    def test_the_memory_chart_is_in_gib(self) -> None:
+        self.assertIn("factor: 1 / 1024,", statspage.asset("served.js"))
+
+
 class StatsServeTests(unittest.TestCase):
     def setUp(self) -> None:
         tmp = TemporaryDirectory(prefix="tokencrate-stats-")
@@ -623,6 +673,7 @@ class StatsServeTests(unittest.TestCase):
         return response.status, response.read().decode("utf-8")
 
     def test_the_page_is_served_on_its_own_loopback_names_only(self) -> None:
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
         status, body = self.fetch("/")
         self.assertEqual(status, 200)
         self.assertIn("<title>TokenCrate stats</title>", body)

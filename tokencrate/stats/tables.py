@@ -14,7 +14,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass
 
-from .transcripts import Request, Session
+from .transcripts import Request, Session, printable
 
 # The per-request context sizes the capacity columns count: would a slot
 # of this size have fit the request?
@@ -81,7 +81,7 @@ def percentile(values: list, fraction: float):
 
 def cell(value: object) -> str:
     """A transcript-supplied string as one Markdown table cell."""
-    return " ".join(str(value).split())[:80].replace("|", "/") or "?"
+    return printable(value)[:80].replace("|", "/") or "?"
 
 
 def share(part: int, whole: int) -> str:

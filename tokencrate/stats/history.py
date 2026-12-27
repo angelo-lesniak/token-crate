@@ -21,6 +21,9 @@ Speeds are llama.cpp's token counters over its own busy seconds
 (Δ`tokens_predicted_total` / Δ`tokens_predicted_seconds_total`): its speed
 gauges reset on every `/metrics` read, so a second reader would skew them.
 A bucket or minute with under MIN_BUSY_S busy seconds has no speed (null).
+llama.cpp (b13709) prints the seconds counters with six significant digits,
+in steps of 0.1 s from 10,000 busy seconds since the load and of 1 s from
+100,000, so a short bucket's speed scatters around the true one there.
 A profile's row is read from the 1-minute rollups of the minutes that saw
 that profile and no other (a minute with a switch between two profiles
 counts for neither; samples without a profile, as before a load, do not
@@ -56,6 +59,7 @@ import os
 import re
 import stat
 import threading
+import time
 import urllib.parse
 import zlib
 from array import array
@@ -274,6 +278,17 @@ class Day:
             else:
                 self.open = [t, t, profile]
 
+    def newest_until(self, latest: float) -> tuple[int, str | None] | None:
+        """The time and profile of the newest sample up to `latest`. Only the
+        day of `latest` can hold later ones, and it keeps its raw samples."""
+        if self.newest is None:
+            return None
+        if self.newest <= latest:
+            return self.newest, self.newest_profile
+        samples = zip(self.times or (), self.raw_tags or (), strict=True)
+        t, tag = max((sample for sample in samples if sample[0] <= latest), default=(None, NO_PROFILE))
+        return None if t is None else (t, self.names[tag] if tag >= 0 else None)
+
     def tag(self, profile: str | None) -> int:
         if profile is None:
             return NO_PROFILE
@@ -347,14 +362,17 @@ class History:
     def answer(self, query: str, now: float) -> dict:
         start, end, bucket = window(query, now)
         with self.lock:
-            days = self.load(start, end, bucket < 60)
-            return aggregate(days, start, end, bucket, self.newest())
+            # A sample dated later is from a clock that ran ahead, and says
+            # nothing about now.
+            latest = now + SAMPLE_INTERVAL
+            days = self.load(start, end, bucket < 60, latest)
+            return aggregate(days, start, end, bucket, self.newest(latest))
 
     def prime(self) -> None:
         """Read every day file, newest first, one file per lock, so a later
         long range answers from memory."""
         with self.lock:
-            dates, recent = self.names()
+            dates, recent = self.names(time.time())
         for start in sorted(dates, reverse=True):
             with self.lock, self.opened() as directory:
                 if directory is not None:
@@ -374,10 +392,10 @@ class History:
         finally:
             os.close(descriptor)
 
-    def names(self) -> tuple[dict[int, dict[str, str]], set[int]]:
+    def names(self, latest: float) -> tuple[dict[int, dict[str, str]], set[int]]:
         """The day files by their day's start (`gz` and `csv`), and the
-        starts of the newest RAW_DAYS days. Cached days whose files went are
-        dropped, and older days lose their raw samples."""
+        starts of the newest RAW_DAYS days up to `latest`. Cached days whose
+        files went are dropped, and the other days lose their raw samples."""
         dates: dict[int, dict[str, str]] = {}
         try:
             with os.scandir(self.directory) as entries:
@@ -387,7 +405,7 @@ class History:
                         dates.setdefault(start, {})["gz" if entry.name.endswith(".gz") else "csv"] = entry.name
         except OSError:
             dates = {}
-        recent = set(sorted(dates, reverse=True)[:RAW_DAYS])
+        recent = set(sorted((start for start in dates if start <= latest), reverse=True)[:RAW_DAYS])
         for start in set(self.days) - set(dates):
             del self.days[start]
         for start, day in self.days.items():
@@ -395,14 +413,14 @@ class History:
                 day.times = day.raw = day.raw_tags = None
         return dates, recent
 
-    def load(self, start: int, end: int, raw: bool) -> list[Day]:
-        """The days of [start, end] and the newest day (for newest_t), read
-        or brought up to date; with `raw`, a day outside the newest is read
-        again for its raw samples, uncached."""
-        dates, recent = self.names()
+    def load(self, start: int, end: int, raw: bool, latest: float) -> list[Day]:
+        """The days of [start, end] and the newest day up to `latest` (for
+        newest_t), read or brought up to date; with `raw`, a day outside the
+        newest is read again for its raw samples, uncached."""
+        dates, recent = self.names(latest)
         wanted = {first for first in dates if first + DAY > start and first <= end}
-        if dates:
-            wanted.add(max(dates))
+        if recent:
+            wanted.add(max(recent))
         days = []
         with self.opened() as directory:
             for first in sorted(wanted) if directory is not None else ():
@@ -430,11 +448,10 @@ class History:
             day.extend(directory, files["csv"])
         return day
 
-    def newest(self) -> tuple[int | None, str | None]:
-        """The newest sample's time and profile."""
-        days = [day for day in self.days.values() if day.newest is not None]
-        newest = max(days, key=lambda day: day.newest, default=None)
-        return (newest.newest, newest.newest_profile) if newest else (None, None)
+    def newest(self, latest: float) -> tuple[int | None, str | None]:
+        """The time and profile of the newest sample up to `latest`."""
+        found = [day.newest_until(latest) for day in self.days.values() if day.start <= latest]
+        return max((sample for sample in found if sample), key=lambda sample: sample[0], default=(None, None))
 
 
 def read_day(directory: int, start: int, files: dict[str, str], raw: bool) -> Day:
