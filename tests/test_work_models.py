@@ -40,7 +40,7 @@ if (spec.env) {
   process.env.TOKENCRATE_WORK_ROOT = JSON.stringify(Object.fromEntries(entries));
 }
 const factory = (await import(pathToFileURL(extension).href)).default;
-const out = { steers: [], entries: [], statuses: {}, calls: [], tools: [] };
+const out = { steers: [], settles: [], entries: [], statuses: {}, calls: [], tools: [] };
 const sessions = {};
 for (const { name, file, parent } of spec.sessions) {
   const header = { type: "session", id: name, ...(parent ? { parentSession: parent } : {}) };
@@ -89,6 +89,9 @@ for (const step of spec.steps) {
   } else if (step.on === "work_models") {
     const result = await tools.work_models.execute("t", step.params ?? {}, undefined, undefined, ctx);
     out.tools.push(result.content[0].text);
+  } else if (step.on === "agent_before_settle") {
+    const event = { outcome: "completed", entries: [], continue: false };
+    out.settles.push(handlers.agent_before_settle(event, ctx)?.entries.at(-1).content ?? null);
   } else {
     handlers[step.on](step.event ?? {}, ctx);
   }
@@ -236,6 +239,37 @@ class WorkModelsTests(unittest.TestCase):
         self.assertIn("--cloud", keyless)
         self.assertEqual({steer["deliverAs"] for steer in out["steers"]}, {"steer"})
         self.assertEqual([entry["data"]["kind"] for entry in out["entries"]], ["models", "models"])
+
+    def test_every_message_says_that_it_is_not_from_the_user(self) -> None:
+        # pi gives the model an extension's message in the user's role.
+        files = {
+            "work/PROJECT.md": project(**{"worker-model": "openai/gpt-5.5"}).replace(
+                "autopilot: false", "autopilot: true"
+            ),
+            "work/STATE.md": "# State\nhalf way\n",
+            "work/tasks/T-001-a.md": task(1),
+            "work/tasks/T-002-b.md": task(2),
+        }
+        out = self.drive(
+            [
+                {"on": "session_start"},
+                {"on": "input", "event": {"text": "Do T-001 only, then stop.", "source": "interactive"}},
+                {"on": "agent_start"},
+                {"on": "session_compact", "event": {"reason": "threshold"}},
+                {"on": "write", "path": "work/tasks/T-001-a.md", "text": task(1, "done")},
+                {"on": "agent_end"},
+                {"on": "agent_before_settle"},
+            ],
+            files=files,
+        )
+        keyless, state = (steer["content"] for steer in out["steers"])
+        (nudge,) = out["settles"]
+        self.assertIn("no key", keyless)
+        self.assertIn("half way", state)
+        self.assertIn("ready: T-002", nudge)
+        for text in (keyless, state, nudge):
+            self.assertRegex(text, "^Automatic message from the work extension, not from the user, whose instructions")
+        self.assertTrue(nudge.endswith("or if the user asked you to stop."), nudge)
 
     def test_a_run_keeps_the_models_of_its_start_and_a_change_applies_from_the_next_typed_prompt(self) -> None:
         haiku = {"worker-model": "anthropic/claude-haiku-4-5"}

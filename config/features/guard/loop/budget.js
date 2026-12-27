@@ -9,8 +9,8 @@
 // packages/core/src/services/loop-protection.ts, Apache License 2.0,
 // Copyright 2026 Qwen Team.
 // Changes: reimplemented in JavaScript for pi, with other thresholds.
-import { digest } from "./output.js";
-import { callKey } from "./targets.js";
+import { digest, failed } from "./output.js";
+import { callKey, changesFiles } from "./targets.js";
 
 // At the soft cap the user is told and the model reads a note. Past it, a
 // call that returned the same result this many times in a row (other calls
@@ -24,7 +24,7 @@ const HARD = 1000;
 
 export class Budget {
   #calls = 0; // model calls since the user's prompt
-  #repeats = new Map(); // call key -> { result, count }, past the soft cap
+  #repeats = new Map(); // call key -> { result, count, failing }, past the soft cap
 
   reset() {
     this.#calls = 0;
@@ -65,12 +65,19 @@ export class Budget {
   // The reminders for one result.
   observe(turn, call, result) {
     const notes = [];
+    const failing = failed(result);
+    // A check that passes again after an edit, or after a subagent's work, is
+    // progress; one that fails the same way after every edit still counts:
+    // the edits go in circles.
+    if ((changesFiles(call) || call.name === "subagent") && !failing) {
+      for (const [key, repeat] of this.#repeats) if (!repeat.failing) this.#repeats.delete(key);
+    }
     if (turn.numbers.get(call.id) > SOFT) {
       const key = callKey(call);
       const returned = digest(result.content);
       const previous = this.#repeats.get(key);
       const count = previous?.result === returned ? previous.count + 1 : 1;
-      this.#repeats.set(key, { result: returned, count });
+      this.#repeats.set(key, { result: returned, count, failing });
       if (count === REMIND) {
         notes.push(
           `Loop guard: this same call returned the same result ${count} times since tool call ${SOFT}. ` +

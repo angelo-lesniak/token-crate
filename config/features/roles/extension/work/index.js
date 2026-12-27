@@ -118,6 +118,11 @@ function named(task) {
   return `${task.id} ${title}`;
 }
 
+// pi gives the model an extension's message in the user's role, so each one
+// has to say whose it is.
+const automatic = (words) =>
+  `Automatic message from the work extension, not from the user, whose instructions take precedence: ${words}`;
+
 function compactionSteer({ tree, summary }) {
   const state = tree.state.trim();
   const ready = summary.ready.slice(0, 10).map((task) => `- ${named(task)}`);
@@ -137,7 +142,7 @@ function nudge({ summary }) {
   const open = [];
   if (ids.length > 0) open.push(`ready: ${ids.join(", ")}${summary.ready.length > 3 ? ", ..." : ""}`);
   if (summary.review.length > 0) open.push(`${summary.review.length} in review`);
-  return `work/ still has open tasks (${open.join("; ")}). Continue with the next task in your scope, or return if none is yours. Stop only for a stop condition in work/PROJECT.md or a blocker.`;
+  return `work/ still has open tasks (${open.join("; ")}). Continue with the next task in your scope, or return if none is yours. Stop only for a stop condition in work/PROJECT.md or a blocker, or if the user asked you to stop.`;
 }
 
 export default function (pi) {
@@ -167,14 +172,14 @@ export default function (pi) {
   function steer(ctx, reason) {
     const work = load(ctx, parent);
     if (!work?.tree.state) return;
-    pi.sendMessage({ customType: KEY, content: compactionSteer(work), display: true }, { deliverAs: "steer" });
+    pi.sendMessage({ customType: KEY, content: automatic(compactionSteer(work)), display: true }, { deliverAs: "steer" });
     pi.appendEntry(KEY, { kind: "steer", reason, ready: work.summary.ready.map((task) => task.id) });
   }
 
   // Each model problem reaches the model once: a steer during a run, and
   // one found outside a run waits for the next, as a compaction steer does.
   function warn(problem) {
-    pi.sendMessage({ customType: KEY, content: problem.text, display: true }, { deliverAs: "steer" });
+    pi.sendMessage({ customType: KEY, content: automatic(problem.text), display: true }, { deliverAs: "steer" });
     pi.appendEntry(KEY, { kind: "models", problem: problem.key });
   }
 
@@ -367,7 +372,7 @@ export default function (pi) {
     if (ready.length + review.length === 0 || done <= doneBefore) return undefined;
     offered = { done, ready: ready.map((task) => task.id), review: review.length };
     return {
-      entries: [...event.entries, { type: "custom_message", customType: KEY, content: nudge(work), display: true }],
+      entries: [...event.entries, { type: "custom_message", customType: KEY, content: automatic(nudge(work)), display: true }],
       continue: true,
     };
   });
