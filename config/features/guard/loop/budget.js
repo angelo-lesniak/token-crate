@@ -21,13 +21,17 @@ const SOFT = 100;
 const REMIND = 4;
 const STOP = 6;
 const HARD = 1000;
+// pi-subagents' tools that give a subagent work.
+const DELEGATES = new Set(["subagent", "subagent_resume"]);
 
 export class Budget {
   #calls = 0; // model calls since the user's prompt
+  #work = new Set(); // the keys of the edits and delegations that succeeded since the prompt
   #repeats = new Map(); // call key -> { result, count, failing, work }, past the soft cap
 
   reset() {
     this.#calls = 0;
+    this.#work.clear();
     this.#repeats.clear();
   }
 
@@ -68,14 +72,16 @@ export class Budget {
     const failing = failed(result);
     // A check that passes again after an edit, or after a subagent's work, is
     // progress; one that exits with the same failure after every edit still
-    // counts, and so does the same edit or subagent call made again: the
-    // work goes in circles.
-    const work = changesFiles(call) || call.name === "subagent";
+    // counts. Work made before forgets no other repeated work: an edit and
+    // its undo go in circles, unless new work comes between them.
+    const key = callKey(call);
+    const work = changesFiles(call) || DELEGATES.has(call.name);
     if (work && !failing) {
-      for (const [key, repeat] of this.#repeats) if (!repeat.failing && !repeat.work) this.#repeats.delete(key);
+      const again = this.#work.has(key);
+      this.#work.add(key);
+      for (const [other, repeat] of this.#repeats) if (!repeat.failing && !(again && repeat.work)) this.#repeats.delete(other);
     }
     if (turn.numbers.get(call.id) > SOFT) {
-      const key = callKey(call);
       const returned = digest(result.content);
       const previous = this.#repeats.get(key);
       const count = previous?.result === returned ? previous.count + 1 : 1;

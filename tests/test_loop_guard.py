@@ -303,6 +303,22 @@ const editOf = (oldText, result) => ["edit", { path: "src/a.ts", edits: [{ oldTe
     v.turn([n % 2 ? change("x", "y") : change("y", "x")]),
     v.turn([["bash", { command: "npm test | tail" }, ok("Tests: 2 failed")]]),
   ]).flat();
+  // The same, but with new work in every round.
+  const y = session();
+  range(100, (n) => y.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  out.budgetToggle = range(10, (n) => [
+    y.turn([change("DEBUG=0", "DEBUG=1")]),
+    y.turn([["bash", { command: "npm test" }, ok("passed")]]),
+    y.turn([change("DEBUG=1", "DEBUG=0")]),
+    y.turn([["edit", { path: `src/${n}.ts`, edits: [{ oldText: "a", newText: "b" }] }, ok("Replaced")]]),
+  ]).flat();
+  // A worker that is resumed for each task.
+  const z = session();
+  range(100, (n) => z.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  out.budgetResume = range(10, (n) => [
+    z.turn([["subagent_resume", { id: "w1", message: `T-${n}` }, ok(`T-${n} done`)]]),
+    z.turn([["bash", { command: "make check" }, ok("passed")]]),
+  ]).flat();
   // One subagent call that returns the same result each time.
   const w = session();
   range(100, (n) => w.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
@@ -543,6 +559,8 @@ class LoopGuardTests(unittest.TestCase):
             self.assertEqual(self.noted(turns), [100], f"{name}: the soft cap's note alone")
             self.assertEqual(self.blocked(turns), [], name)
             self.assertEqual(self.steered(turns), [], name)
+        for name in ("budgetToggle", "budgetResume"):
+            self.assertEqual((self.noted(self.out[name]), self.blocked(self.out[name])), ([], []), name)
 
     def test_a_check_that_fails_alike_after_an_edit_and_its_undo_ends_the_run(self) -> None:
         turns = self.out["budgetUndo"]
@@ -550,7 +568,7 @@ class LoopGuardTests(unittest.TestCase):
         self.assertEqual(self.terminated(turns), [12])
 
     def test_work_that_goes_in_circles_ends_the_run(self) -> None:
-        for name, last in (("budgetPipe", 21), ("budgetSameWorker", 11), ("budgetFailedEdit", 12)):
+        for name, last in (("budgetPipe", 23), ("budgetSameWorker", 11), ("budgetFailedEdit", 12)):
             with self.subTest(name):
                 self.assertEqual(self.terminated(self.out[name])[:1], [last])
 
