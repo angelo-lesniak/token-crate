@@ -409,7 +409,9 @@ class EntrypointTests(unittest.TestCase):
         result = self.run_entrypoint("pi", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
         subagents = self.settings()["subagents"]
-        self.assertEqual(subagents["defaultSubagentOnlyExtensions"], [*guard, lens, search])
+        self.assertEqual(
+            subagents["defaultSubagentOnlyExtensions"], ["/etc/tokencrate/agent/retry.js", *guard, lens, search]
+        )
         overrides = {role: entry["tools"] for role, entry in subagents["agentOverrides"].items()}
         self.assertEqual(
             overrides,

@@ -174,21 +174,23 @@ node -e '
   settings.packages = fs.existsSync(packagesFile)
     ? fs.readFileSync(packagesFile, "utf8").split("\n").filter(Boolean)
     : [];
-  // A roles child loads no extension of the session. child-tools.json
-  // names the selected features whose packages every child loads as its own
-  // (the guard holds and loop stop, the timings, the tool features), and
-  // the tools each role adds when such a feature is selected: a role
-  // lists every tool it may call, and a listed tool that never registers
-  // fails the child, so only tools of features the image ships are added.
+  // A roles child loads no extension of the session by itself, so it is
+  // given the files settings.json lists and packages of the selected
+  // features. child-tools.json names those packages (the guard holds and
+  // loop stop, the timings, the tool features) and the tools each role
+  // adds when such a feature is selected: a role lists every tool it may
+  // call, and a listed tool that never registers fails the child, so only
+  // tools of features the image ships are added.
   const feature = (path) => path.split("/")[4];
   const childFile = rolesDir + "/child-tools.json";
   if (fs.existsSync(childFile)) {
     const child = JSON.parse(fs.readFileSync(childFile, "utf8"));
     const shipped = new Set(settings.packages.map(feature));
-    const extensions = settings.packages.filter((path) => {
+    const fromFeatures = settings.packages.filter((path) => {
       const wanted = child.extensions[feature(path)] ?? [];
       return wanted.includes("*") || wanted.some((rel) => path.endsWith("/" + feature(path) + "/" + rel));
     });
+    const extensions = [...(settings.extensions ?? []).filter((path) => path.startsWith("/")), ...fromFeatures];
     const agentOverrides = {};
     for (const [role, byFeature] of Object.entries(child.tools)) {
       const added = Object.entries(byFeature).filter(([name]) => shipped.has(name)).flatMap(([, tools]) => tools);

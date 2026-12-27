@@ -1,7 +1,7 @@
 {
   "enableAnalytics": false,
   "defaultProjectTrust": "ask",
-  "extensions": ["-builtin:mcp"],
+  "extensions": ["-builtin:mcp", "/etc/tokencrate/agent/retry.js"],
   "cacheWarming": "off",
   "defaultThinkingLevel": "xhigh",
   "quietStartup": false,
