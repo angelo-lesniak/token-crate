@@ -222,7 +222,7 @@ class Engine:
     def uninterrupted(self) -> Iterator[None]:
         """No signal cuts the block short. A Ctrl-C is noted in
         `interrupted` for the caller; a hang-up or termination takes effect
-        after the block. The block's engine commands run in a session of
+        after the block, or none under nohup. The block's engine commands run in a session of
         their own, where the terminal's signals do not reach them: a Podman
         command handles SIGINT even when it is started with the signal
         ignored, and ends halfway."""
@@ -233,11 +233,14 @@ class Engine:
 
         before = {signal.SIGINT: signal.signal(signal.SIGINT, note)}
         for signum in (signal.SIGHUP, signal.SIGTERM):
-            if signal.getsignal(signum) is not signal.SIG_IGN:
-                before[signum] = signal.signal(signum, lambda each, _frame: held.append(each))
+            before[signum] = signal.signal(signum, lambda each, _frame: held.append(each))
         self._apart = True
         try:
             yield
+        except TokenCrateError as error:
+            if held:
+                warn(str(error))  # the signal ends the command without it
+            raise
         finally:
             self._apart = False
             for signum, handler in before.items():

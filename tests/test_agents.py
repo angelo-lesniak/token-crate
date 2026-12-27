@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -1134,18 +1135,28 @@ class CloudSessionTests(unittest.TestCase):
         return [call for call in self.fake.calls("run") if "--detach" not in call][-1]
 
     def test_a_signal_during_the_end_cannot_cut_it_short(self) -> None:
-        for signum, status in ((signal.SIGINT, 0), (signal.SIGTERM, 128 + signal.SIGTERM)):
-            with self.subTest(signal=signum.name):
-                self.end_with_signal(signum, status)
+        for prefix, signum, status in (
+            ([], signal.SIGINT, 0),
+            ([], signal.SIGHUP, 128 + signal.SIGHUP),
+            ([str(shutil.which("nohup"))], signal.SIGHUP, 0),
+            ([], signal.SIGTERM, 128 + signal.SIGTERM),
+        ):
+            with self.subTest(prefix=prefix, signal=signum.name):
+                self.assertNotIn("failed", self.end_with_signal(signum, status, prefix=prefix))
+                self.assertEqual(set(self.fake.volumes()), {"tokencrate-model"})
 
-    def end_with_signal(self, signum: signal.Signals, status: int) -> None:
+    def test_a_signal_during_the_end_does_not_hide_what_could_not_be_removed(self) -> None:
+        err = self.end_with_signal(signal.SIGTERM, 128 + signal.SIGTERM, FAKE_ENGINE_FAIL="^volume rm ")
+        self.assertRegex(err, "volume rm failed.*; the next agent, ui, or up removes what is left")
+
+    def end_with_signal(self, signum: signal.Signals, status: int, prefix: Sequence[str] = (), **overrides) -> str:
         # From the terminal the signal goes to the whole process group.
         slow = self.scratch.tmp / "engine.slow"
         slow.unlink(missing_ok=True)
         with subprocess.Popen(
-            [sys.executable, "-m", "tokencrate", *self.agent("--egress", "pypi")],
+            [*prefix, sys.executable, "-m", "tokencrate", *self.agent("--egress", "pypi")],
             cwd=self.scratch.root,
-            env=self.scratch.environment(**self.running, FAKE_ENGINE_SLOW="^stop "),
+            env=self.scratch.environment(**self.running, FAKE_ENGINE_SLOW="^stop ", **overrides),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -1158,10 +1169,9 @@ class CloudSessionTests(unittest.TestCase):
             os.killpg(wrapper.pid, signum)
             _, err = wrapper.communicate(timeout=30)
         self.assertTrue(slow.exists(), err)
-        self.assertNotIn("failed", err)
         self.assertEqual(wrapper.returncode, status, err)
         self.assertEqual(set(self.fake.containers()), {"tokencrate-llama", "tokencrate-llama-publish"})
-        self.assertEqual(set(self.fake.volumes()), {"tokencrate-model"})
+        return err
 
     def test_without_cloud_a_session_stays_local_whatever_is_configured(self) -> None:
         for flags, access in (((), None), (("--egress", "report"), "1")):

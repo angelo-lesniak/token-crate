@@ -242,7 +242,7 @@ def stop_stack(engine: Engine) -> None:
         # Podman does not stop a paused container.
         for item in (*old, *owned):
             if state_of(item) == "paused":
-                engine.command("unpause", item["Id"], capture=True)
+                engine.command("unpause", item["Id"], capture=True, check=False)
         legacy.remove(engine)
         engine.remove_containers(item["Id"] for item in owned)
         # Before the volumes, as `session.end_session` does.

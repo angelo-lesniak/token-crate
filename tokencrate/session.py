@@ -537,11 +537,11 @@ def end_session(engine: Engine, session_id: str) -> None:
                 step()
             except TokenCrateError as error:
                 errors.append(error)
-    if errors:
-        # A UI is nobody's leftover until `ui stop` (`stale.orphans`).
-        stop = f"bash bin/tokencrate ui stop {session_id.removeprefix('ui-')}"
-        remover = stop if session_id.startswith("ui-") else "the next agent, ui, or up"
-        raise TokenCrateError(f"{errors[0]}; {remover} removes what is left")
+        if errors:
+            # A UI is nobody's leftover until `ui stop` (`stale.orphans`).
+            stop = f"bash bin/tokencrate ui stop {session_id.removeprefix('ui-')}"
+            remover = stop if session_id.startswith("ui-") else "the next agent, ui, or up"
+            raise TokenCrateError(f"{errors[0]}; {remover} removes what is left")
 
 
 def plan(
