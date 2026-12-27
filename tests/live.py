@@ -299,7 +299,9 @@ def without_model(label: str, description: str) -> Live:
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--features", default=None, help="the sessions' features (default: LLM_FEATURES)")
     arguments = parser.parse_args()
-    live = Live(label, arguments.features, LLM_MODEL_SERVER="false")
+    # What an .env may switch on that needs the model server.
+    without = dict.fromkeys(("LLM_MODEL_SERVER", *env.MODEL_CLIENT_KEYS), "false")
+    live = Live(label, arguments.features, **without)
     keys = live.scratch / "keys" / "cloud-keys.env"
     keys.parent.mkdir(mode=0o700)
     keys.touch(mode=0o600)
