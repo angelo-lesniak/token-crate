@@ -98,11 +98,16 @@ export class StallCheck {
     this.#observed = new Set();
     this.#sinceSteered++;
     if (this.#sinceSteered < QUIET_TURNS || this.#sinceAsked < COOLDOWN || event.toolResults.length === 0) return undefined;
-    if (!this.#stalled()) return undefined;
+    const repeated = this.#repeated();
+    if (repeated === undefined) return undefined;
     this.#sinceAsked = 0;
-    const calls = this.#attempts.map(({ target, ...attempt }) => attempt);
-    // The question is about the failures, so the other calls go first.
-    const state = fit({ request: request.slice(0, 1000), calls }, MIN_FAILURES, (all) => all.findIndex((call) => !call.failed));
+    // The question is about the failures on one target, so the other calls go first.
+    const others = new Set();
+    const calls = this.#attempts.map(({ target, ...attempt }) => {
+      if (!attempt.failed || target !== repeated) others.add(attempt);
+      return attempt;
+    });
+    const state = fit({ request: request.slice(0, 1000), calls }, MIN_FAILURES, (left) => left.findIndex((call) => others.has(call)));
     // One question a request, as in done.js. Attempts that make progress also
     // reach 0.98 on sameStrategy, so progress is what tells the two apart.
     let answers = await this.#judge.ask(state, PROGRESS, { signal });
@@ -138,11 +143,12 @@ export class StallCheck {
     this.#sinceAsked++;
   }
 
-  #stalled() {
+  // The target with enough failures.
+  #repeated() {
     const perTarget = new Map();
     for (const attempt of this.#attempts) {
       if (attempt.failed) perTarget.set(attempt.target, (perTarget.get(attempt.target) ?? 0) + 1);
     }
-    return Math.max(0, ...perTarget.values()) >= MIN_FAILURES;
+    return [...perTarget].find(([, failures]) => failures >= MIN_FAILURES)?.[0];
   }
 }

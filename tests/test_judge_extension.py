@@ -576,8 +576,43 @@ class JudgeExtensionTests(unittest.TestCase):
         checks = [check["data"]["check"] for check in out["checks"]]
         self.assertEqual(checks, ["onTask", "stall", "done"])
         self.assertLessEqual(max(json_length(post["state"]) for post in self.judge.posts()), 5000)
+        lengths = {
+            (next(iter(post["questions"])), key): len(post["state"][key])
+            for post in self.judge.posts()
+            for key in ("request", "final")
+            if key in post["state"]
+        }
+        expected = {("onTask", "request"): 2000, ("progress", "request"): 1000, ("sameStrategy", "request"): 1000}
+        for question in ("verified", "done"):
+            expected |= {(question, "request"): 1000, (question, "final"): 1500}
+        self.assertEqual(lengths, expected)
         stalled_calls = [post["state"]["calls"] for post in self.judge.posts() if "progress" in post["questions"]]
         self.assertEqual([sum(call["failed"] for call in calls) for calls in stalled_calls], [3], "the failures stay")
+
+    def test_a_check_before_a_commit_stays_beside_long_texts(self) -> None:
+        self.judge.answers = {"verified": 0.9}
+        step = settle(final="Done. " + "w" * 3000)
+        messages = step["event"]["context"]["contextMessages"]
+        for number, command in enumerate(
+            ("npm test", "git status", "git diff --stat", "git commit -m x", "git log -1")
+        ):
+            call = {"type": "toolCall", "id": f"c{number}", "name": "bash", "arguments": {"command": command}}
+            ran = {"role": "toolResult", "toolCallId": f"c{number}", "toolName": "bash", "isError": False}
+            output = [{"type": "text", "text": f"{command}: " + "x" * 290}]
+            messages[-1:-1] = [{"role": "assistant", "content": [call]}, {**ran, "content": output}]
+        self.drive([*user("fix it " + "z" * 9000), step])
+        (request,) = self.judge.posts()
+        self.assertIn("npm test", [call["call"] for call in request["state"]["calls"]])
+
+    def test_the_failures_that_met_the_stall_gate_stay(self) -> None:
+        self.judge.answers = STALL
+        commands = ("npm test", "npm test", "go build", "cargo test", "go vet", "npm test")
+        # In one turn, so that the gate is met at its end.
+        calls = [result("bash", {"command": f"{name} " + "t" * 400}, "Error: " + "s" * 900) for name in commands]
+        self.drive([*user("fix it " + "z" * 9000), *calls, turn()])
+        sent = json.dumps(self.judge.posts()[0]["state"]["calls"])
+        self.assertEqual(sent.count("npm test"), 3)
+        self.assertNotIn("go build", sent)
 
     def test_a_refused_connection_is_tried_again_until_three_in_a_row(self) -> None:
         # A judge that restarts refuses connections for a moment; nothing

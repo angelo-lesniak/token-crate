@@ -55,7 +55,7 @@ export class DoneCheck {
     const final = text(run.filter((message) => message.role === "assistant").at(-1)?.content).slice(-1500);
     if (!final) return undefined;
     // The last call settles `verified`.
-    const state = fit({ request, final, calls: callsOf(run).slice(-20) }, 1);
+    const state = fit({ request: request.slice(0, 1000), final, calls: callsOf(run).slice(-20) }, 1);
     // The judge reads the whole state once per question, on a CPU for many
     // seconds, so a run that was checked costs one question only.
     let answers = await this.#judge.ask(state, VERIFIED, { signal });
