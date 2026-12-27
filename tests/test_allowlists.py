@@ -327,6 +327,23 @@ class AllowlistTests(unittest.TestCase):
         self.assertEqual([v for v in values if v.version == 6 and v.subnet_of(well_known)], embedded)
         self.assertIn(ipaddress.ip_network("64:ff9b:1::/48"), values)
 
+    def test_no_ipv6_address_outside_the_public_block_is_accepted(self) -> None:
+        # Among them the forms that hold an IPv4 address: compatible,
+        # translated, Teredo, and 6to4, each here with 10.9.9.9.
+        ranges = [
+            ipaddress.ip_network(value)
+            for line in (SOURCE_ROOT / SQUID_CONF).read_text().splitlines()
+            if line.startswith("acl to_private dst ")
+            for value in line.split()[3:]
+            if ":" in value
+        ]
+        refused = "::1 ::a09:909 ::ffff:0:a09:909 2001:0:a09:909::1 2002:a09:909::1 100::1 4000::1 5f00::1 fc00::1"
+        for address in f"{refused} fe80::1 fec0::1 ff02::1 2001:2::1 2001:db8::1 3fff::1".split():
+            self.assertTrue(any(ipaddress.ip_address(address) in network for network in ranges), address)
+        # Squid keeps IPv4 values mapped, so a range over them refuses every host.
+        for address in "::ffff:5db8:d70e 64:ff9b::5db8:d70e 2606:4700::1111 2a00:1450::1 2001:4860:4860::8888".split():
+            self.assertFalse(any(ipaddress.ip_address(address) in network for network in ranges), address)
+
     def test_the_start_names_each_source_with_its_class(self) -> None:
         log = Path("/agents/egress/project-1/agent-a.jsonl")
         policy = allowlists.Policy(
