@@ -19,7 +19,7 @@ export class OnTaskCheck {
   // Not awaited: the notice is for the user, so the tool result does not wait for it.
   observe(request, event, ctx) {
     if (!EDIT_TOOLS.has(event.toolName) || event.isError || !request) return;
-    const edit = { tool: event.toolName, path: event.input?.path, input: JSON.stringify(event.input).slice(0, 3000) };
+    const edit = { tool: event.toolName, path: event.input?.path, input: JSON.stringify(event.input).slice(0, 2000) };
     this.#judge
       .ask({ request, edit }, QUESTIONS, { optional: true, signal: ctx.signal })
       .then((answers) => {

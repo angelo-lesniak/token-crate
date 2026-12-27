@@ -278,11 +278,9 @@ against its reason.
 
 ### Engines and containers
 
-- **Podman is the recommended engine, and Docker stays supported.**
-  Docker's daemon runs as root, so an escape from a container does more
-  harm there. Docker stays because distributions such as Ubuntu 24.04
-  (Podman 4.9) and Debian 13 (5.4) ship a Podman older than the validated
-  6. Reconsider when a feature needs a separate design for Docker.
+- **Podman is the recommended engine, and Docker stays supported**, for
+  the reasons in the [README](README.md#start-here). Reconsider when a
+  feature needs a separate design for Docker.
 - **Containers start with `<engine> run`, from one description in
   Python.** A Compose file would add a second tool to install, two
   implementations that read the same file differently, and an overlay per

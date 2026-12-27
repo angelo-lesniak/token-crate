@@ -54,13 +54,13 @@ export default function (pi) {
     stall.newRun();
     typed = event.source !== "extension";
     if (!typed) return;
-    request = String(event.text ?? "").slice(0, 4000);
+    request = String(event.text ?? "").slice(0, 2000);
     done.newPrompt();
     stall.newPrompt();
   });
 
   pi.on("before_agent_start", (event) => {
-    if (typed && event.messageType === "user") request = String(event.prompt ?? "").slice(0, 4000);
+    if (typed && event.messageType === "user") request = String(event.prompt ?? "").slice(0, 2000);
     typed = false;
   });
 

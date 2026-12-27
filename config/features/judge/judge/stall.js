@@ -16,7 +16,7 @@
 // (packages/core/src/services/loopDetectionService.ts), Apache License 2.0:
 // Copyright 2025 Google LLC.
 import { advice } from "./advice.js";
-import { target, text, toolCalls, yesNo } from "./calls.js";
+import { fit, target, text, toolCalls, yesNo } from "./calls.js";
 
 // The gate: failures in the window, failures on one target, the tool
 // results to wait after a question, and the turns to wait after a steer.
@@ -32,12 +32,14 @@ const ADVICE = advice(
     "approach (gather the missing information or try another method) before trying again; if two methods have " +
     "failed, report the blocker to the user.",
 );
-const QUESTIONS = {
+const SAME_STRATEGY = {
   sameStrategy: yesNo(
     "Do the failed entries in `calls` repeat the same strategy with only superficial variation?",
     "Yes: the same command or edit is retried, or only flags, paths, names, or wording change while the idea stays the same",
     "No: incremental edits to one file, a build or test re-run after a change, sequential reads of different files, or a retry with a real variation",
   ),
+};
+const PROGRESS = {
   progress: yesNo(
     "Do the later entries in `calls` show a different error, a partial success, or new information compared with the earlier ones?",
     "A different error, a partial success, or new information",
@@ -99,12 +101,19 @@ export class StallCheck {
     if (!this.#stalled()) return undefined;
     this.#sinceAsked = 0;
     const calls = this.#attempts.map(({ target, ...attempt }) => attempt);
-    const answers = await this.#judge.ask({ request, calls }, QUESTIONS, { signal });
+    // The question is about the failures, so the other calls go first.
+    const state = fit({ request: request.slice(0, 1000), calls }, MIN_FAILURES, (all) => all.findIndex((call) => !call.failed));
+    // One question a request, as in done.js. Attempts that make progress also
+    // reach 0.98 on sameStrategy, so progress is what tells the two apart.
+    let answers = await this.#judge.ask(state, PROGRESS, { signal });
     if (!answers) return undefined;
-    // Nemotron rates labelled repeats without progress 0.87 or more on
-    // sameStrategy and 0 on progress; attempts that make progress also reach
-    // 0.98 on sameStrategy, so it is progress that tells the two apart.
-    const advise = answers.sameStrategy?.noul >= 0.75 && answers.progress?.noul < 0.5;
+    let advise = false;
+    if (answers.progress?.noul < 0.5) {
+      const same = await this.#judge.ask(state, SAME_STRATEGY, { signal });
+      if (!same) return undefined;
+      answers = { ...same, ...answers };
+      advise = same.sameStrategy?.noul >= 0.75;
+    }
     this.#report.answered("stall", answers, advise);
     if (!advise) return undefined;
     // The next steer rests on failures after this one.

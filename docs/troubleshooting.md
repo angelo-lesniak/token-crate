@@ -146,11 +146,12 @@ Look at the feature's status in pi's footer or pi-web's bottom bar:
 - `judge: off` with a reason: the judge is not asked again until pi
   restarts. The reasons are a server that does not serve
   `nemotron-3.5-decision-8b`, and three failed requests in a row (refused,
-  dropped, timed out, or an HTTP error). A check that outlasts the [wait for the judge's
-  device](configuration.md#judge-service) counts as failed; a busy CPU
-  slows a judge on `cpu`. A judge that is restarting fails for a moment;
-  one still loading is asked at the next check. The transcript holds the
-  first failure as a `custom` entry with `"customType":"judge"`.
+  dropped, timed out, or an HTTP error other than 400, which means that
+  the question was too long). A check that outlasts the [wait for the
+  judge's device](configuration.md#judge-service) counts as failed; a busy
+  CPU slows a judge on `cpu`. A judge that is restarting fails for a
+  moment; one still loading is asked at the next check. The transcript
+  holds the first failure as a `custom` entry with `"customType":"judge"`.
 - No status: the feature is not in the session's selection, or the judge
   service did not run when the session started. Run `up` with
   `LLM_JUDGE_SERVER=true`, then start the session again.
