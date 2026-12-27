@@ -30,6 +30,20 @@ ACL_ARGUMENTS = {
 }
 
 
+def private_values() -> list[str]:
+    """The values of squid.conf's to_private."""
+    lines = (SOURCE_ROOT / SQUID_CONF).read_text().splitlines()
+    return [value for line in lines if line.startswith("acl to_private dst ") for value in line.split()[3:]]
+
+
+def networks(value: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """A block, or the blocks of a range first-last."""
+    if "-" not in value:
+        return [ipaddress.ip_network(value)]
+    first, last = value.split("-")
+    return list(ipaddress.summarize_address_range(ipaddress.ip_address(first), ipaddress.ip_address(last)))
+
+
 class AllowlistTests(unittest.TestCase):
     def setUp(self) -> None:
         self.scratch = Scratch()
@@ -312,12 +326,7 @@ class AllowlistTests(unittest.TestCase):
         # A DNS64 resolver answers an IPv4-only host with 64:ff9b::<IPv4>
         # beside its A record: only the private ranges' embeddings may be
         # refused, or every IPv4-only host would be.
-        values = [
-            ipaddress.ip_network(value)
-            for line in (SOURCE_ROOT / SQUID_CONF).read_text().splitlines()
-            if line.startswith("acl to_private dst ")
-            for value in line.split()[3:]
-        ]
+        values = [network for value in private_values() for network in networks(value)]
         well_known = ipaddress.ip_network("64:ff9b::/96")
         embedded = [
             ipaddress.ip_network((int(well_known.network_address) + int(v.network_address), 96 + v.prefixlen))
@@ -325,19 +334,13 @@ class AllowlistTests(unittest.TestCase):
             if v.version == 4
         ]
         self.assertEqual([v for v in values if v.version == 6 and v.subnet_of(well_known)], embedded)
-        self.assertIn(ipaddress.ip_network("64:ff9b:1::/48"), values)
 
     def test_no_ipv6_address_outside_the_public_block_is_accepted(self) -> None:
         # Among them the forms that hold an IPv4 address: compatible,
         # translated, Teredo, and 6to4, each here with 10.9.9.9.
-        ranges = [
-            ipaddress.ip_network(value)
-            for line in (SOURCE_ROOT / SQUID_CONF).read_text().splitlines()
-            if line.startswith("acl to_private dst ")
-            for value in line.split()[3:]
-            if ":" in value
-        ]
-        refused = "::1 ::a09:909 ::ffff:0:a09:909 2001:0:a09:909::1 2002:a09:909::1 100::1 4000::1 5f00::1 fc00::1"
+        ranges = [network for value in private_values() if ":" in value for network in networks(value)]
+        refused = "::1 ::a09:909 ::ffff:0:a09:909 1::1 64:ff9a::1 64:ff9b:1::1 64:ff9b:2::1 ff::1"
+        refused += " 2001:0:a09:909::1 2002:a09:909::1 100::1 4000::1 5f00::1 fc00::1"
         for address in f"{refused} fe80::1 fec0::1 ff02::1 2001:2::1 2001:db8::1 3fff::1".split():
             self.assertTrue(any(ipaddress.ip_address(address) in network for network in ranges), address)
         # Squid keeps IPv4 values mapped, so a range over them refuses every host.
