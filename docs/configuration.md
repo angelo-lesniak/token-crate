@@ -63,7 +63,10 @@ disk; `LLM_AMD_BACKEND=vulkan` avoids it.
 
 On `amd`, `up` refuses a host with several AMD GPUs. An integrated GPU can
 be too slow for agent work: through Vulkan, a Radeon 610M runs the
-Qwen3.8-27B Q4 weights at about 2 tokens/s.
+Qwen3.8-27B Q4 weights at about 2 tokens/s. On that GPU,
+the first answer after a model loads is sometimes garbage or an error: about
+one in six from gpt-oss-20b, one in thirty from the judge service. Later
+answers rarely are, and no llama.cpp setting we tried prevents it.
 
 ## Ports
 

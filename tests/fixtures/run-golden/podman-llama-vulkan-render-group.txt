@@ -30,7 +30,6 @@ run
 --env LLAMA_ARG_CORS_ORIGINS=localhost
 --env HOME=/tmp
 --env LLAMA_CACHE=/tmp/llama-cache
---env GGML_VK_DISABLE_FUSION=1
 --label 'io.tokencrate.config-sha256=<DIGEST>'
 --label 'io.tokencrate.ui-config-sha256=<DIGEST>'
 --label 'io.tokencrate.chat-templates-sha256=<DIGEST>'

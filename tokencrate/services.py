@@ -265,13 +265,6 @@ def _model_server(
             ("NVIDIA_TF32_OVERRIDE", "0"),
             ("CUDA_CACHE_PATH", "/tmp/cuda-cache"),
         )
-    elif device.backend == "vulkan":
-        # With the Vulkan backend's operator fusion, llama.cpp b13709 on a
-        # Radeon 610M computes something else each time: gpt-oss-20b garbled
-        # about 1 answer in 35, and the judge gave about 1 in 75 a wildly
-        # wrong rating. Without it every request but the first after a start
-        # repeats exactly, at the same speed.
-        environment = (("GGML_VK_DISABLE_FUSION", "1"),)
     pids_limit = settings.get("LLM_PIDS_LIMIT")
     if not re.fullmatch("[1-9][0-9]*", pids_limit):
         raise TokenCrateError(f"LLM_PIDS_LIMIT must be a number of processes, 1 or more, not {pids_limit!r}")
