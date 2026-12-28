@@ -1,0 +1,11 @@
+schema = 1
+description = "GitHub over HTTPS: clones, the API, releases, and raw files"
+class = "full"
+hosts = [
+  "github.com",
+  "api.github.com",
+  "codeload.github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "raw.githubusercontent.com",
+]

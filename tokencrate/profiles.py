@@ -3,9 +3,8 @@
 Inputs are the TOML files under config/profiles and config/weights. Outputs
 are build/models.ini, the preset file llama-server reads in router mode (a
 `[*]` section of shared keys and one section per loadable profile, keyed by
-the long flag names without dashes), and the agent model lists under
-build/agents (pi/models.json and omp/models.yml, both JSON text; oh-my-pi
-reads JSON as YAML). The pi list is also what the wrapper reads back for the
+the long flag names without dashes), and pi's model list,
+build/agents/pi/models.json, which the wrapper also reads back for the
 loadable profiles and their slots; models.ini is output only. The
 renderer owns the keys that tie a profile to the
 container layout (model paths, chat template, context, slots) and the ones
@@ -19,8 +18,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import TokenCrateError, models
-from .agentmodels import AGENT_THINKING_LEVELS, omp_models, pi_models_json
+from . import TokenCrateError, models, warn
+from .agentmodels import AGENT_THINKING_LEVELS, pi_models_json
 from .files import write_atomic
 from .names import PROFILE_NAME_RE, load_catalog, read_toml
 from .names import description as read_description
@@ -58,6 +57,10 @@ SPEC_TYPES = ("none", "draft-mtp")
 # The typed [server] keys: integers with their minimum, booleans, choices; the
 # effort, list, and table keys (reasoning_effort, reasoning_efforts, extra) are
 # validated in read_profile.
+# llama-server reads its integers as C ints.
+INT_MAX = 2**31 - 1
+# And its sampling numbers as C floats.
+FLOAT_MAX = 3.4e38
 INT_KEYS = {
     "ctx_size": 1024,
     "n_predict": -1,
@@ -155,6 +158,8 @@ def expect_int(table: dict, key: str, context: str, *, minimum: int | None = Non
         raise TokenCrateError(f"{context}: {key} must be an integer")
     if minimum is not None and value < minimum:
         raise TokenCrateError(f"{context}: {key} must be at least {minimum}")
+    if abs(value) > INT_MAX:
+        raise TokenCrateError(f"{context}: {key} must be between -{INT_MAX} and {INT_MAX}")
     return value
 
 
@@ -162,7 +167,7 @@ def expect_number(table: dict, key: str, context: str) -> float | None:
     if key not in table:
         return None
     value = table[key]
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not abs(value) <= FLOAT_MAX:
         raise TokenCrateError(f"{context}: {key} must be a number")
     return value
 
@@ -239,13 +244,14 @@ def read_profile(path: Path, weights_catalog: dict) -> Profile:
         raise TokenCrateError(f"{context}: [server.extra] must be a table of llama-server options")
     for key, value in extra.items():
         if key not in EXTRA_KEYS:
-            raise TokenCrateError(
-                f"{context}: [server.extra] cannot set {key}; the renderer passes through {', '.join(EXTRA_KEYS)}"
-            )
+            raise TokenCrateError(f"{context}: [server.extra] cannot set {key}; it takes only {', '.join(EXTRA_KEYS)}")
         if not isinstance(value, (str, int, float, bool)):
             raise TokenCrateError(f"{context}: [server.extra] {key} must be a string, number, or boolean")
     for key in SAMPLING_KEYS:
         expect_number(sampling, key, context)
+    if isinstance(sampling.get("top_k"), float) and sampling["top_k"].is_integer():
+        sampling["top_k"] = int(sampling["top_k"])
+    expect_int(sampling, "top_k", context)
     expect_int(requires, "vram_gib", context, minimum=1)
     expect_int(requires, "ram_gib", context, minimum=1)
 
@@ -390,7 +396,7 @@ class Configuration:
             raise TokenCrateError(f"unknown profile: {name} (run: bash bin/tokencrate profiles list)")
         wait = build_wait(self.weights_catalog[found.weights], self.pinned_build)
         if wait:
-            raise TokenCrateError(f"profile {name} {wait}; bash bin/tokencrate profiles list shows the loadable ones")
+            raise TokenCrateError(f"profile {name} {wait}; bash bin/tokencrate profiles list shows the others")
         return found
 
 
@@ -421,6 +427,20 @@ def missing_files(files, models_root: Path | None) -> list[str]:
         for model_file in files
         if not (models_root / Path(*PurePosixPath(model_file.destination).parts)).is_file()
     ]
+
+
+def warn_outdated(files, models_root: Path) -> None:
+    """Name each present file of another version than its manifest pins,
+    from pairs of a weights name and a file; the old file is served on."""
+    by_destination = {model_file.destination: (weights, model_file) for weights, model_file in files}
+    for weights, model_file in by_destination.values():
+        path = models_root / model_file.destination
+        if models.is_outdated(path, model_file):
+            warn(
+                f"{path} is not the pinned version; it is still served. To update, move it "
+                f"aside, run: bash bin/tokencrate weights fetch {weights} ({model_file.size / 1_000_000_000:.1f} GB), "
+                "then down and up"
+            )
 
 
 def build_config(rendered: list[RenderedProfile], weights_catalog: dict, default_profile: str) -> str:
@@ -462,15 +482,13 @@ def agent_models(rendered: list[RenderedProfile]) -> list[dict]:
 
 
 def evaluate(configuration: Configuration, default_profile: str, models_root: Path | None) -> tuple[list, str]:
-    """Judge every profile, print one line each, and build the text of
-    models.ini, which is where a value the router would truncate is
-    refused; the caller decides whether to write it.
+    """Judge every profile and build the text of models.ini, which is where
+    a value the router would truncate is refused; the caller decides whether
+    to write it.
 
     A profile whose weights need a newer llama.cpp build than the pinned
-    one is reported as waiting and is not loadable. With a models_root, a
-    profile whose model files are missing below it is reported as skipped;
-    without one, no file is looked at and every other profile counts as
-    loadable."""
+    one is not loadable. With a models_root, neither is a profile whose model
+    files are missing below it; without one, no file is looked at."""
     weights_catalog, profiles = configuration.weights_catalog, configuration.profiles
     pinned_build = configuration.pinned_build
     if default_profile:
@@ -480,14 +498,6 @@ def evaluate(configuration: Configuration, default_profile: str, models_root: Pa
         wait = build_wait(weights_catalog[profile.weights], pinned_build)
         missing = [] if wait else missing_files(profile_files(profile, weights_catalog[profile.weights]), models_root)
         rendered.append(RenderedProfile(profile, not (wait or missing), missing, wait))
-    for item in rendered:
-        if item.wait:
-            state = item.wait
-        elif item.loadable:
-            state = "valid" if models_root is None else "loadable"
-        else:
-            state = f"skipped (missing {', '.join(item.missing)})"
-        print(f"{item.profile.name}: {state}")
     return rendered, build_config(rendered, weights_catalog, default_profile)
 
 
@@ -495,6 +505,8 @@ def validate(configuration: Configuration, *, default_profile: str) -> list[Rend
     """Judge the configuration and write nothing; model files are not looked
     at, so this needs no storage."""
     rendered, _ = evaluate(configuration, default_profile, None)
+    for item in rendered:
+        print(f"{item.profile.name}: {item.wait or 'valid'}")
     print(f"Validated {len(rendered)} profile(s) against {len(configuration.weights_catalog)} weights manifest(s).")
     return rendered
 
@@ -502,24 +514,36 @@ def validate(configuration: Configuration, *, default_profile: str) -> list[Rend
 def render(
     configuration: Configuration, *, output_dir: Path, models_root: Path, default_profile: str
 ) -> list[RenderedProfile]:
-    """Write models.ini and the two agent model lists for every
-    profile whose model files are present below models_root."""
+    """Write models.ini and pi's model list for every profile whose
+    model files are present below models_root, and name those profiles and
+    their outdated files."""
     rendered, config = evaluate(configuration, default_profile, models_root)
     models_list = agent_models(rendered)
     write_atomic(output_dir / CONFIG_FILE_NAME, config)
     write_atomic(output_dir / PI_MODEL_LIST, json.dumps(pi_models_json(models_list), indent=2) + "\n")
-    # oh-my-pi looks for models.yml; JSON is valid YAML, so the name stays.
-    write_atomic(output_dir / "agents" / "omp" / "models.yml", json.dumps(omp_models(models_list), indent=2) + "\n")
-    loadable = sum(1 for item in rendered if item.loadable)
-    print(f"Rendered {loadable} of {len(rendered)} profile(s) into {output_dir}.")
+    loadable = [item.profile.name for item in rendered if item.loadable]
+    print(f"Profiles that can load: {', '.join(loadable) or 'none'}.")
+    if others := len(rendered) - len(loadable):
+        print(
+            f"{others} more wait for a download of their weights or a newer llama.cpp build "
+            "(bash bin/tokencrate profiles list)."
+        )
+    warn_outdated(
+        (
+            (item.profile.weights, model_file)
+            for item in rendered
+            if item.loadable
+            for model_file in profile_files(item.profile, configuration.weights_catalog[item.profile.weights])
+        ),
+        models_root,
+    )
     return rendered
 
 
 def render_without_models(output_dir: Path) -> None:
     """pi's model list with no provider, for LLM_MODEL_SERVER=false: no
-    `tokencrate` entry names http://llama:8080, a name that a session with
-    a route out would look up off the machine. It is a file of its own, so
-    the local list stays what `up` rendered."""
+    `tokencrate` entry offers a model that nothing serves. It is a file of
+    its own, so the local list stays what `up` rendered."""
     write_atomic(output_dir / PI_CLOUD_ONLY_LIST, json.dumps({"providers": {}}) + "\n")
 
 

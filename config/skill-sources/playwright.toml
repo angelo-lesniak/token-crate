@@ -1,12 +1,12 @@
 schema = 1
 description = "The playwright-cli skill from microsoft/playwright (Apache-2.0), for the browser feature"
 repository = "https://github.com/microsoft/playwright"
-commit = "bbd948344ea9a60bf1e6f125c02ca99b2b51593b"
+commit = "4222ebe7f99e30789ee65f29b14ac9f29f7ff9bd"
 license = "Apache-2.0"
 
-# Pinned at tag v1.65.1, the Playwright version of PLAYWRIGHT_VERSION in
+# Pinned at tag v1.66.1, the Playwright version of PLAYWRIGHT_VERSION in
 # pins.env and the browser feature's lockfile: the skill is the copy
-# playwright-core 1.65.1 ships, so it documents the installed CLI. Move
+# playwright-core 1.66.1 ships, so it documents the installed CLI. Move
 # it with that pin to the commit of the new tag:
 #   git ls-remote https://github.com/microsoft/playwright refs/tags/v<version>
 # and recompute the digest as CONTRIBUTING.md describes.
@@ -14,4 +14,4 @@ license = "Apache-2.0"
 [[skill]]
 name = "playwright-cli"
 path = "packages/playwright-core/src/tools/skills/playwright-cli"
-sha256 = "2b5afd969c13f9bd6fa31e4099717d9f1213687c2a7364718de3b7f50e618bca"
+sha256 = "8baca437aa9fb154d5fb8b03eb92cb602f7049c066ae5d6252ea8733d59cc731"

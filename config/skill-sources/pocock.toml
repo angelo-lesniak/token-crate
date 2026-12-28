@@ -1,10 +1,10 @@
 schema = 1
 description = "Seventeen engineering and productivity skills from mattpocock/skills (MIT)"
 repository = "https://github.com/mattpocock/skills"
-commit = "bbadaa631c37af594e5a05c9cefacd9956136b18"
+commit = "688f28b1fffc493a91d0d92f4a41ec1a8a853194"
 license = "MIT"
 
-# Pinned at main, 2026-11-28. Refresh with:
+# Pinned at main, 2026-12-23. Refresh with:
 #   bash bin/tokencrate skills status pocock
 # and recompute the digests for a new commit as CONTRIBUTING.md describes.
 #
@@ -15,13 +15,13 @@ license = "MIT"
 [[skill]]
 name = "tdd"
 path = "skills/engineering/tdd"
-sha256 = "e20fe3d4c8d4a4a4ef8cac87a58495875a762f56d083fb6f37b0704d96e25037"
+sha256 = "6daf30b3b32af0e7981616063f9762a1cd914f654f197b0ea1cb90a1291edf10"
 requires = ["codebase-design"]
 
 [[skill]]
 name = "code-review"
 path = "skills/engineering/code-review"
-sha256 = "238274d26268d63882a8ea12e3ec440b5ec19140592556f0b8c85a9502a7ea9b"
+sha256 = "61304f460d28cb6ad1db450d7eba7d7011a43c8a7c981be86fdcaf39d035ab51"
 requires = ["setup-matt-pocock-skills"]
 
 [[skill]]
@@ -32,7 +32,7 @@ sha256 = "c010735d689e2a7c315f69335a74ff9464a5320a34179198806bb2b59efad63c"
 [[skill]]
 name = "implement"
 path = "skills/engineering/implement"
-sha256 = "a9edfd1d30a747bd3b05938334a2871a4c3a49642610f0dedfe604f7133d4478"
+sha256 = "096dcc2e598cc3078f3b90191345042495b1334e5d5be3382b813bf87d75e685"
 
 [[skill]]
 name = "research"
@@ -54,13 +54,13 @@ requires = ["setup-matt-pocock-skills"]
 [[skill]]
 name = "wayfinder"
 path = "skills/engineering/wayfinder"
-sha256 = "751596ec54f35a7f5c57d684f40f07cb4476e8ef12759f29dc3fe193b143ca8b"
+sha256 = "98f21e3b04c97684ce4fca1f73dcda9a6c83cec4d51017b6fc5eda03eeb6989f"
 requires = ["grilling", "domain-modeling", "prototype", "research", "setup-matt-pocock-skills"]
 
 [[skill]]
 name = "domain-modeling"
 path = "skills/engineering/domain-modeling"
-sha256 = "11344df85955eb80b55113adb71aab3bbfc41a7e07a5eb46d8abf2a7a2ee32b2"
+sha256 = "86cd5f9df0720698d7f7c2ec1bb0e2f0a6039f54db59220c5bcc81ba55e7c11c"
 
 [[skill]]
 name = "codebase-design"
@@ -70,18 +70,18 @@ sha256 = "c630c423797e30c40fb552cb46eec03c0551de9a9350ec31db8e3ea635c03660"
 [[skill]]
 name = "improve-codebase-architecture"
 path = "skills/engineering/improve-codebase-architecture"
-sha256 = "c16bd7629780da17d40d0bfb1844c259c828aef8cbc1c3366664857b3225471c"
+sha256 = "171540d47a4036498ba4dac40b2e3a7de8f95f4a85b1debe6ec7db5b992c8488"
 requires = ["grilling", "domain-modeling", "codebase-design"]
 
 [[skill]]
 name = "prototype"
 path = "skills/engineering/prototype"
-sha256 = "ac55c2593bb78f57e5b8c4c895e004df3480dd49ab3f7e74428af5f790093e5c"
+sha256 = "90d93309d3e6cd5ed1865b0811c0350e8c8bfea03980673ec4f4d05a33f12506"
 
 [[skill]]
 name = "setup-matt-pocock-skills"
 path = "skills/engineering/setup-matt-pocock-skills"
-sha256 = "8288adab71b9d784441754fc59c273ac2e367973ff4e49a54207288a3da2ba81"
+sha256 = "f79923f422adcd821267e72391887f8276770d383d44192c7665d6638c6e215e"
 
 [[skill]]
 name = "writing-for-agents"
@@ -97,9 +97,9 @@ requires = ["grilling"]
 [[skill]]
 name = "grilling"
 path = "skills/productivity/grilling"
-sha256 = "6ccb8d69e69a7ae699c228f8304f1fc27befba9cbf602b8d08a4df7734b16e6c"
+sha256 = "20ddb4ae1628dc5280cde5f97ba6e3cd09a4218ba91e2854c12b2bf9d4f5c174"
 
 [[skill]]
 name = "handoff"
 path = "skills/productivity/handoff"
-sha256 = "502f43b98c6571f224fb52be2dbe64c6ec67485e41e623545044d1a760dd3743"
+sha256 = "6996eb05be91aebec9d3617de0eb50c498fc61d3ed5ea1511eec15c83f11a97f"

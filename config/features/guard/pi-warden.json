@@ -4,5 +4,5 @@
   "prefs": { "enabled": false },
   "stuck": { "inlineFeedback": false },
   "context": { "mask": { "enabled": false } },
-  "taint": { "allowHosts": ["llama", "judge", "hindsight"] }
+  "taint": { "allowHosts": ["llama", "judge"] }
 }

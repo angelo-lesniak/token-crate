@@ -91,14 +91,27 @@ def read_stamp(path: Path) -> dict | None:
         return None
 
 
-def write_stamp(path: Path, sha256: str) -> None:
-    """Record the verified file beside it; a library that cannot be written is hashed again next time."""
+def write_stamp(path: Path, path_stat: os.stat_result, sha256: str) -> None:
+    """Record the verified file beside it, as it was before it was hashed: a
+    file that replaced it since then is hashed again. So is one in a library
+    that cannot be written."""
     with contextlib.suppress(OSError):
-        write_atomic(stamp_path(path), json.dumps(stamp_of(path.stat(), sha256)), mode=0o600)
+        write_atomic(stamp_path(path), json.dumps(stamp_of(path_stat, sha256)), mode=0o600)
 
 
 def is_stamped(path: Path, path_stat: os.stat_result, expected: ModelFile) -> bool:
     return read_stamp(path) == stamp_of(path_stat, expected.sha256)
+
+
+def is_outdated(path: Path, expected: ModelFile) -> bool:
+    """Whether a present file is visibly not the pinned one: by its size, or
+    by the checksum in its stamp, which counts only while it describes this
+    file. Nothing is hashed, so equal size without a stamp says nothing."""
+    path_stat = path.stat()
+    if path_stat.st_size != expected.size:
+        return True
+    stamp, pinned = read_stamp(path), stamp_of(path_stat, expected.sha256)
+    return isinstance(stamp, dict) and stamp != pinned and stamp | {"sha256": expected.sha256} == pinned
 
 
 def file_state(path: Path, expected: ModelFile, *, verify: bool = False) -> str:
@@ -122,7 +135,7 @@ def file_state(path: Path, expected: ModelFile, *, verify: bool = False) -> str:
     if verify or not is_stamped(path, path_stat, expected):
         if sha256_file(path) != expected.sha256:
             return "wrong checksum"
-        write_stamp(path, expected.sha256)
+        write_stamp(path, path_stat, expected.sha256)
     return "ready"
 
 
@@ -142,28 +155,19 @@ def announce_hashing(located: list[tuple[Path, ModelFile]], verify: bool = False
 
 
 def prepare_staging_directory(path: Path) -> None:
-    current_uid = os.getuid() if hasattr(os, "getuid") else None
     if os.path.lexists(path):
-        path_stat = path.lstat()
-        if not stat.S_ISDIR(path_stat.st_mode) or path.is_symlink():
+        if not stat.S_ISDIR(path.lstat().st_mode):
             raise TokenCrateError(f"refusing unsafe staging path: {path}")
-        if current_uid is not None and path_stat.st_uid != current_uid:
-            raise TokenCrateError(f"staging path is owned by another user: {path}")
     else:
         path.mkdir(mode=0o700)
-    path.chmod(0o700)
 
     for directory, directory_names, file_names in os.walk(path, followlinks=False):
         for name in directory_names + file_names:
             entry = Path(directory) / name
-            entry_stat = entry.lstat()
-            if stat.S_ISLNK(entry_stat.st_mode):
+            entry_mode = entry.lstat().st_mode
+            if stat.S_ISLNK(entry_mode):
                 raise TokenCrateError(f"refusing symlink inside resumable staging: {entry}")
-            if current_uid is not None and entry_stat.st_uid != current_uid:
-                raise TokenCrateError(f"staging entry is owned by another user: {entry}")
-            if stat.S_ISDIR(entry_stat.st_mode):
-                entry.chmod(0o700)
-            elif not stat.S_ISREG(entry_stat.st_mode):
+            if not stat.S_ISDIR(entry_mode) and not stat.S_ISREG(entry_mode):
                 raise TokenCrateError(f"refusing unsafe staging entry: {entry}")
 
 

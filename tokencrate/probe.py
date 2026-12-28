@@ -57,6 +57,10 @@ def chat(url: str, model: str, messages: list[dict], **extra) -> dict:
     return response
 
 
+class StreamError(TokenCrateError):
+    """llama-server ended a stream with an error event, after HTTP 200."""
+
+
 def streamed_tool_call(url: str, model: str) -> dict:
     payload = {
         "model": model,
@@ -88,6 +92,8 @@ def streamed_tool_call(url: str, model: str) -> dict:
                 event = json.loads(chunk)
             except json.JSONDecodeError:
                 continue
+            if "error" in event:
+                raise StreamError(f"llama-server ended the stream with an error: {json.dumps(event['error'])[:300]}")
             for choice in event.get("choices", []):
                 delta = choice.get("delta", {})
                 if delta.get("content"):
@@ -178,7 +184,12 @@ def check_completion(smoke: Smoke) -> str:
 
 
 def check_tool_call(smoke: Smoke) -> str:
-    call = streamed_tool_call(smoke.url, smoke.model)
+    # pi tries again too when llama-server cannot parse the model's call
+    # (config/agents/pi/retry.js).
+    try:
+        call = streamed_tool_call(smoke.url, smoke.model)
+    except StreamError:
+        call = streamed_tool_call(smoke.url, smoke.model)
     if call["name"] != "get_weather":
         raise TokenCrateError(
             f"no get_weather tool call in the stream (name={call['name']!r}, content={call['content'][:120]!r})"

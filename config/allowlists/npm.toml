@@ -1,0 +1,6 @@
+schema = 1
+description = "npm packages for npm, npx, and pnpm"
+class = "uploads"
+# Tarballs come from the registry host itself, which also takes `npm
+# publish` with a token.
+hosts = ["registry.npmjs.org"]

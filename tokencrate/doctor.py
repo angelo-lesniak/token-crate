@@ -16,20 +16,23 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import TokenCrateError, devices, features, skills
+from . import TokenCrateError, allowlists, devices, features, keyfiles, legacy, skills
+from .containers import ROLE_LABEL
 from .engine import (
-    COMPOSE_PLUGIN_DROPS_CDI,
-    INSTALL_PODMAN_COMPOSE,
     NO_USABLE_ENGINE,
-    SERVICE_LABEL,
     Engine,
     EngineFacts,
     Selection,
+    docker_version,
+    exposed_ports,
+    label,
     loopback_bind_error,
+    major_version,
     publishes,
     requested_engine,
     run_tool,
     select,
+    state_of,
     tool_output,
     unsupported_engine,
 )
@@ -37,25 +40,14 @@ from .env import CLOUD_ONLY_HINT, HostPath, Settings
 from .names import NAME_RE, parse_list
 from .runtime import JUDGE_MEMORY_GIB
 
-DEFAULT_GPU_DEVICE = "nvidia.com/gpu=all"
 # What the driver's reserve and a desktop take of an idle card, rounded up:
 # 1.2 to 1.6 GiB on the RTX 5090.
 IDLE_GPU_MIB = 2048
-# Gateway mode `isolated` (compose/docker.yaml) keeps host services off the
-# internal networks; older Engines cannot create such a network.
-DOCKER_MIN_MAJOR = 28
-# The oldest Podman every record in docs/validation.md was measured on
-# (netavark 2), so an older one is a warning, not a failure: neither
-# Podman nor Docker documents what `internal` means for traffic from another
-# network, so no version implies that a session holding a second network
-# cannot reach an internal peer. `smoke --agent <pi|omp> --egress` is what
-# proves that on a given host.
+# The oldest engines the records in docs/validation.md were measured on; an
+# older one is a warning.
+DOCKER_MIN_MAJOR = 29
 PODMAN_MIN_MAJOR = 6
 PODMAN_CDI_BROKEN = "6.2.0"
-# The memory server's embedded PostgreSQL refuses to initialise as a user
-# its image's passwd lacks, and the image names one (UID 1000). Podman adds
-# the caller to the container's passwd; Docker does not.
-MEMORY_SERVER_UID = 1000
 # Where nvidia-ctk writes CDI specifications; a spec names the driver's libcuda.
 CDI_DIRECTORIES = ("/etc/cdi", "/var/run/cdi")
 LIBCUDA_RE = re.compile(r"libcuda\.so\.([0-9]+\.[0-9.]+)")
@@ -63,6 +55,8 @@ CDI_GENERATE = "sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml"
 CDI_NOTE = (
     "       CDI checks read configuration only; the first up and bash bin/tokencrate smoke prove device resolution."
 )
+# How the findings name the model services.
+SERVICES = {"llama": "model server", "judge": "judge service"}
 # llama.cpp's default thread count (cpu_get_num_math) is the number of
 # physical cores.
 CPU_NOTE = (
@@ -72,16 +66,25 @@ CPU_NOTE = (
 UNVERIFIED_ROCM = (
     "ROCm is unverified on AMD cards: no validation run has used it (docs/validation.md#known-gaps lists the gap)"
 )
+# selinuxfs holds 1 in enforcing mode and 0 in permissive mode; the file is
+# absent when SELinux is disabled or not built in.
+SELINUX_ENFORCE = Path("/sys/fs/selinux/enforce")
+SELINUX_UNTESTED = (
+    "SELinux is enforcing: no test has run on such a host; TokenCrate turns SELinux separation off for its containers"
+)
 NVIDIA_SMI_QUERY = [
     "nvidia-smi",
     "--query-gpu=driver_version,memory.total,memory.free,name",
     "--format=csv,noheader,nounits",
 ]
+# A CDI device that is one whole GPU, by what nvidia-smi --id takes too.
+CDI_GPU_RE = re.compile(r"nvidia\.com/gpu=([0-9]+|GPU-[0-9a-f-]+)")
 
 
 @dataclass
 class NvidiaFacts:
-    """nvidia-smi's answer for the first GPU; memory is None when not numeric."""
+    """nvidia-smi's answer for the GPU that GPU_DEVICE names, the first one
+    when it names no single GPU; memory is None when not numeric."""
 
     driver_version: str
     total_mib: int | None
@@ -132,6 +135,7 @@ class HostFacts:
 
     git_present: bool = False
     uname: str = ""
+    selinux_enforcing: bool = False
     engine: EngineFacts | None = None
     # Present engines when none is usable, reported one block each.
     candidates: list[EngineFacts] = field(default_factory=list)
@@ -149,15 +153,16 @@ class HostFacts:
     ram_available_kb: int | None = None
     storage: list[StorageFact] = field(default_factory=list)
     set_problems: list[SetProblem] = field(default_factory=list)
+    # Why the allowlists, or a feature's `egress` key, do not load.
+    allowlist_problem: str = ""
+    # The key files a start refuses for their mode (`keyfiles.mode_problem`).
+    key_file_problems: list[str] = field(default_factory=list)
     port: str = "4207"
     port_in_use: bool = False
     own_container_holds_port: bool = False
     # This project's llama or judge container runs, so part of the free
     # memory is the stack's own and the free-memory checks do not apply.
     own_model_service_running: bool = False
-    # LLM_MEMORY_SERVER, and the calling user the containers run as.
-    memory_server: bool = False
-    uid: int = MEMORY_SERVER_UID
     # LLM_JUDGE_SERVER: the judge service's memory counts on its device.
     judge_server: bool = False
     # LLM_MODEL_SERVER: false runs no llama service, so its device and
@@ -219,6 +224,15 @@ def cdi_spec_driver(directories: tuple[str, ...] = CDI_DIRECTORIES) -> str | Non
     return None
 
 
+def selinux_enforcing(path: Path = SELINUX_ENFORCE) -> bool:
+    """Whether SELinux is in enforcing mode, read from selinuxfs, so no
+    `getenforce` is needed; a missing or unreadable file counts as not."""
+    try:
+        return path.read_text(encoding="ascii").strip() == "1"
+    except (OSError, ValueError):
+        return False
+
+
 def _meminfo_kb(key: str) -> int | None:
     try:
         for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
@@ -230,7 +244,7 @@ def _meminfo_kb(key: str) -> int | None:
 
 
 def _amd_facts(settings: Settings) -> AmdFacts:
-    """The AMD GPU as `up` finds it (engine.model_files), with what doctor
+    """The AMD GPU as `up` finds it (devices.model_device), with what doctor
     reports of it; the refusal `up` would raise is kept as the problem."""
     who = " and ".join(
         f"{key}=amd"
@@ -307,18 +321,32 @@ def _set_problems(settings: Settings) -> list[SetProblem]:
     return problems
 
 
-def _running_containers(engine: EngineFacts | None, settings: Settings) -> list[dict]:
-    """This project's running containers, or none when the engine cannot list them."""
+def _allowlist_problem(settings: Settings) -> str:
+    try:
+        allowlists.check(settings.root)
+    except TokenCrateError as error:
+        return str(error)
+    return ""
+
+
+def _key_file_problems(settings: Settings) -> list[str]:
+    files = (("the cloud keys file", settings.cloud_keys_file), ("the Git tokens file", settings.git_tokens_file))
+    return [problem for label, path in files if (problem := keyfiles.mode_problem(path, label))]
+
+
+def _model_containers(engine: EngineFacts | None, settings: Settings) -> list[tuple[str, dict]]:
+    """The running model services of this project and the publishers of
+    their ports, each with its role, the services of an older TokenCrate,
+    which `up` replaces, among them; none when the engine cannot list them."""
     if engine is None or not engine.reachable:
         return []
+    listing = Engine(engine.name, settings)
     try:
-        return Engine(engine.name, settings).containers(all_states=False)
+        ours = [(label(item, ROLE_LABEL), item) for item in listing.containers(all_states=False)]
+        found = ours + legacy.by_role(listing)
     except (TokenCrateError, OSError):
         return []
-
-
-def _service(container: dict) -> str:
-    return (container["Config"].get("Labels") or {}).get(SERVICE_LABEL, "")
+    return [(role, item) for role, item in found if state_of(item) == "running"]
 
 
 def gather(settings: Settings) -> HostFacts:
@@ -327,13 +355,16 @@ def gather(settings: Settings) -> HostFacts:
     the first usable one. What `detect` refuses on, this records, so the
     two cannot disagree. The NVIDIA probes run only when a model service
     runs on nvidia, the AMD ones only when one runs on amd."""
-    env = settings.subprocess_env()
+    env = settings.environ
     path = env.get("PATH")
     selection = select(env, requested_engine(settings))
-    running = _running_containers(selection.chosen, settings)
+    if selection.chosen and selection.chosen.name == "docker" and selection.chosen.reachable:
+        selection.chosen.server_version = docker_version(env)
+    running = _model_containers(selection.chosen, settings)
     facts = HostFacts(
         git_present=shutil.which("git", path=path) is not None,
         uname=(tool_output(["uname", "-sm"], env) or "").strip(),
+        selinux_enforcing=selinux_enforcing(),
         engine=selection.chosen,
         candidates=list(selection.candidates),
         unsupported_engine=selection.unsupported or None,
@@ -341,17 +372,21 @@ def gather(settings: Settings) -> HostFacts:
         ram_available_kb=_meminfo_kb("MemAvailable"),
         storage=_storage_facts(settings),
         set_problems=_set_problems(settings),
+        allowlist_problem=_allowlist_problem(settings),
+        key_file_problems=_key_file_problems(settings),
         port=settings.port,
         port_in_use=bool(loopback_bind_error(settings.port)),
-        own_container_holds_port=any(_service(item) == "llama" and publishes(item, settings.port) for item in running),
-        own_model_service_running=any(_service(item) in ("llama", "judge") for item in running),
-        memory_server=settings.memory_server,
-        uid=os.getuid(),
+        own_container_holds_port=any(
+            role in ("model-publish", "llama") and publishes(item, settings.port) for role, item in running
+        ),
+        own_model_service_running=any(role in ("llama", "judge") for role, _ in running),
         judge_server=settings.judge_server,
         model_server=settings.model_server,
     )
     if settings.uses("nvidia"):
-        gpu_output, facts.nvidia_error = run_tool(NVIDIA_SMI_QUERY, env)
+        named = CDI_GPU_RE.fullmatch(settings.get("GPU_DEVICE"))
+        query = [*NVIDIA_SMI_QUERY, f"--id={named[1]}"] if named else NVIDIA_SMI_QUERY
+        gpu_output, facts.nvidia_error = run_tool(query, env)
         cdi_output = tool_output(["nvidia-ctk", "cdi", "list"], env) or ""
         facts.nvidia = parse_gpu_query(gpu_output) if gpu_output else None
         facts.nvidia_ctk_present = shutil.which("nvidia-ctk", path=path) is not None
@@ -370,8 +405,10 @@ def _check(condition: bool, good: str, bad: str, level: str = "fail") -> Finding
 
 
 def _host_findings(facts: HostFacts) -> list[Finding]:
-    """Warnings: `up` runs the checks and stops on a failure, and it needs
-    neither Git nor the supported platform to start the stack."""
+    """A missing Git and an unsupported platform warn: `up` runs the
+    checks and stops on a failure, and it needs neither to start the
+    stack."""
+    selinux = [Finding("warn", SELINUX_UNTESTED)] if facts.selinux_enforcing else []
     return [
         _check(facts.git_present, "git is available", "git is required by skills fetch", level="warn"),
         _check(
@@ -380,13 +417,13 @@ def _host_findings(facts: HostFacts) -> list[Finding]:
             f"TokenCrate supports Linux on x86-64 (uname reports: {facts.uname})",
             level="warn",
         ),
+        *selinux,
     ]
 
 
 def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
-    """The gate engine.detect applies, one line per finding, plus the Docker
-    Engine minimum that only `doctor` (and `up` through it) enforces, so
-    that `down`, `status`, and `agent` still run on an older Engine."""
+    """The gate engine.detect applies, one line per finding, plus the
+    versions TokenCrate is validated on."""
     name = engine.name
     if not engine.present:
         return [Finding("fail", f"{name} was not found")]
@@ -395,29 +432,27 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
         cause = f": {engine.error}" if engine.error else ""
         return [*findings, Finding("fail", f"{name} engine is not reachable{cause}")]
     findings.append(Finding("ok", f"{name} engine is reachable"))
-    if not engine.provider:
-        return [*findings, Finding("fail", f"{name} has no working Compose provider")]
-    findings.append(Finding("ok", engine.provider))
     if name == "docker":
-        major = _major(engine.server_version)
+        version = engine.server_version or ""
+        if problem := exposed_ports(version):
+            return [*findings, Finding("fail", problem)]
         findings.append(
             _check(
-                major is not None and major >= DOCKER_MIN_MAJOR,
-                f"Docker Engine {engine.server_version} keeps host services off the agents network "
-                f"(gateway mode isolated needs {DOCKER_MIN_MAJOR} or newer)",
-                f"Docker Engine {engine.server_version or 'unknown'} is older than {DOCKER_MIN_MAJOR}; "
-                "the agents network cannot hide the host (compose/docker.yaml needs gateway mode isolated)",
+                major_version(version) >= DOCKER_MIN_MAJOR,
+                f"Docker Engine {version} meets the validated minimum ({DOCKER_MIN_MAJOR})",
+                f"Docker Engine {version} is older than {DOCKER_MIN_MAJOR}, "
+                "which is the oldest version TokenCrate is validated on",
+                level="warn",
             )
         )
         return findings
-    major = _major(engine.version_line.removeprefix("podman version "))
+    major = major_version(engine.version_line.removeprefix("podman version "))
     findings.append(
         _check(
             major is not None and major >= PODMAN_MIN_MAJOR,
             f"Podman {major} meets the validated minimum ({PODMAN_MIN_MAJOR})",
             f"Podman {engine.version_line} is older than {PODMAN_MIN_MAJOR}, "
-            "which is the oldest version TokenCrate is validated on; "
-            "run bash bin/tokencrate smoke --agent pi --egress while a browser UI runs to check the network boundary",
+            "which is the oldest version TokenCrate is validated on",
             level="warn",
         )
     )
@@ -444,23 +479,7 @@ def _engine_findings(engine: EngineFacts, nvidia: bool) -> list[Finding]:
             Finding(
                 "fail",
                 f"Podman {PODMAN_CDI_BROKEN} cannot start a rootless container with an NVIDIA CDI device "
-                "(crun: mount_setattr: Operation not permitted); use Podman 6.1",
-            )
-        )
-    if engine.keeps_cdi:
-        findings.append(Finding("ok", "the Podman compose provider keeps CDI device requests"))
-    elif nvidia:
-        findings.append(
-            Finding(
-                "fail",
-                f"{COMPOSE_PLUGIN_DROPS_CDI}; {INSTALL_PODMAN_COMPOSE}",
-            )
-        )
-    else:
-        findings.append(
-            Finding(
-                "warn",
-                f"{COMPOSE_PLUGIN_DROPS_CDI} (no model service runs on nvidia, so this only matters later)",
+                "(crun: mount_setattr: Operation not permitted); use Podman 6.1 or 6.2.1",
             )
         )
     return findings
@@ -478,17 +497,12 @@ def _engine_selection_findings(facts: HostFacts, nvidia: bool) -> list[Finding]:
     return _engine_findings(engine, nvidia)
 
 
-def _major(version: str) -> int | None:
-    major = version.partition(".")[0]
-    return int(major) if re.fullmatch(r"[0-9]+", major) else None
-
-
 def _requirement(profile_gib: int | None, judge_gib: int, detail: str = "") -> str:
     """What a memory pool must hold, as the findings word it."""
     if profile_gib is None:
-        return f"the judge server's {judge_gib} GiB"
+        return f"the judge service's {judge_gib} GiB"
     text = f"the profile requirement of {profile_gib} GiB{detail}"
-    return text + (f" plus {judge_gib} GiB for the judge server" if judge_gib else "")
+    return text + (f" plus {judge_gib} GiB for the judge service" if judge_gib else "")
 
 
 def _card_findings(
@@ -533,20 +547,22 @@ def _card_findings(
 
 
 def _gpu_findings(
-    facts: HostFacts, min_driver_major: int, required_vram_gib: int | None, judge_vram_gib: int
+    facts: HostFacts, min_driver_major: int, required_vram_gib: int | None, judge_vram_gib: int, settings: str
 ) -> list[Finding]:
-    """The NVIDIA GPU, and its memory (`_card_findings`)."""
+    """The NVIDIA GPU, and its memory (`_card_findings`). `settings` are the
+    ones that ask for it."""
     gpu = facts.nvidia
     if gpu is None:
         cause = f": {facts.nvidia_error}" if facts.nvidia_error else ""
         return [
             Finding(
                 "fail",
-                f"nvidia-smi found no NVIDIA GPU{cause}; the supported GPU path is unavailable; {CLOUD_ONLY_HINT}",
+                f"nvidia-smi found no NVIDIA GPU{cause}; to use an AMD GPU or the CPU, set {settings} to amd or cpu; "
+                f"{CLOUD_ONLY_HINT}",
             )
         ]
     memory = f"{gpu.total_mib} MiB" if gpu.total_mib is not None else "memory unknown"
-    major = _major(gpu.driver_version)
+    major = major_version(gpu.driver_version)
     findings = [
         Finding("ok", f"NVIDIA GPU: {gpu.name}, driver {gpu.driver_version}, {memory}"),
         _check(
@@ -653,7 +669,7 @@ def _ram_findings(
     available = facts.ram_available_kb
     if taken and available is not None and available < taken * 1048576 and not facts.own_model_service_running:
         adding = {"llama": vram_in_ram, "judge": judge_gib}
-        services = [f"{service} on {device}" for service, device in running.items() if adding[service]]
+        services = [f"the {SERVICES[service]} on {device}" for service, device in running.items() if adding[service]]
         findings.append(
             Finding(
                 "warn",
@@ -707,21 +723,14 @@ def _storage_findings(facts: HostFacts) -> list[Finding]:
 
 def _setting_findings(facts: HostFacts) -> list[Finding]:
     """Warnings: the stack starts without features or skills; the first
-    agent start refuses a name it cannot find."""
-    return [Finding("warn", f"{problem.setting} {problem.message}") for problem in facts.set_problems]
-
-
-def _memory_server_findings(facts: HostFacts) -> list[Finding]:
-    if not facts.memory_server or facts.engine is None or facts.engine.name != "docker":
-        return []
-    return [
-        _check(
-            facts.uid == MEMORY_SERVER_UID,
-            f"the memory server runs as your user (UID {MEMORY_SERVER_UID}) on Docker",
-            f"LLM_MEMORY_SERVER=true needs UID {MEMORY_SERVER_UID} on Docker (yours is {facts.uid}): the memory "
-            "server's embedded PostgreSQL runs only as its image's user; use Podman or set LLM_MEMORY_SERVER=false",
-        )
-    ]
+    agent start refuses a name it cannot find, every start with an
+    allowlist a catalogue that does not load, and a start that reads a key
+    file one that group or others may open."""
+    findings = [Finding("warn", f"{problem.setting} {problem.message}") for problem in facts.set_problems]
+    if facts.allowlist_problem:
+        findings.append(Finding("warn", f"the allowlists do not load ({facts.allowlist_problem})"))
+    findings += [Finding("warn", problem) for problem in facts.key_file_problems]
+    return findings
 
 
 def _network_findings(facts: HostFacts) -> list[Finding]:
@@ -754,15 +763,17 @@ def evaluate(
         {"judge": devices["judge"]} if facts.judge_server else {}
     )
     nvidia = "nvidia" in running.values()
-    placed = ", ".join(f"{service} on {device}" for service, device in running.items())
+    placed = ", ".join(f"{SERVICES[service]} on {device}" for service, device in running.items())
     if running:
         findings = [Finding("ok", f"devices: {placed}" + ("" if nvidia else "; the NVIDIA checks are skipped"))]
     else:
-        findings = [Finding("ok", "no model service (LLM_MODEL_SERVER=false); the GPU and port checks are skipped")]
+        findings = [
+            Finding("ok", "no local model server (LLM_MODEL_SERVER=false); the GPU and port checks are skipped")
+        ]
     if profile:
         findings.append(Finding("ok", f"checking host requirements of profile {profile}"))
         if build_wait:
-            findings.append(Finding("warn", f"profile {profile} {build_wait}; up leaves it out of the router"))
+            findings.append(Finding("warn", f"profile {profile} {build_wait}; up leaves it out"))
     findings += _host_findings(facts)
     findings += _engine_selection_findings(facts, nvidia)
 
@@ -775,7 +786,12 @@ def evaluate(
         for brand in ("nvidia", "amd")
     }
     if nvidia:
-        findings += _gpu_findings(facts, min_driver_major, *needs["nvidia"])
+        settings = [
+            key
+            for service, key in (("llama", "LLM_DEVICE"), ("judge", "LLM_JUDGE_DEVICE"))
+            if running.get(service) == "nvidia"
+        ]
+        findings += _gpu_findings(facts, min_driver_major, *needs["nvidia"], " and ".join(settings))
     if "amd" in running.values():
         findings += _amd_findings(facts, *needs["amd"])
     findings += _ram_findings(facts, required_ram_gib, required_vram_gib, running)
@@ -785,7 +801,6 @@ def evaluate(
         findings += _cdi_findings(facts, device)
     findings += _storage_findings(facts)
     findings += _setting_findings(facts)
-    findings += _memory_server_findings(facts)
     findings += _network_findings(facts)
     return findings
 
@@ -813,7 +828,7 @@ def run(
         required_ram_gib=required_ram_gib,
         profile=profile,
         build_wait=build_wait,
-        device=settings.get("GPU_DEVICE") or DEFAULT_GPU_DEVICE,
+        device=settings.get("GPU_DEVICE"),
     )
     for finding in findings:
         print(format_finding(finding))

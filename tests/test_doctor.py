@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.support import SOURCE_ROOT
-from tokencrate import TokenCrateError, devices, doctor, env, features
+from tests.support import SOURCE_ROOT, free_port
+from tokencrate import TokenCrateError, devices, doctor, env, features, keyfiles
 from tokencrate.doctor import AmdFacts, Finding, HostFacts, NvidiaFacts, SetProblem, StorageFact
 from tokencrate.engine import Engine, EngineFacts, Selection
 from tokencrate.env import HostPath
@@ -37,10 +37,8 @@ def podman_facts(**changes: object) -> EngineFacts:
         present=True,
         version_line="podman version 6.1.0-fake",
         reachable=True,
-        provider="podman-compose version 1.6.0-fake",
         rootless="true",
         runtime="crun",
-        keeps_cdi=True,
     )
     return dataclasses.replace(facts, **changes)
 
@@ -51,15 +49,14 @@ def docker_facts(**changes: object) -> EngineFacts:
         present=True,
         version_line="Docker version 29.0.0-fake",
         reachable=True,
-        provider="Docker Compose version v2.40.0-fake",
         server_version="29.0.0",
     )
     return dataclasses.replace(facts, **changes)
 
 
 def healthy_facts(**changes: object) -> HostFacts:
-    """The host of the healthy case: rootless Podman with crun and
-    podman-compose, a 32 GB card on a new driver, CDI in place."""
+    """The host of the healthy case: rootless Podman with crun, a
+    32 GB card on a new driver, CDI in place."""
     facts = HostFacts(
         git_present=True,
         uname="Linux x86_64",
@@ -150,17 +147,15 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(), required_vram_gib=24, required_ram_gib=1)
         self.assertEqual(failures(lines), [])
         self.assertEqual(warnings(lines), [])
-        self.assertEqual(lines[0], "[ok] devices: llama on nvidia")
+        self.assertEqual(lines[0], "[ok] devices: model server on nvidia")
         for expected in (
             "[ok] git is available",
             "[ok] Linux on x86-64",
             "[ok] podman version 6.1.0-fake",
             "[ok] podman engine is reachable",
-            "[ok] podman-compose version 1.6.0-fake",
             "[ok] Podman 6 meets the validated minimum (6)",
             "[ok] Podman engine is rootless",
             "[ok] Podman uses crun",
-            "[ok] the Podman compose provider keeps CDI device requests",
             "[ok] NVIDIA GPU: Fake RTX 5090, driver 610.57.04, 32607 MiB",
             "[ok] NVIDIA driver 610.57.04 satisfies the pinned minimum major 580",
             "[ok] GPU memory 32 GiB covers the profile requirement of 24 GiB",
@@ -175,7 +170,7 @@ class EvaluateTests(unittest.TestCase):
     def test_findings_follow_the_report_order(self) -> None:
         lines = evaluate(healthy_facts(), profile="qwen3.8-27b-q4-mtp-2x128k", required_vram_gib=24, required_ram_gib=1)
         order = [
-            "[ok] devices: llama on nvidia",
+            "[ok] devices: model server on nvidia",
             "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k",
             "[ok] git is available",
             "[ok] podman version 6.1.0-fake",
@@ -191,7 +186,7 @@ class EvaluateTests(unittest.TestCase):
         wait = "waits for an unreleased llama.cpp build (pinned: b10920)"
         lines = evaluate(healthy_facts(), profile="glm", required_vram_gib=24, build_wait=wait)
         self.assertEqual(failures(lines), [])
-        self.assertEqual(warnings(lines), [f"[warn] profile glm {wait}; up leaves it out of the router"])
+        self.assertEqual(warnings(lines), [f"[warn] profile glm {wait}; up leaves it out"])
         self.assertEqual(
             lines.index(warnings(lines)[0]), lines.index("[ok] checking host requirements of profile glm") + 1
         )
@@ -200,29 +195,6 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts())
         self.assertFalse(any("checking host requirements" in line for line in lines))
         self.assertFalse(any("profile requirement" in line for line in lines))
-
-    def test_docker_compose_plugin_under_podman_fails_when_the_gpu_is_wanted(self) -> None:
-        facts = healthy_facts(engine=podman_facts(provider="Docker Compose version v2.40.0-fake", keeps_cdi=False))
-        lines = evaluate(facts)
-        self.assertEqual(
-            failures(lines),
-            [
-                "[fail] the Podman compose provider is the Docker Compose plugin, which drops CDI GPU devices; "
-                "install podman-compose, or set LLM_DEVICE (and LLM_JUDGE_DEVICE with the judge server) to amd or cpu"
-            ],
-        )
-
-    def test_docker_compose_plugin_under_podman_warns_when_the_gpu_is_off(self) -> None:
-        facts = healthy_facts(engine=podman_facts(provider="Docker Compose version v2.40.0-fake", keeps_cdi=False))
-        lines = evaluate(facts, llama="cpu", judge="cpu")
-        self.assertEqual(failures(lines), [])
-        self.assertEqual(
-            warnings(lines),
-            [
-                "[warn] the Podman compose provider is the Docker Compose plugin, which drops CDI GPU devices "
-                "(no model service runs on nvidia, so this only matters later)",
-            ],
-        )
 
     def test_rootful_podman_fails(self) -> None:
         lines = evaluate(healthy_facts(engine=podman_facts(rootless="false")))
@@ -240,7 +212,7 @@ class EvaluateTests(unittest.TestCase):
             failures(evaluate(healthy_facts(engine=broken))),
             [
                 "[fail] Podman 6.2.0 cannot start a rootless container with an NVIDIA CDI device "
-                "(crun: mount_setattr: Operation not permitted); use Podman 6.1"
+                "(crun: mount_setattr: Operation not permitted); use Podman 6.1 or 6.2.1"
             ],
         )
         self.assertEqual(failures(evaluate(healthy_facts(engine=broken, nvidia=None), llama="cpu", judge="cpu")), [])
@@ -252,46 +224,30 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(failures(lines), [])
         self.assertIn("[ok] Docker version 29.0.0-fake", lines)
         self.assertIn("[ok] docker engine is reachable", lines)
-        self.assertIn("[ok] Docker Compose version v2.40.0-fake", lines)
         self.assertIn(
-            "[ok] Docker Engine 29.0.0 keeps host services off the agents network "
-            "(gateway mode isolated needs 28 or newer)",
+            "[ok] Docker Engine 29.0.0 meets the validated minimum (29)",
             lines,
         )
         self.assertFalse(any("Podman" in line for line in lines))
 
-    def test_the_memory_server_needs_the_images_uid_on_docker_alone(self) -> None:
-        # Docker gives the container no passwd entry for another user, and
-        # the memory server's PostgreSQL refuses to initialise without one.
-        refused = (
-            "[fail] LLM_MEMORY_SERVER=true needs UID 1000 on Docker (yours is 1001): the memory server's embedded "
-            "PostgreSQL runs only as its image's user; use Podman or set LLM_MEMORY_SERVER=false"
-        )
-        self.assertEqual(
-            failures(evaluate(healthy_facts(engine=docker_facts(), memory_server=True, uid=1001))), [refused]
-        )
+    def test_docker_28_warns_and_an_older_or_unknown_one_fails(self) -> None:
+        lines = evaluate(healthy_facts(engine=docker_facts(server_version="28.0.0")))
+        self.assertEqual(failures(lines), [])
         self.assertIn(
-            "[ok] the memory server runs as your user (UID 1000) on Docker",
-            evaluate(healthy_facts(engine=docker_facts(), memory_server=True, uid=1000)),
+            "[warn] Docker Engine 28.0.0 is older than 29, which is the oldest version TokenCrate is validated on",
+            lines,
         )
-        for facts in (
-            healthy_facts(engine=docker_facts(), memory_server=False, uid=1001),
-            healthy_facts(memory_server=True, uid=1001),
-        ):
-            lines = evaluate(facts)
-            self.assertEqual(failures(lines), [])
-            self.assertFalse(any("memory server" in line for line in lines))
-
-    def test_docker_older_than_28_fails_the_gateway_mode_check(self) -> None:
         for version in ("27.5.1", ""):
-            lines = evaluate(healthy_facts(engine=docker_facts(server_version=version)))
-            self.assertEqual(
-                failures(lines),
-                [
-                    f"[fail] Docker Engine {version or 'unknown'} is older than 28; the agents network cannot hide "
-                    "the host (compose/docker.yaml needs gateway mode isolated)"
-                ],
-            )
+            with self.subTest(version=version):
+                lines = evaluate(healthy_facts(engine=docker_facts(server_version=version)))
+                self.assertEqual(
+                    failures(lines),
+                    [
+                        "[fail] Docker Engine 28 or newer is required to publish a port (found: "
+                        f"{version or 'unknown'}): an older one lets machines on the same network segment reach the "
+                        "ports it publishes on 127.0.0.1; update Docker"
+                    ],
+                )
 
     def test_engine_block_stops_at_the_first_missing_piece(self) -> None:
         lines = evaluate(healthy_facts(engine=podman_facts(present=False)))
@@ -305,24 +261,19 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(failures(lines), ["[fail] podman engine is not reachable: cannot connect to Podman"])
         self.assertIn("[ok] podman version 6.1.0-fake", lines)
 
-        lines = evaluate(healthy_facts(engine=podman_facts(provider="")))
-        self.assertEqual(failures(lines), ["[fail] podman has no working Compose provider"])
-        self.assertIn("[ok] podman engine is reachable", lines)
-        self.assertNotIn("[ok] Podman engine is rootless", lines)
-
     def test_no_usable_engine_reports_every_present_candidate(self) -> None:
-        candidates = [podman_facts(reachable=False), docker_facts(provider="")]
+        candidates = [podman_facts(rootless="false"), docker_facts(reachable=False)]
         lines = evaluate(healthy_facts(engine=None, candidates=candidates))
         self.assertEqual(
             failures(lines),
             [
-                "[fail] neither Podman nor Docker has both a reachable engine and Compose provider",
-                "[fail] podman engine is not reachable",
-                "[fail] docker has no working Compose provider",
+                "[fail] neither a rootless Podman with crun nor Docker is reachable",
+                "[fail] the supported Podman path requires a rootless engine",
+                "[fail] docker engine is not reachable",
             ],
         )
+        self.assertIn("[ok] podman engine is reachable", lines)
         self.assertIn("[ok] Docker version 29.0.0-fake", lines)
-        self.assertIn("[ok] docker engine is reachable", lines)
 
     def test_unsupported_container_engine_fails(self) -> None:
         lines = evaluate(healthy_facts(engine=None, unsupported_engine="containerd", cdi_spec_driver="600.00.01"))
@@ -385,7 +336,7 @@ class EvaluateTests(unittest.TestCase):
         # 31374 MiB free, less than a profile that takes the whole card asks for.
         for free in (31025, 31374):
             idle = NvidiaFacts("610.57.04", 32607, free, "Fake RTX 5090")
-            for judge, vram in ((True, 28), (False, 31), (False, 32)):
+            for judge, vram in ((True, 25), (False, 31), (False, 32)):
                 with self.subTest(free=free, judge=judge, vram=vram):
                     lines = evaluate(healthy_facts(nvidia=idle, judge_server=judge), required_vram_gib=vram)
                     self.assertEqual((failures(lines), warnings(lines)), ([], []))
@@ -393,7 +344,7 @@ class EvaluateTests(unittest.TestCase):
     def test_the_free_memory_warning_starts_where_another_program_matters(self) -> None:
         # A profile that takes the whole card warns once more than 2 GiB is
         # taken; a smaller one only when its own requirement is not free.
-        for judge, vram, limit in ((True, 28, 32607 - 2048), (False, 32, 32607 - 2048), (False, 24, 24064)):
+        for judge, vram, limit in ((True, 25, 32607 - 2048), (False, 32, 32607 - 2048), (False, 24, 24064)):
             for free, warned in ((limit - 1, 1), (limit, 0)):
                 with self.subTest(judge=judge, vram=vram, free=free):
                     gpu = NvidiaFacts("610.57.04", 32607, free, "Fake RTX 5090")
@@ -401,45 +352,47 @@ class EvaluateTests(unittest.TestCase):
                     self.assertEqual(len(warnings(lines)), warned)
 
     def test_the_judge_server_adds_its_memory_to_the_profile_requirement(self) -> None:
-        # A 32 GB card: 28 GiB fits with the judge's 4 GiB, 29 GiB does not.
-        lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=28)
+        # A 32 GB card: 25 GiB fits with the judge's 7 GiB, 26 GiB does not.
+        lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=25)
         self.assertEqual(failures(lines), [])
         self.assertIn(
-            "[ok] GPU memory 32 GiB covers the profile requirement of 28 GiB plus 4 GiB for the judge server", lines
+            "[ok] GPU memory 32 GiB covers the profile requirement of 25 GiB plus 7 GiB for the judge service", lines
         )
-        lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=29)
+        lines = evaluate(healthy_facts(judge_server=True), required_vram_gib=26)
         self.assertEqual(
             failures(lines),
             [
-                "[fail] GPU memory 32 GiB is below the profile requirement of 29 GiB plus 4 GiB for the judge "
-                "server; choose a profile of 28 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
+                "[fail] GPU memory 32 GiB is below the profile requirement of 26 GiB plus 7 GiB for the judge "
+                "service; choose a profile of 25 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
             ],
         )
-        self.assertEqual(failures(evaluate(healthy_facts(judge_server=False), required_vram_gib=29)), [])
+        self.assertEqual(failures(evaluate(healthy_facts(judge_server=False), required_vram_gib=26)), [])
 
     def test_a_judge_on_another_device_leaves_the_card_to_the_profile(self) -> None:
         lines = evaluate(healthy_facts(judge_server=True), judge="cpu", required_vram_gib=31)
         self.assertEqual(failures(lines), [])
-        self.assertEqual(lines[0], "[ok] devices: llama on nvidia, judge on cpu")
+        self.assertEqual(lines[0], "[ok] devices: model server on nvidia, judge service on cpu")
         self.assertIn("[ok] GPU memory 32 GiB covers the profile requirement of 31 GiB", lines)
         # A judge alone on the card is checked against its own memory, and
         # the profile on the CPU needs none of it.
         lines = evaluate(healthy_facts(judge_server=True), llama="cpu", required_vram_gib=31)
         self.assertEqual(failures(lines), [])
-        self.assertEqual(lines[0], "[ok] devices: llama on cpu, judge on nvidia")
-        self.assertIn("[ok] GPU memory 32 GiB covers the judge server's 4 GiB", lines)
+        self.assertEqual(lines[0], "[ok] devices: model server on cpu, judge service on nvidia")
+        self.assertIn("[ok] GPU memory 32 GiB covers the judge service's 7 GiB", lines)
         small = NvidiaFacts("610.57.04", 3072, 3072, "Fake small card")
         lines = evaluate(healthy_facts(nvidia=small, judge_server=True), llama="cpu")
         self.assertEqual(
             failures(lines),
             [
-                "[fail] GPU memory 3 GiB is below the judge server's 4 GiB; "
+                "[fail] GPU memory 3 GiB is below the judge service's 7 GiB; "
                 "set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
             ],
         )
         # The judge counts only when its service is on.
         lines = evaluate(healthy_facts(nvidia=None, nvidia_ctk_present=False, cdi_devices=[]), llama="cpu")
-        self.assertEqual((failures(lines), lines[0]), ([], "[ok] devices: llama on cpu; the NVIDIA checks are skipped"))
+        self.assertEqual(
+            (failures(lines), lines[0]), ([], "[ok] devices: model server on cpu; the NVIDIA checks are skipped")
+        )
 
     def test_busy_gpu_warns_but_passes(self) -> None:
         lines = evaluate(
@@ -478,8 +431,9 @@ class EvaluateTests(unittest.TestCase):
         self.assertEqual(
             failures(lines),
             [
-                f"[fail] nvidia-smi found no NVIDIA GPU: {cause}; the supported GPU path is unavailable; "
-                "to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud",
+                f"[fail] nvidia-smi found no NVIDIA GPU: {cause}; to use an AMD GPU or the CPU, set LLM_DEVICE to "
+                "amd or cpu; to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it "
+                "with --cloud and the provider's allowlist (--cloud anthropic)",
                 "[fail] nvidia-ctk was not found; install the NVIDIA Container Toolkit and generate CDI devices",
             ],
         )
@@ -488,7 +442,7 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(healthy_facts(nvidia=None, nvidia_ctk_present=False, cdi_devices=[]), llama="cpu", judge="cpu")
         self.assertEqual(failures(lines), [])
         self.assertEqual(warnings(lines), [])
-        self.assertEqual(lines[0], "[ok] devices: llama on cpu; the NVIDIA checks are skipped")
+        self.assertEqual(lines[0], "[ok] devices: model server on cpu; the NVIDIA checks are skipped")
         self.assertFalse(any("nvidia" in line.lower() or "CDI configuration" in line for line in lines[1:]))
 
     def test_without_the_model_server_the_llama_device_and_port_are_not_checked(self) -> None:
@@ -498,7 +452,7 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(facts)
         self.assertEqual((failures(lines), warnings(lines)), ([], []))
         self.assertEqual(
-            lines[0], "[ok] no model service (LLM_MODEL_SERVER=false); the GPU and port checks are skipped"
+            lines[0], "[ok] no local model server (LLM_MODEL_SERVER=false); the GPU and port checks are skipped"
         )
         self.assertFalse(any("nvidia" in line.lower() or "memory" in line for line in lines[1:]))
         self.assertIn("[ok] the agents directory exists: /srv/agents", lines)
@@ -582,13 +536,25 @@ class EvaluateTests(unittest.TestCase):
             ],
         )
 
+    def test_selinux_enforcing_warns_as_untested(self) -> None:
+        lines = evaluate(healthy_facts(selinux_enforcing=True))
+        self.assertEqual(failures(lines), [])
+        self.assertEqual(
+            warnings(lines),
+            [
+                "[warn] SELinux is enforcing: no test has run on such a host; TokenCrate turns SELinux separation "
+                "off for its containers"
+            ],
+        )
+        self.assertEqual(lines.index(warnings(lines)[0]), lines.index("[ok] Linux on x86-64") + 1)
+        self.assertFalse([line for line in evaluate(healthy_facts()) if "SELinux" in line])
+
     def test_podman_older_than_6_warns(self) -> None:
         lines = evaluate(healthy_facts(engine=podman_facts(version_line="podman version 5.4.2")))
         self.assertEqual(failures(lines), [])
         self.assertIn(
-            "[warn] Podman podman version 5.4.2 is older than 6, which is the oldest version TokenCrate is validated "
-            "on; run bash bin/tokencrate smoke --agent pi --egress while a browser UI runs to check the network "
-            "boundary",
+            "[warn] Podman podman version 5.4.2 is older than 6, "
+            "which is the oldest version TokenCrate is validated on",
             lines,
         )
 
@@ -630,6 +596,16 @@ class EvaluateTests(unittest.TestCase):
             ],
         )
         self.assertEqual(failures(lines), [])
+        # Every start with an allowlist would refuse a catalogue that does not load.
+        lines = evaluate(healthy_facts(allowlist_problem="allowlist corp: class must be one of: downloads"))
+        self.assertEqual(
+            warnings(lines), ["[warn] the allowlists do not load (allowlist corp: class must be one of: downloads)"]
+        )
+        # A start that reads a key file group or others may open refuses it.
+        problem = "the Git tokens file /k/t.env is open to group or others (mode 0644); run: chmod 600 /k/t.env"
+        lines = evaluate(healthy_facts(key_file_problems=[problem]))
+        self.assertEqual(warnings(lines), [f"[warn] {problem}"])
+        self.assertEqual(failures(lines), [])
 
     def test_port_in_use_fails_unless_our_own_llama_container_holds_it(self) -> None:
         lines = evaluate(healthy_facts(port="4300", port_in_use=True, own_container_holds_port=False))
@@ -642,7 +618,7 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(amd_host(), llama="amd", profile="gpt-oss-20b-igpu-32k", required_vram_gib=14)
         self.assertEqual((failures(lines), warnings(lines)), ([], []))
         expected = [
-            "[ok] devices: llama on amd; the NVIDIA checks are skipped",
+            "[ok] devices: model server on amd; the NVIDIA checks are skipped",
             "[ok] checking host requirements of profile gpt-oss-20b-igpu-32k",
             "[ok] AMD GPU: /dev/dri/renderD128, gfx1036, integrated, 512 MiB VRAM and 47794 MiB GTT",
             "[ok] the AMD GPU runs the amdgpu driver",
@@ -669,8 +645,8 @@ class EvaluateTests(unittest.TestCase):
             [
                 "[warn] only 7 GiB of AMD GPU memory is free right now, below the profile requirement of 14 GiB "
                 "(close other GPU programs)",
-                "[warn] only 10 GiB of system memory is available right now, below the 14 GiB taken by llama on amd "
-                "(close other programs)",
+                "[warn] only 10 GiB of system memory is available right now, below the 14 GiB taken by the model "
+                "server on amd (close other programs)",
             ],
         )
         # Not while the stack's own model holds that memory.
@@ -692,13 +668,13 @@ class EvaluateTests(unittest.TestCase):
         ):
             self.assertIn(expected, lines)
         self.assertFalse(any(line.startswith("[ok] system memory") for line in lines))
-        # The judge on the same card adds its 5 GiB.
+        # The judge on the same card adds its 7 GiB.
         lines = evaluate(dataclasses.replace(facts, judge_server=True), llama="amd", judge="amd", required_vram_gib=15)
         self.assertEqual(
             failures(lines),
             [
-                "[fail] AMD GPU memory 16 GiB is below the profile requirement of 15 GiB plus 5 GiB for the judge "
-                "server; choose a profile of 11 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
+                "[fail] AMD GPU memory 16 GiB is below the profile requirement of 15 GiB plus 7 GiB for the judge "
+                "service; choose a profile of 9 GiB or less or set LLM_JUDGE_DEVICE=cpu or LLM_JUDGE_SERVER=false"
             ],
         )
 
@@ -741,14 +717,14 @@ class EvaluateTests(unittest.TestCase):
         lines = evaluate(facts, llama="cpu", judge="cpu", required_vram_gib=15)
         self.assertIn(
             "[ok] system memory 93 GiB covers the profile requirement of 15 GiB (vram_gib, on cpu) "
-            "plus 6 GiB for the judge server",
+            "plus 10 GiB for the judge service",
             lines,
         )
         self.assertIn(doctor.CPU_NOTE, lines)
         lines = evaluate(facts, llama="cpu", judge="cpu", required_vram_gib=15, required_ram_gib=64)
         self.assertIn(
             "[ok] system memory 93 GiB covers the profile requirement of 79 GiB (ram_gib 64 plus vram_gib 15, on cpu) "
-            "plus 6 GiB for the judge server",
+            "plus 10 GiB for the judge service",
             lines,
         )
         lines = evaluate(facts, llama="cpu", judge="cpu", required_vram_gib=15, required_ram_gib=96)
@@ -756,15 +732,15 @@ class EvaluateTests(unittest.TestCase):
             failures(lines),
             [
                 "[fail] system memory 93 GiB is below the profile requirement of 111 GiB (ram_gib 96 plus vram_gib "
-                "15, on cpu) plus 6 GiB for the judge server; choose a smaller profile or set LLM_JUDGE_SERVER=false"
+                "15, on cpu) plus 10 GiB for the judge service; choose a smaller profile or set LLM_JUDGE_SERVER=false"
             ],
         )
         # Only the services that add memory are named: llama on cpu
         # without a profile requirement adds none.
         lines = evaluate(dataclasses.replace(facts, ram_available_kb=4 * 1048576), llama="cpu", judge="cpu")
         self.assertIn(
-            "[warn] only 4 GiB of system memory is available right now, below the 6 GiB taken by judge on cpu "
-            "(close other programs)",
+            "[warn] only 4 GiB of system memory is available right now, below the 10 GiB taken by the judge "
+            "service on cpu (close other programs)",
             lines,
         )
         # Expert weights are file pages the kernel drops and reads again:
@@ -775,22 +751,22 @@ class EvaluateTests(unittest.TestCase):
 
     def test_each_service_counts_on_its_own_pool(self) -> None:
         # The judge on the 610M frees the card for a 31 GiB profile; its
-        # 5 GiB count against the iGPU and system memory.
+        # 7 GiB count against the iGPU and system memory.
         facts = amd_host(nvidia=NvidiaFacts("610.57.04", 32607, 31374, "Fake RTX 5090"), judge_server=True)
         facts.nvidia_ctk_present, facts.cdi_devices = True, [DEVICE]
         lines = evaluate(facts, llama="nvidia", judge="amd", required_vram_gib=31)
         self.assertEqual((failures(lines), warnings(lines)), ([], []))
         order = [
-            "[ok] devices: llama on nvidia, judge on amd",
+            "[ok] devices: model server on nvidia, judge service on amd",
             "[ok] GPU memory 32 GiB covers the profile requirement of 31 GiB",
-            "[ok] AMD GPU memory 47 GiB covers the judge server's 5 GiB",
-            "[ok] system memory 93 GiB covers the judge server's 5 GiB",
+            "[ok] AMD GPU memory 47 GiB covers the judge service's 7 GiB",
+            "[ok] system memory 93 GiB covers the judge service's 7 GiB",
             f"[ok] the CDI configuration lists the requested NVIDIA device: {DEVICE}",
         ]
         self.assertEqual([line for line in lines if line in order], order)
         # On the CPU it counts against system memory alone.
         lines = evaluate(facts, llama="nvidia", judge="cpu", required_vram_gib=31)
-        self.assertIn("[ok] system memory 93 GiB covers the judge server's 6 GiB", lines)
+        self.assertIn("[ok] system memory 93 GiB covers the judge service's 10 GiB", lines)
         self.assertFalse(any(line.startswith("[ok] AMD") for line in lines))
 
 
@@ -870,7 +846,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(status, 0)
         lines = output.splitlines()
         self.assertEqual(lines[0], "== TokenCrate host doctor ==")
-        self.assertEqual(lines[1], "[ok] devices: llama on nvidia")
+        self.assertEqual(lines[1], "[ok] devices: model server on nvidia")
         self.assertEqual(lines[2], "[ok] checking host requirements of profile qwen3.8-27b-q4-mtp-2x128k")
         self.assertIn(NOTE, lines)
         self.assertEqual(lines[-2], "")
@@ -887,7 +863,7 @@ class RunTests(unittest.TestCase):
         facts = healthy_facts(nvidia=None, nvidia_ctk_present=False, cdi_devices=[])
         status, output = self.run_doctor(facts, {"LLM_DEVICE": "cpu"})
         self.assertEqual(status, 0)
-        self.assertIn("[ok] devices: llama on cpu; the NVIDIA checks are skipped\n", output)
+        self.assertIn("[ok] devices: model server on cpu; the NVIDIA checks are skipped\n", output)
         self.assertTrue(output.endswith("\nDoctor completed with 0 failure(s) and 0 warning(s).\n"))
 
     def test_the_requested_gpu_device_comes_from_the_settings(self) -> None:
@@ -928,7 +904,7 @@ sys.exit(9)
 """
 
 # Answers like the real engine: --version, info, the combined rootless/runtime
-# format, `compose version` with the provider's line last, and `ps`.
+# format, and the container listing.
 FAKE_PODMAN = """\
 import json
 import os
@@ -941,18 +917,25 @@ elif args[:1] == ["info"]:
     if os.environ.get("FAKE_PODMAN_INFO") == "fail":
         sys.exit(125)
     print("true/crun" if args[1:2] == ["--format"] else "fake podman info")
-elif args[:2] == ["compose", "version"]:
-    print("podman version 6.1.0-fake")
-    print("podman-compose version 1.6.0-fake")
-elif args[:1] == ["ps"]:
-    print("0123456789ab")
-elif args[:1] == ["inspect"]:
-    print(json.dumps({
-        "Config": {"Labels": {
-            "com.docker.compose.project": "tokencrate", "com.docker.compose.service": "llama"
-        }},
-        "NetworkSettings": {"Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "4207"}]}}
-    }))
+elif args[:2] == ["container", "ls"]:
+    # Only the filter that names this version's label finds them.
+    if "label=io.tokencrate.project=tokencrate" in args:
+        print("0123456789ab")
+        print("ba9876543210")
+elif args[:2] == ["container", "inspect"]:
+    for name in args[4:]:
+        # llama, and its publisher.
+        publisher = name == "ba9876543210"
+        print(json.dumps({
+            "Config": {"Labels": {
+                "io.tokencrate.project": "tokencrate",
+                "io.tokencrate.role": "model-publish" if publisher else "llama",
+            }},
+            "State": {"Status": "running"},
+            "NetworkSettings": {
+                "Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": "4207"}]} if publisher else {}
+            }
+        }))
 else:
     sys.exit(1)
 """
@@ -1005,6 +988,22 @@ class GatherTests(unittest.TestCase):
             (first.place.path, first.exists, first.accessible), (self.root / "data" / "weights", False, False)
         )
 
+    def test_gather_asks_for_the_gpu_that_the_device_names(self) -> None:
+        self.fake("nvidia-smi", "import sys\nprint(f'610.57.04, 1, 1, {sys.argv[3:]}')\n")
+        uuid = "GPU-5a1c0f3e-0000-1111-2222-333344445555"
+        for device, asked in (
+            ("nvidia.com/gpu=1", ["--id=1"]),
+            (f"nvidia.com/gpu={uuid}", [f"--id={uuid}"]),
+            # No single GPU by its index or UUID: the first line of all.
+            ("nvidia.com/gpu=all", []),
+            ("nvidia.com/gpu=1:0", []),
+            ("/dev/nvidia1", []),
+        ):
+            with self.subTest(device=device):
+                facts = doctor.gather(self.settings(LLM_DEVICE="nvidia", GPU_DEVICE=device))
+                assert facts.nvidia is not None
+                self.assertEqual(facts.nvidia.name, str(asked))
+
     def test_gather_keeps_the_first_line_nvidia_smi_gave_when_it_fails(self) -> None:
         self.fake("nvidia-smi", FAKE_NVIDIA_SMI_FAILING)
         facts = doctor.gather(self.settings(LLM_DEVICE="nvidia"))
@@ -1036,20 +1035,40 @@ class GatherTests(unittest.TestCase):
         [problem] = [item for item in doctor.gather(settings).set_problems if item.setting == "LLM_FEATURES"]
         self.assertEqual(problem.message, "pi-web is a UI, not a feature; start it with: bash bin/tokencrate ui pi-web")
 
+    def test_gather_words_a_key_file_mode_as_the_start_refuses_it(self) -> None:
+        keys = self.tmp / "keys" / "cloud-keys.env"
+        tokens = self.tmp / "keys" / "git-tokens.env"
+        settings = self.settings(LLM_CLOUD_KEYS_FILE=str(keys), LLM_GIT_TOKENS_FILE=str(tokens))
+        self.assertEqual(doctor.gather(settings).key_file_problems, [])
+        keys.parent.mkdir()
+        for path, text in ((keys, "OPENAI_API_KEY=sk\n"), (tokens, "GIT_TOKEN_GITHUB_COM=dummy\n")):
+            path.write_text(text)
+            path.chmod(0o640)
+        problems = doctor.gather(settings).key_file_problems
+        # The start refuses the mode when it reads the file's lines.
+        for check, path in ((keyfiles.cloud_keys, keys), (keyfiles.git_tokens, tokens)):
+            with self.assertRaises(TokenCrateError) as refused:
+                check(path)
+            self.assertIn(str(refused.exception), problems)
+        self.assertEqual(len(problems), 2)
+        keys.chmod(0o600)
+        tokens.chmod(0o600)
+        self.assertEqual(doctor.gather(settings).key_file_problems, [])
+
     def test_gather_judges_the_port_with_the_bind_the_start_makes(self) -> None:
         # A loopback listener occupies the port the way a service would;
         # once it is gone, the same port is free. No `ss` is consulted.
+        port = str(free_port())
         with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
+            listener.bind(("127.0.0.1", int(port)))
             listener.listen(1)
-            port = str(listener.getsockname()[1])
             self.assertTrue(doctor.gather(self.settings(LLM_PORT=port)).port_in_use)
         self.assertFalse(doctor.gather(self.settings(LLM_PORT=port)).port_in_use)
 
     def test_gather_skips_the_gpu_probes_when_the_gpu_is_off(self) -> None:
         self.fake("nvidia-smi", FAKE_NVIDIA_SMI)
-        facts = doctor.gather(self.settings(LLM_DEVICE="cpu", LLM_MEMORY_SERVER="true", LLM_JUDGE_SERVER="true"))
-        self.assertEqual((facts.memory_server, facts.uid, facts.judge_server), (True, os.getuid(), True))
+        facts = doctor.gather(self.settings(LLM_DEVICE="cpu", LLM_JUDGE_SERVER="true"))
+        self.assertTrue(facts.judge_server)
         self.assertIsNone(facts.nvidia)
         self.assertFalse(facts.nvidia_ctk_present)
         self.assertEqual(facts.cdi_devices, [])
@@ -1118,10 +1137,8 @@ class GatherTests(unittest.TestCase):
                 present=True,
                 version_line="podman version 6.1.0-fake",
                 reachable=True,
-                provider="podman-compose version 1.6.0-fake",
                 rootless="true",
                 runtime="crun",
-                keeps_cdi=True,
             ),
         )
         self.assertEqual(facts.candidates, [])
@@ -1207,6 +1224,15 @@ class HelperTests(unittest.TestCase):
             missing = str(Path(tmp, "missing"))
             self.assertEqual(doctor.cdi_spec_driver((missing, str(cdi))), "610.57.04")
             self.assertIsNone(doctor.cdi_spec_driver((missing,)))
+
+    def test_selinux_enforcing_reads_selinuxfs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            enforce = Path(tmp, "enforce")
+            enforce.write_text("1", encoding="ascii")
+            self.assertTrue(doctor.selinux_enforcing(enforce))
+            enforce.write_text("0", encoding="ascii")
+            self.assertFalse(doctor.selinux_enforcing(enforce))
+            self.assertFalse(doctor.selinux_enforcing(Path(tmp, "absent")))
 
 
 if __name__ == "__main__":

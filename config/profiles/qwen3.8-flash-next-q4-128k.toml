@@ -26,8 +26,9 @@ gpu_layers = 99
 # 60 GiB mapped, and the n-gram table is another 27 GiB when it stays
 # resident: 87 of the 93 GiB a 96 GB host reports, so the profile
 # does not depend on how much of the table llama.cpp keeps. 37 and 36
-# fit as well (3.6 and 2.1 GiB of the card free) but generate no faster:
-# about 30 tokens per second in all three. Raise it when the card is full.
+# fit as well (3.6 and 2.1 GiB of the card free) but generated no faster:
+# about 30 tokens per second in all three, in one comparison. Raise
+# it when the card is full.
 n_cpu_moe = 38
 flash_attn = "auto"
 cache_type_k = "q8_0"

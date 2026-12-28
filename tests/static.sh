@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# The static gate (no container engine, no model): syntax and lint for the shell files, Ruff for
-# the package and the tests, the unit tests (the repository contracts among
-# them), the podman-compose parser, and a Compose render with every
-# installed engine.
+# The static gate (no container engine, no model): syntax and lint for the
+# shell files, Ruff for the package and the tests, and the unit tests (the
+# repository contracts among them). The parts run side by side, together at
+# most one job per processor. A part's output is printed whole when the part
+# ends, the failed parts' last, and any failed part fails the gate. An
+# interrupted gate prints the failed and the unfinished parts.
 set -Eeuo pipefail
 
 PROJECT_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -17,7 +19,8 @@ if ! command -v "$python_bin" >/dev/null 2>&1; then
 fi
 
 # TOKENCRATE_STATIC_STRICT=1 turns every optional-tool skip below into a
-# hard failure. CI sets it so a missing tool cannot silently narrow the gate.
+# hard failure of its part. CI sets it so a missing tool cannot silently
+# narrow the gate.
 skip() {
   if [[ "${TOKENCRATE_STATIC_STRICT:-0}" == 1 ]]; then
     printf 'static: STRICT: %s\n' "$1" >&2
@@ -30,159 +33,191 @@ shell_files=(
   bin/tokencrate
   services/agents/entrypoint.sh
   services/agents/agent-check.sh
+  services/agents/git-credential.sh
+  services/egress/proxy-start.sh
+  services/llama/entrypoint.sh
+  config/features/browser/chromium
   config/features/browser/playwright-cli
   config/features/display/tokencrate-display
   config/features/godot/godot
-  tests/podman-compose.sh
+  config/uis/pi-web/tokencrate-ui-pi-web
   tests/static.sh
-  tests/fixtures/podman-compose-bin/podman
   tests/fixtures/engine-bin/nvidia-smi
 )
-for file in "${shell_files[@]}"; do
-  bash -n "$file"
-done
-for file in config/features/guard/loop/*.js config/features/judge/judge/*.js config/features/roles/extension/work/*.js \
-  config/features/refs/refs/*.js; do
-  node --check "$file"
-done
-node --check config/features/godot/godot-serve
-node --check config/features/metrics/timings/index.js
-node --check services/agents/ui-forward.js
-node --check services/dashboard/llama-exporter.js
-node --check tokencrate/stats/pages/live.js
-node --check tokencrate/stats/pages/stats.js
-node --check tokencrate/stats/pages/vendor/uPlot.iife.js
+part_syntax() {
+  for file in "${shell_files[@]}"; do
+    bash -n "$file"
+  done
+  for file in config/features/guard/loop/*.js config/features/judge/judge/*.js config/features/roles/extension/work/*.js \
+    config/features/refs/refs/*.js; do
+    node --check "$file"
+  done
+  node --check config/features/godot/godot-serve
+  node --check config/features/mcp/mcp/index.js
+  node --check config/features/metrics/timings/index.js
+  node --check config/uis/pi-web/prune.js
+  node --check services/agents/http-forward.js
+  node --check services/agents/shim.js
+  node --check tokencrate/stats/pages/served.js
+  node --check tokencrate/stats/pages/stats.js
+  node --check tokencrate/stats/pages/vendor/uPlot.iife.js
+}
 
 # Each module imports on its own, subpackages included: the unit tests
 # import them in one order, which can hide an import cycle that another
 # entry point runs into.
-while IFS= read -r file; do
-  module=${file%.py}
-  module=${module%/__init__}
-  module=${module//\//.}
-  [[ "$module" == *.__main__ ]] || "$python_bin" -c "import $module"
-done < <(find tokencrate -name '*.py' | sort)
-# unittest reports a skipped test in its summary line and still exits 0;
+part_imports() {
+  while IFS= read -r file; do
+    module=${file%.py}
+    module=${module%/__init__}
+    module=${module//\//.}
+    [[ "$module" == *.__main__ ]] || "$python_bin" -c "import $module"
+  done < <(find tokencrate -name '*.py' | sort)
+}
+
+# unittest reports a skipped test in its summary line and still passes;
 # strict mode treats the skip like a missing tool.
-unittest_log=$(mktemp)
-trap 'rm -f -- "$unittest_log"' EXIT
-"$python_bin" -m unittest discover -s tests -t . -p 'test_*.py' 2>&1 | tee "$unittest_log" >&2
-unittest_summary=$(tail -n 1 "$unittest_log")
-[[ "$unittest_summary" != *skipped=* ]] || skip "unit tests: $unittest_summary"
+part_unit() {
+  local summary
+  "$python_bin" -m tests.unit "$unit_jobs"
+  summary=$(tail -n 1 "$results/unit.log")
+  [[ "$summary" != *skipped=* ]] || skip "unit tests: $summary"
+}
 
-if command -v ruff >/dev/null 2>&1; then
-  ruff check tokencrate tests tests/fixtures/engine-bin/docker
-  ruff format --check tokencrate tests tests/fixtures/engine-bin/docker
-else
-  skip 'Ruff lint and format check (ruff not found)'
-fi
+part_ruff() {
+  if command -v ruff >/dev/null 2>&1; then
+    ruff check tokencrate tests tests/fixtures/engine-bin/docker services/llama/collector.py
+    ruff format --check tokencrate tests tests/fixtures/engine-bin/docker services/llama/collector.py
+  else
+    skip 'Ruff lint and format check (ruff not found)'
+  fi
+}
 
-compose_validated=false
-if command -v podman-compose >/dev/null 2>&1; then
-  # Renders every file combination with the pinned podman-compose parser
-  # and checks the network placement; the Docker render below is the
-  # other parser.
-  bash tests/podman-compose.sh
-  compose_validated=true
-else
-  skip 'podman-compose 1.6 compatibility (podman-compose not found)'
-fi
+part_shellcheck() {
+  if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck "${shell_files[@]}"
+  else
+    skip 'ShellCheck lint (shellcheck not found; syntax checks only)'
+  fi
+}
 
-if command -v shellcheck >/dev/null 2>&1; then
-  shellcheck "${shell_files[@]}"
-else
-  skip 'ShellCheck lint (shellcheck not found; syntax checks only)'
-fi
-
-# No tracked file may name a machine-specific host path. /home/agent and
-# /home/hindsight, the fixed homes inside the agent and memory-server
-# containers, are the allowed /home literals; each match is printed on its
-# own line so that a line can hold both. Binary files are skipped.
+# No tracked or new file may name a machine-specific host path. /home/agent, the
+# fixed home inside the agent containers, is the allowed /home literal; each
+# match is printed on its own line so that a line can hold both. Binary files are skipped.
 # The first alternative is spelled with a class so it does not match this
 # script. Without a work tree (a `git archive` extract) the whole directory
 # is scanned.
-scan_paths() {
-  if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    git ls-files -z
-  else
-    printf '.\0'
+part_host_paths() {
+  scan_paths() {
+    if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      git ls-files -z --cached --others --exclude-standard
+    else
+      printf '.\0'
+    fi
+  }
+  # The matches decide, not the status: grep also fails on a tracked file
+  # that is gone, whatever it found in the others.
+  local matches
+  matches=$(scan_paths | xargs -0 grep -rsnoIHE '/mnt/host[s]hare|/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+' \
+    | grep -Ev ':/home/agent$' || true)
+  if [[ -n "$matches" ]]; then
+    printf '%s\n' "$matches"
+    printf 'static: machine-specific absolute host paths remain\n' >&2
+    exit 1
   fi
 }
-if scan_paths | xargs -0 grep -rsnoIHE '/mnt/host[s]hare|/home/[A-Za-z0-9._-]+|/Users/[A-Za-z0-9._-]+' \
-  | grep -Ev ':/home/(agent|hindsight)$'; then
-  printf 'static: machine-specific absolute host paths remain\n' >&2
-  exit 1
-fi
 
-# The pi service builds a Dockerfile the wrapper renders per feature
-# selection; render the empty selection so Compose can resolve the path.
-TOKENCRATE_FEATURES_TAG=$("$python_bin" -c 'from tokencrate import PROJECT_ROOT, features; print(features.render(PROJECT_ROOT, PROJECT_ROOT / "build", features.select(PROJECT_ROOT, "")))')
-export TOKENCRATE_FEATURES_TAG
-# The Compose files require every setting and the five values the wrapper
-# derives on each call (compose.yaml, the interpolation note); the render
-# exports the documented defaults from the reference, which bin/tokencrate
-# keeps shell-literal.
-set -a
-# shellcheck source=/dev/null
-. ./.env.example
-set +a
-export TOKENCRATE_HOME_OWNER=U
-export TOKENCRATE_JUDGE_TIMEOUT_MS=5000
-export TOKENCRATE_ROOT="$PROJECT_ROOT"
-HOST_UID=$(id -u)
-HOST_GID=$(id -g)
-export HOST_UID HOST_GID
+# The unit tests get most of the processors, the other parts, one job each,
+# the rest.
+processors=$(nproc)
+other_jobs=$(((processors + 3) / 4))
+unit_jobs=$((processors > other_jobs ? processors - other_jobs : 1))
 
-# Render the Compose files with the Docker Compose parser (the Podman one
-# ran above); Compose interpolates every image tag from pins.env itself.
-render_compose() {
-  local engine=$1
-  shift
-  local output
-  # Shown only on failure: podman-compose warns about every unused network.
-  output=$("$engine" compose "$@" --env-file pins.env config 2>&1 >/dev/null) \
-    || { printf '%s\n' "$output" >&2; return 1; }
+# Every part_* function but the unit tests, which start first.
+waiting=()
+for part in $(compgen -A function part_); do
+  [[ "$part" == part_unit ]] || waiting+=("${part#part_}")
+done
+declare -A running=() started=()
+failed=()
+results=$(mktemp -d)
+
+# show <part> <how it ended>
+show() {
+  printf '== %s: %s (%s s)\n' "$1" "$2" "$((SECONDS - started[$1]))"
+  cat -- "$results/$1.log"
 }
 
-if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-  compose_validated=true
-  # Every pair of backends of the model services (engine.model_files: no
-  # overlay for a service on the CPU), with the judge's Compose profile, and the
-  # render-group overlays of AMD nodes; the node and group are examples.
-  for llama in cuda vulkan rocm cpu; do
-    for judge in cuda vulkan rocm cpu; do
-      files=(--file compose.yaml)
-      [[ "$llama" == cpu ]] || files+=(--file "compose/llama-$llama.yaml")
-      [[ "$judge" == cpu ]] || files+=(--file "compose/judge-$judge.yaml")
-      TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 \
-        render_compose docker "${files[@]}" --file compose/docker.yaml --profile judge
-    done
+show_failed() {
+  local part
+  for part in "${failed[@]}"; do
+    cat -- "$results/$part.failed" >&2
   done
-  TOKENCRATE_AMD_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_AMD_RENDER_GROUP=989 render_compose docker \
-    --file compose.yaml --file compose/llama-vulkan.yaml --file compose/judge-rocm.yaml \
-    --file compose/llama-render-group.yaml --file compose/judge-render-group.yaml --file compose/docker.yaml \
-    --profile judge
-  render_compose docker --file compose.yaml --file compose/docker.yaml
-  render_compose docker --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml \
-    --file compose/agent-egress.yaml --profile agent-pi --profile agent-omp
-  TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 render_compose docker --file compose.yaml --file compose/llama-cuda.yaml \
-    --file compose/docker.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-    --profile agent-pi --profile agent-omp --profile ui
-  render_compose docker --file compose.yaml --file compose/docker.yaml --profile ui
-  render_compose docker --file compose.yaml --file compose/docker.yaml --profile dashboard
-  render_compose docker --file compose.yaml --file compose/llama-cuda.yaml --file compose/docker.yaml \
-    --profile dashboard --profile dashboard-gpu
-  render_compose docker --file compose.yaml --file compose/docker.yaml --profile memory
-  TOKENCRATE_LLAMA_ADDRESS=10.89.0.3 TOKENCRATE_MEMORY_ADDRESS=10.89.9.2 render_compose docker --file compose.yaml \
-    --file compose/docker.yaml --file compose/agent-egress.yaml --file compose/agent-llama.yaml \
-    --file compose/agent-memory.yaml --profile agent-pi --profile memory
-  TOKENCRATE_RENDER_NODE=/dev/dri/renderD128 TOKENCRATE_RENDER_GROUP=989 render_compose docker --file compose.yaml \
-    --file compose/docker.yaml --file compose/agent-render-node.yaml --file compose/agent-render-group.yaml \
-    --profile agent-pi --profile ui
-fi
+  printf 'static: FAILED: %s\n' "${failed[*]}" >&2
+}
 
-if [[ "$compose_validated" != true ]]; then
-  skip 'compose validation (neither podman-compose nor Docker Compose found)'
+# Each part is a process group of its own (`set -m`), so that an interrupted
+# gate leaves none of its processes running.
+set -m
+finish() {
+  local part tries
+  trap '' INT TERM
+  if ((${#running[@]})); then
+    for part in "${!running[@]}"; do
+      kill -- "-${running[$part]}" 2>/dev/null || true
+    done
+    for part in "${!running[@]}"; do
+      # The unit tests still print which of them were running.
+      for ((tries = 0; tries < 50; tries++)); do
+        kill -0 -- "-${running[$part]}" 2>/dev/null || break
+        sleep 0.1
+      done
+      kill -KILL -- "-${running[$part]}" 2>/dev/null || true
+      show "$part" INTERRUPTED >"$results/$part.failed"
+      failed+=("$part")
+    done
+    show_failed
+  fi
+  rm -rf -- "$results"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# In no `||` or `if`: `set -e` would be off, and the part would run on past
+# a failed command.
+start() {
+  started[$1]=$SECONDS
+  "part_$1" >"$results/$1.log" 2>&1 </dev/null &
+  running[$1]=$!
+}
+
+start unit
+while ((${#waiting[@]} + ${#running[@]})); do
+  # The unit tests have processors of their own.
+  while ((${#waiting[@]} && ${#running[@]} < other_jobs + ${running[unit]:+1}+0)); do
+    start "${waiting[0]}"
+    waiting=("${waiting[@]:1}")
+  done
+  wait -n || true
+  for part in "${!running[@]}"; do
+    # A part that has ended; its status is what `wait` still knows.
+    kill -0 "${running[$part]}" 2>/dev/null && continue
+    status=0
+    wait "${running[$part]}" || status=$?
+    unset "running[$part]"
+    if ((status == 0)); then
+      show "$part" passed
+    else
+      show "$part" "FAILED, status $status" >"$results/$part.failed"
+      failed+=("$part")
+    fi
+  done
+done
+
+if ((${#failed[@]})); then
+  show_failed
+  exit 1
 fi
 
 printf 'TokenCrate static checks passed.\n'

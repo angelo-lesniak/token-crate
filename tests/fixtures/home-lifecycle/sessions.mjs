@@ -2,9 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 const agent = process.env.TOKENCRATE_AGENT;
-const modulePath = agent === 'pi'
-  ? '/usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js'
-  : '/usr/local/bun/install/global/node_modules/@oh-my-pi/pi-coding-agent/src/session/session-manager.ts';
+const modulePath = '/usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.js';
 const {SessionManager} = await import(modulePath);
 const pathFile = `${process.cwd()}/session-path-${agent}`;
 const image = Buffer.from('retained image payload'.repeat(100)).toString('base64');
@@ -29,8 +27,4 @@ assert.equal(context.messages[0].content[0].text,'retained conversation');
 assert.equal(context.messages[0].content[1].data,image);
 assert.equal(context.messages[1].content[0].text,'saved reply');
 await opened.close?.();
-if (agent === 'omp') {
-  assert.match(fs.readFileSync(file,'utf8'),/blob:sha256:/);
-  assert.ok(fs.readdirSync('/home/agent/.omp/agent/blobs').length);
-}
 console.log(`PASS ${agent}: saved session reopens with text and image data`);

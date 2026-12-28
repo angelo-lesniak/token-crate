@@ -9,5 +9,6 @@
   "youtube": { "enabled": false },
   "video": { "enabled": false },
   "pdf": { "provider": "unpdf" },
-  "summaryModel": "current"
+  "summaryModel": "current",
+  "ssrf": { "trustEnvProxy": true }
 }

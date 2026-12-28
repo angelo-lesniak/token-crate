@@ -3,8 +3,8 @@ description = "CPU-only fixture profile with a small real instruct model for age
 weights = "ci-small"
 
 [server]
-# oh-my-pi's base prompt (31 tools plus the skill catalog) is about 18K
-# tokens, so the agent-loop check needs a 32K context.
+# The agent's base prompt (its tools plus the skill catalog) and the
+# agent-loop check fit in a 32K context.
 ctx_size = 32768
 n_predict = 256
 parallel = 1

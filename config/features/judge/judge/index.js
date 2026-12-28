@@ -1,16 +1,14 @@
-// Advice from Kev-4B, a decision model on the judge service; it never
-// blocks a call. client.js talks to the service, each check has its
-// module (done.js, stall.js, and on-task.js), and report.js shows the user
-// what the judge did.
+// Advice from Nemotron-3.5-Decision-8B, a decision model on the judge
+// service; it never blocks a call. client.js talks to the service, each
+// check has its module (done.js, stall.js, and on-task.js), and report.js
+// shows the user what the judge did.
 //
-// TOKENCRATE_JUDGE_URL is http://judge:8080 in an offline session, the
-// judge's address on the default network in one with a route out (the
-// wrapper reads it), and empty without the service; the extension
-// registers nothing when it is empty or names any host other than `judge`
-// or an IPv4 address, so a session never asks a name its resolver could
-// send off the machine. TOKENCRATE_JUDGE_TIMEOUT_MS, how long one answer
-// may take on the judge's device, is set for every session as well; the
-// extension registers nothing without a positive number of milliseconds.
+// TOKENCRATE_JUDGE_URL is http://judge:4202, a loopback port of the
+// session, and empty without the service; the extension registers nothing
+// when it is empty or names any host other than `judge` or 127.0.0.1.
+// TOKENCRATE_JUDGE_TIMEOUT_MS, how long one answer may take on the judge's
+// device, is set for every session as well; the extension registers
+// nothing without a positive number of milliseconds.
 import { Judge } from "./client.js";
 import { DoneCheck } from "./done.js";
 import { OnTaskCheck } from "./on-task.js";
@@ -23,8 +21,7 @@ const TIMEOUT_MS = Number(process.env.TOKENCRATE_JUDGE_TIMEOUT_MS ?? "");
 function judgeOrigin(base) {
   try {
     const url = new URL(base);
-    const ipv4 = /^\d{1,3}(\.\d{1,3}){3}$/.test(url.hostname);
-    return url.protocol === "http:" && (url.hostname === "judge" || ipv4) ? url.origin : "";
+    return url.protocol === "http:" && ["judge", "127.0.0.1"].includes(url.hostname) ? url.origin : "";
   } catch {
     return "";
   }
@@ -57,13 +54,13 @@ export default function (pi) {
     stall.newRun();
     typed = event.source !== "extension";
     if (!typed) return;
-    request = String(event.text ?? "").slice(0, 4000);
+    request = String(event.text ?? "").slice(0, 2000);
     done.newPrompt();
     stall.newPrompt();
   });
 
   pi.on("before_agent_start", (event) => {
-    if (typed && event.messageType === "user") request = String(event.prompt ?? "").slice(0, 4000);
+    if (typed && event.messageType === "user") request = String(event.prompt ?? "").slice(0, 2000);
     typed = false;
   });
 

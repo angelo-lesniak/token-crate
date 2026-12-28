@@ -1,6 +1,6 @@
 schema = 1
-description = "Playwright 1.65.1 with its Chromium, Firefox, and WebKit builds, the `playwright-cli` command, @playwright/test, and Xvfb for headed runs"
-brings = "@playwright/test 1.65, Chromium, Firefox, WebKit"
+description = "Playwright 1.66.1 with its Chromium, Firefox, and WebKit builds, the `playwright-cli` command, @playwright/test, and Xvfb for headed runs"
+brings = "@playwright/test 1.66, Chromium, Firefox, WebKit"
 skills = ["playwright/playwright-cli"]
 # Each browser runs dozens of processes and threads: `playwright test`
 # with one worker per CPU in two engines, or three idle playwright-cli
@@ -135,28 +135,28 @@ check = [
 ]
 note = "`playwright-cli open --browser=chromium <url>` (or `firefox`, `webkit`). Firefox WebGL, WebKit pointer lock: `--headed`, open to `close` in one `xvfb-run -a bash -c`, not `tokencrate-display run`. WebGPU: Chromium, `--config=/etc/playwright/webgpu.json`. `read` a screenshot; else `snapshot`/`eval`."
 
-# The builds of playwright-core 1.65.1 (browsers.json), from the URLs
+# The builds of playwright-core 1.66.1 (browsers.json), from the URLs
 # `playwright install` uses on Debian 13; the headless shell is what
 # @playwright/test's headless Chromium runs, and ffmpeg records videos.
 [[asset]]
-url = "https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-linux64.zip"
-sha256 = "370601106c1b5619aae5f06f7a3fdc60836486135934779461e2a208d777f596"
-into = "/opt/chromium/chromium-1255"
+url = "https://cdn.playwright.dev/builds/cft/161.0.8219.4/linux64/chrome-linux64.zip"
+sha256 = "bab3d35844e4db61a3393fef2347fb6c8f41d2e8a5eaafb2aa87e4696684d859"
+into = "/opt/chromium/chromium-1260"
 
 [[asset]]
-url = "https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-headless-shell-linux64.zip"
-sha256 = "77a6442fd3c8acd3bef9e1067fc26f5ef464277d22f0e8cb58dc3e4077a3e458"
-into = "/opt/chromium/chromium_headless_shell-1255"
+url = "https://cdn.playwright.dev/builds/cft/161.0.8219.4/linux64/chrome-headless-shell-linux64.zip"
+sha256 = "5a72bbd73f9031eaca95a604d8e0c2a88286bf35109f2036928ca28c0152a430"
+into = "/opt/chromium/chromium_headless_shell-1260"
 
 [[asset]]
-url = "https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1572/firefox-debian-13.zip"
-sha256 = "9d55253a66d141afceb1459221d915d06ff923eb0df2309274dfac87939fabc1"
-into = "/opt/playwright/firefox-1572"
+url = "https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1589/firefox-debian-13.zip"
+sha256 = "237d9d1bce586c90551cdcf8b7157b09e1af4601b58fd818290abe24d8f3ea28"
+into = "/opt/playwright/firefox-1589"
 
 [[asset]]
-url = "https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2388/webkit-debian-13.zip"
-sha256 = "632d78dbf3d42a0575df4b8e2100cb0694c7089a204c6518d72f16fbe8a94d8c"
-into = "/opt/playwright/webkit-2388"
+url = "https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2413/webkit-debian-13.zip"
+sha256 = "1a6392f1b0f3196f029d1bdb2459dedfc0604d632e33e014fd5d16676eb27346"
+into = "/opt/playwright/webkit-2413"
 
 [[asset]]
 url = "https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip"

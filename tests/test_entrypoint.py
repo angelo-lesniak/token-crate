@@ -3,16 +3,20 @@ temporary root that stands in for the container's fixed paths."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
+import signal
+import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
-from tests.support import SOURCE_ROOT
-from tokencrate import skills
+from tests.support import SOURCE_ROOT, free_port
+from tokencrate import keyfiles, skills
 
 ENTRYPOINT = SOURCE_ROOT / "services" / "agents" / "entrypoint.sh"
 PI_SETTINGS = SOURCE_ROOT / "config" / "agents" / "pi" / "settings.json"
@@ -39,13 +43,9 @@ class EntrypointTests(unittest.TestCase):
         ):
             path.mkdir(parents=True)
         shutil.copy(PI_SETTINGS, self.static / "settings.json")
-        shutil.copy(SOURCE_ROOT / "config" / "agents" / "omp" / "config.yml", self.static / "config.yml")
         (self.generated / "models.json").write_text(
             '{"providers":{"tokencrate":{"models":[{"id":"fixture-profile","contextWindow":131072},'
             '{"id":"small-profile","contextWindow":32768}]}}}\n'
-        )
-        (self.generated / "models.yml").write_text(
-            '{"providers": {"tokencrate": {"models": [{"id": "fixture-profile"}]}}}\n'
         )
         (self.project / "README.md").write_text("project file\n")
 
@@ -139,58 +139,124 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(overrides["tokencrate/small-profile"], written)
         self.assertEqual(overrides["tokencrate/fixture-profile"], {"reserveTokens": 20480, "keepRecentTokens": 20000})
 
-    def test_a_session_with_a_route_out_trusts_no_host_in_the_guard(self) -> None:
-        # The guard feature's seed, as its build step installs it.
+    def test_the_guard_keeps_its_seeded_hosts(self) -> None:
+        # The guard feature's seed, as its build step installs it: every
+        # session is without a network, where a service name is its own
+        # loopback, so its trusted names stay.
         seeded = self.image / "home-seed" / ".pi" / "agent" / "pi-warden" / "config.json"
         seeded.parent.mkdir(parents=True)
         shutil.copy(SOURCE_ROOT / "config" / "features" / "guard" / "pi-warden.json", seeded)
         shipped = json.loads(seeded.read_text())
-        self.assertEqual(shipped["taint"]["allowHosts"], ["llama", "judge", "hindsight"])
+        self.assertEqual(shipped["taint"]["allowHosts"], ["llama", "judge"])
+        result = self.run_entrypoint("pi", "true")
+        self.assertEqual(result.returncode, 0, result.stderr)
         written = self.home / ".pi" / "agent" / "pi-warden" / "config.json"
-        for egress, hosts in (("", shipped["taint"]["allowHosts"]), ("1", [])):
-            with self.subTest(egress=egress):
-                result = self.run_entrypoint("pi", "true", TOKENCRATE_EGRESS=egress)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                config = json.loads(written.read_text())
-                self.assertEqual(config["taint"]["allowHosts"], hosts)
-                self.assertEqual({**config, "taint": shipped["taint"]}, shipped)
-        # Without the guard there is nothing to change.
-        seeded.unlink()
-        self.assertEqual(self.run_entrypoint("pi", "true", TOKENCRATE_EGRESS="1").returncode, 0)
-        self.assertFalse(written.exists())
+        self.assertEqual(json.loads(written.read_text()), shipped)
 
     def test_without_an_image_package_list_no_package_is_configured(self) -> None:
         self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
         self.assertEqual(self.settings()["packages"], [])
 
-    def test_omp_settings_are_the_repository_file_plus_the_default_model(self) -> None:
-        result = self.run_entrypoint("omp", "bash", "-c", 'printf "%s\\n" "$PI_CONFIG_FILES"')
+    def test_the_published_ports_are_named_in_the_global_context_file(self) -> None:
+        seed = self.image / "home-seed" / ".pi" / "agent"
+        seed.mkdir(parents=True)
+        (seed / "AGENTS.md").write_text("tools note\n")
+        note = self.home / ".pi" / "agent" / "AGENTS.md"
+        self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
+        self.assertEqual(note.read_text(), "tools note\n")
+        result = self.run_entrypoint("pi", "true", TOKENCRATE_PUBLISH="5000:5000,47080:80")
         self.assertEqual(result.returncode, 0, result.stderr)
-        # The repository file is the overlay, which outranks the home copy;
-        # the home copy is the file oh-my-pi reads and rewrites, so a model
-        # chosen in a session applies to it.
-        self.assertEqual(result.stdout.strip(), f"{self.static}/config.yml")
-        config = self.home / ".omp" / "agent" / "config.yml"
-        written = config.read_text()
-        self.assertIn("shellPath: /bin/bash", written)
-        self.assertIn("modelRoles:\n  default: tokencrate/fixture-profile\n", written)
-        self.assertTrue(os.access(config, os.W_OK), "oh-my-pi must be able to save its settings for the session")
-        self.assertTrue((self.home / ".omp" / "agent" / "models.yml").is_file())
+        written = note.read_text()
+        self.assertTrue(written.startswith("tools note\n"))
+        self.assertIn(
+            "The host reaches port 5000 at 127.0.0.1:5000, port 80 at 127.0.0.1:47080, "
+            "and no other port of this container.",
+            written,
+        )
+
+    def with_shim(self, spec: str, *command: str, **extra: str) -> subprocess.CompletedProcess:
+        """A session whose shim serves `spec`, in which {socket} is the path of
+        a server's socket."""
+        shutil.copy(SOURCE_ROOT / "services" / "agents" / "shim.js", self.prefix / "etc" / "tokencrate" / "shim.js")
+        self.addCleanup(self.end_shim)
+        return self.run_entrypoint("pi", *command, TOKENCRATE_SHIM=spec.format(socket=self.prefix / "x.sock"), **extra)
+
+    def end_shim(self) -> None:
+        """The shim and the loop that starts it again outlive the script; in a
+        container they end with it. The loop goes first."""
+        found = []
+        for process in Path("/proc").glob("[0-9]*"):
+            try:
+                words = (process / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if any(word.startswith(os.fsencode(self.prefix)) for word in words):
+                found.append((b"tokencrate-shim" not in words, int(process.name)))
+        for _, pid in sorted(found):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
+    def serve(self) -> None:
+        server = socket.socket(socket.AF_UNIX)
+        server.bind(str(self.prefix / "x.sock"))
+        server.listen()
+        self.addCleanup(server.close)
+
+        def answer() -> None:
+            with contextlib.suppress(OSError):
+                while True:
+                    client, _ = server.accept()
+                    with client:
+                        client.sendall(b"the model\n")
+
+        threading.Thread(target=answer, daemon=True).start()
+
+    def test_the_shim_serves_the_session_before_its_command_runs_and_survives_a_kill(self) -> None:
+        self.serve()
+        port = free_port()
+        ask = f'[[ "$(exec 3<>/dev/tcp/127.0.0.1/{port} && cat <&3)" == "the model" ]]'
+        # The kill by name is what an agent's `pkill node` does.
+        kill = f"kill $(pgrep -f '^node .*{self.prefix}'); until {ask} 2>/dev/null; do sleep 0.05; done"
+        result = self.with_shim(
+            f"in:{port}={{socket}}", "bash", "-c", f'{ask} && {kill}; echo "shim=${{TOKENCRATE_SHIM-unset}}"'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "shim=unset\n")
+
+    def test_a_session_whose_shim_or_socket_is_missing_is_refused(self) -> None:
+        # Bash counts SECONDS on from the value it finds: a second is left.
+        result = self.with_shim(f"in:{free_port()}={{socket}}", "echo", "started", SECONDS="9")
+        self.assertIn(f"no server listens on {self.prefix}/x.sock; run on the host: bash", result.stderr)
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
+        self.serve()
+        port = free_port()
+        with socket.create_server(("127.0.0.1", port)):
+            result = self.with_shim(f"in:{port}={{socket}}", "echo", "started", SECONDS="9")
+        self.assertRegex(result.stderr, f"the shim does not serve in:{port}=.*: ")
+        self.assertEqual((result.returncode, result.stdout), (1, ""))
 
     def test_the_mounted_keys_file_is_exported_and_nothing_else_is(self) -> None:
         show = 'printf "%s|%s\\n" "${ANTHROPIC_API_KEY-unset}" "${OPENAI_API_KEY-unset}"'
-        without = self.run_entrypoint("omp", "bash", "-c", show)
+        without = self.run_entrypoint("pi", "bash", "-c", show)
         self.assertEqual((without.returncode, without.stdout), (0, "unset|unset\n"), without.stderr)
         keys = self.prefix / "etc" / "tokencrate" / "cloud-keys"
-        # The .env grammar: comments and blank lines, matching quotes removed,
-        # every other character of a value kept, trailing `=` included.
-        keys.write_text('# keys\n\nANTHROPIC_API_KEY="sk-ant=x=" \n')
-        mounted = self.run_entrypoint("omp", "bash", "-c", show, TOKENCRATE_CLOUD="1")
-        self.assertEqual((mounted.returncode, mounted.stdout), (0, "sk-ant=x=|unset\n"), mounted.stderr)
+        # The wrapper reads the file by the .env grammar (comments and blank
+        # lines, matching quotes removed once) and writes each value as
+        # read; the session gets it as it stands: inner quotes, a quoted
+        # trailing space, and a trailing `=` kept.
+        source = self.prefix / "cloud-keys.env"
+        source.write_text('# keys\n\nANTHROPIC_API_KEY="\'sk-ant=x=\'" \nOPENAI_API_KEY="sk-o "\n')
+        source.chmod(0o600)
+        copy = keyfiles.SessionKeys("cloud-keys", keyfiles.CLOUD_KEYS_MOUNT_TARGET, tuple(keyfiles.cloud_keys(source)))
+        keyfiles.write_copies(self.prefix / "private", (copy,))
+        shutil.copy(self.prefix / "private" / "cloud-keys", keys)
+        mounted = self.run_entrypoint("pi", "bash", "-c", show, TOKENCRATE_CLOUD="1")
+        self.assertEqual((mounted.returncode, mounted.stdout), (0, "'sk-ant=x='|sk-o \n"), mounted.stderr)
         for content, message in (
             ("not a key line\n", "line 1 is not NAME=value"),
             ("OPENAI_API_KEY=sk\r\n", "line 1 has a carriage return"),
-            ("# fine\nPATH=/evil\n", "line 2 sets PATH, which the agent image owns"),
+            # The copy's line numbers are not the file's: a name refusal names the variable alone.
+            ("# fine\nPATH=/evil\n", "the cloud keys file sets PATH, which the agent image owns"),
             ("TOKENCRATE_PROFILE=other\n", "sets TOKENCRATE_PROFILE"),
             # The judge's address, which only the wrapper passes.
             ("TOKENCRATE_JUDGE_URL=http://example.invalid\n", "sets TOKENCRATE_JUDGE_URL"),
@@ -209,30 +275,86 @@ class EntrypointTests(unittest.TestCase):
             ("NUGET_PACKAGES=/tmp/x\n", "sets NUGET_PACKAGES"),
             ("NPM_CONFIG_UPDATE_NOTIFIER=true\n", "sets NPM_CONFIG_UPDATE_NOTIFIER"),
             ("NODE_OPTIONS=--require=/tmp/x.js\n", "sets NODE_OPTIONS"),
-            # The memory features' store and server, which `agent pi --memory` sets.
+            # The memory feature's store, which `agent pi --memory` sets.
             ("PI_MEMORY_DIR=/tmp/x\n", "sets PI_MEMORY_DIR"),
-            ("HINDSIGHT_API_URL=https://example.invalid\n", "sets HINDSIGHT_API_URL"),
-            ("HINDSIGHT_OPT_IN_PATHS=/\n", "sets HINDSIGHT_OPT_IN_PATHS"),
             ("PI_WEB_SKIP_VERSION_CHECK=0\n", "sets PI_WEB_SKIP_VERSION_CHECK"),
             ("NEXT_TELEMETRY_DISABLED=0\n", "sets NEXT_TELEMETRY_DISABLED"),
             ("NEXT_PRIVATE_DEBUG=1\n", "sets NEXT_PRIVATE_DEBUG"),
             ("SKILLS_API_URL=https://example.invalid\n", "sets SKILLS_API_URL"),
             ("PI_OAUTH_CALLBACK_HOST=0.0.0.0\n", "sets PI_OAUTH_CALLBACK_HOST"),
+            # The proxy settings, which would take a filtered session's
+            # requests past or off its session proxy.
+            ("HTTPS_PROXY=http://example.invalid:3128\n", "sets HTTPS_PROXY"),
+            ("HTTP_PROXY=http://example.invalid:3128\n", "sets HTTP_PROXY"),
+            ("NO_PROXY=*\n", "sets NO_PROXY"),
+            ("ALL_PROXY=socks5://example.invalid\n", "sets ALL_PROXY"),
+            ("NODE_USE_ENV_PROXY=0\n", "sets NODE_USE_ENV_PROXY"),
+            ("PLAYWRIGHT_MCP_PROXY_BYPASS=*\n", "sets PLAYWRIGHT_MCP_PROXY_BYPASS"),
+            ("https_proxy=http://example.invalid:3128\n", "line 1 is not NAME=value"),
         ):
             with self.subTest(content=content):
                 keys.write_text(content)
-                refused = self.run_entrypoint("omp", "true")
+                refused = self.run_entrypoint("pi", "true")
                 self.assertNotEqual(refused.returncode, 0)
                 self.assertIn(message, refused.stderr)
         # A session that asked for the keys refuses to start without the
         # file, and a directory in its place (an engine creates one for a
         # missing bind source) is no file.
         keys.unlink()
-        self.assertEqual(self.run_entrypoint("omp", "true").returncode, 0)
-        missing = self.run_entrypoint("omp", "true", TOKENCRATE_CLOUD="1")
+        self.assertEqual(self.run_entrypoint("pi", "true").returncode, 0)
+        missing = self.run_entrypoint("pi", "true", TOKENCRATE_CLOUD="1")
         self.assertIn("not mounted as a regular file", missing.stderr)
         keys.mkdir()
-        self.assertIn("not mounted as a regular file", self.run_entrypoint("omp", "true").stderr)
+        self.assertIn("not mounted as a regular file", self.run_entrypoint("pi", "true").stderr)
+
+    def test_the_git_tokens_copy_answers_git_through_the_helper_and_never_the_environment(self) -> None:
+        dummy = "dummy-not-a-token-31b7"
+        helper = self.prefix / "usr" / "local" / "bin" / "tokencrate-git-credential"
+        helper.parent.mkdir(parents=True)
+        shutil.copy(SOURCE_ROOT / "services" / "agents" / "git-credential.sh", helper)
+        copy = self.prefix / "etc" / "tokencrate" / "git-tokens"
+        fill = (
+            'for request in "https github.com" "https GitHub.com" "http github.com" "https gitlab.com" '
+            '"https github.com:8443"; do set -- $request; '
+            'printf "protocol=%s\\nhost=%s\\n\\n" "$1" "$2" | git credential fill 2>/dev/null '
+            '| tr "\\n" " "; echo "| $1 $2"; done; '
+            "printf 'protocol=https\\nhost=github.com\\nusername=u\\npassword=p\\n\\n' | git credential approve; "
+            "printf 'protocol=https\\nhost=github.com\\n\\n' | git credential reject; "
+            'env | grep -c "^GIT_TOKEN_" || true; '
+            'git config --file "$GIT_CONFIG_GLOBAL" --get-all credential.helper || true'
+        )
+        quiet = {"GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1"}
+        without = self.run_entrypoint("pi", "bash", "-c", fill, **quiet)
+        self.assertEqual(without.returncode, 0, without.stderr)
+        self.assertNotIn("password=", without.stdout)
+        self.assertTrue(without.stdout.endswith("| https github.com:8443\n0\n"), without.stdout)
+        copy.write_text(f"GIT_TOKEN_GITHUB_COM={dummy}\n")
+        mounted = self.run_entrypoint("pi", "bash", "-c", fill, **quiet)
+        self.assertEqual(mounted.returncode, 0, mounted.stderr)
+        lines = mounted.stdout.splitlines()
+        answer = f"protocol=https host=github.com username=tokencrate password={dummy} "
+        self.assertEqual(lines[0], f"{answer}| https github.com")
+        self.assertEqual(
+            lines[1], f"protocol=https host=GitHub.com username=tokencrate password={dummy} | https GitHub.com"
+        )
+        for line in lines[2:5]:
+            self.assertNotIn("password=", line)
+        self.assertEqual(lines[5:], ["0", f"{helper} {copy}"])
+        self.assertEqual(copy.read_text(), f"GIT_TOKEN_GITHUB_COM={dummy}\n")
+        self.assertNotIn(dummy, mounted.stderr)
+        # A directory in its place (an engine creates one for a missing
+        # bind source) is refused.
+        copy.unlink()
+        copy.mkdir()
+        self.assertIn("the Git tokens copy is not mounted as a regular file", self.run_entrypoint("pi", "true").stderr)
+        # The cloud keys copy refuses a Git token line, naming the variable
+        # (the wrapper refuses it in the file first, naming the line).
+        copy.rmdir()
+        (self.prefix / "etc" / "tokencrate" / "cloud-keys").write_text(f"# x\nGIT_TOKEN_GITHUB_COM={dummy}\n")
+        refused = self.run_entrypoint("pi", "true", TOKENCRATE_CLOUD="1")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("the cloud keys file sets GIT_TOKEN_GITHUB_COM; a Git token belongs in", refused.stderr)
+        self.assertNotIn(dummy, refused.stderr)
 
     def test_a_cloud_session_keeps_subagents_without_a_model_of_their_own_on_the_profile(self) -> None:
         (self.prefix / "etc" / "tokencrate" / "cloud-keys").write_text("OPENAI_API_KEY=sk\n")
@@ -263,9 +385,6 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(settings["compaction"]["modelOverrides"], {})
         written = json.loads((self.home / ".pi" / "agent" / "models.json").read_text())
         self.assertEqual(written, {"providers": {}})
-        # oh-my-pi has no cloud models here, so it still needs a profile.
-        omp = self.run_entrypoint("omp", "true", TOKENCRATE_PROFILE="")
-        self.assertIn("TOKENCRATE_PROFILE must name a rendered profile", omp.stderr)
 
     def test_children_get_the_listed_features_extensions_and_their_roles_tools(self) -> None:
         # A roles child loads no extension of the session; child-tools.json
@@ -290,7 +409,9 @@ class EntrypointTests(unittest.TestCase):
         result = self.run_entrypoint("pi", "true")
         self.assertEqual(result.returncode, 0, result.stderr)
         subagents = self.settings()["subagents"]
-        self.assertEqual(subagents["defaultSubagentOnlyExtensions"], [*guard, lens, search])
+        self.assertEqual(
+            subagents["defaultSubagentOnlyExtensions"], ["/etc/tokencrate/agent/retry.js", *guard, lens, search]
+        )
         overrides = {role: entry["tools"] for role, entry in subagents["agentOverrides"].items()}
         self.assertEqual(
             overrides,
@@ -343,8 +464,8 @@ class EntrypointTests(unittest.TestCase):
         self.assertIn("frontmatter name is 'missing'", result.stderr)
 
     def test_rejections(self) -> None:
-        self.assertIn("must be pi or omp", self.run_entrypoint("claude", "true").stderr)
-        self.assertIn("must be pi or omp", self.run_entrypoint("pi-odin", "true").stderr)
+        for agent in ("omp", "claude", "pi-odin"):
+            self.assertIn("TOKENCRATE_AGENT must be pi", self.run_entrypoint(agent, "true").stderr)
         self.assertIn("is not fetched", self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="missing/skill").stderr)
         self.assertIn("unsafe skill name", self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="../x/y").stderr)
         self.assertIn("unsafe skill name", self.run_entrypoint("pi", "true", TOKENCRATE_SKILLS="bare").stderr)

@@ -10,6 +10,5 @@ Describe the user-visible outcome and why the change belongs in TokenCrate.
 - [ ] Documentation, and the validation status for a run you made, are
       updated for user-visible behavior
 
-[CONTRIBUTING.md](https://github.com/angelo-lesniak/token-crate/blob/main/CONTRIBUTING.md)
-says which changes need which checks and what a profile or pin change must
-attach.
+[CONTRIBUTING.md](https://github.com/angelo-lesniak/token-crate/blob/main/CONTRIBUTING.md#tests)
+says which changes need which checks.

@@ -1,6 +1,6 @@
 schema = 1
-description = "Godot 4.7.2 (editor, headless or windowed on the virtual display) with the non-threaded web export templates and `godot-serve`, which serves a web export on 127.0.0.1"
-brings = "Godot 4.7 with web export templates"
+description = "Godot 4.8 (editor, headless or windowed on the virtual display) with the non-threaded web export templates and `godot-serve`, which serves a web export on 127.0.0.1"
+brings = "Godot 4.8 with web export templates"
 # Godot renders only in a window: --headless runs the dummy renderer,
 # which writes no movie frames.
 requires = ["display"]
@@ -21,7 +21,7 @@ apt = [
 # the editor `4.8.stable.official.<commit>`). The preset is the one the
 # note offers a project without one.
 build = [
-  "ln -s /opt/godot/Godot_v4.7.2-stable_linux.x86_64 /opt/godot/godot",
+  "ln -s /opt/godot/Godot_v4.8-stable_linux.x86_64 /opt/godot/godot",
   'version=$(cat /opt/godot/templates/version.txt); case "$(/opt/godot/godot --headless --version)" in "$version".*) ;; *) false ;; esac',
   "install -m 0755 godot /usr/local/bin/godot",
   "install -m 0755 godot-serve /usr/local/bin/godot-serve",
@@ -51,12 +51,12 @@ note = "To capture frames (not --headless): `tokencrate-display run --wait --tim
 # default and which runs without the cross-origin isolation headers
 # threads need.
 [[asset]]
-url = "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip"
-sha256 = "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4"
+url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip"
+sha256 = "df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893"
 into = "/opt/godot"
 
 [[asset]]
-url = "https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz"
-sha256 = "f298490b8d44d934be425a5a65a51bf15f422428b229a06a6e11d9ffea248011"
+url = "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz"
+sha256 = "b8469c093e25fab3b78c8e3e12474cd962550116ba363eac7bb83adc9c730c78"
 into = "/opt/godot"
 members = ["templates/version.txt", "templates/web_nothreads_debug.zip", "templates/web_nothreads_release.zip"]

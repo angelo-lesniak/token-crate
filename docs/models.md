@@ -1,22 +1,18 @@
 # Models and profiles
 
-**Weights** are what you download: one GGUF quantization of one model
-(one file, or the parts of a split file), pinned to a Hugging Face
-commit with byte sizes and SHA-256 checksums. A **profile** is how
-llama-server runs downloaded weights: context size, slots, KV cache
-types, speculative decoding, reasoning effort, sampling, and the host
-memory it needs. The same weights can serve several profiles, or none.
-Every profile declares the GPU memory it needs in `[requires] vram_gib`,
-and the system memory in `ram_gib` when it keeps expert weights there
-(`n_cpu_moe`); `doctor --profile` compares both with the host. The
-shipped profiles declare 15 to 32 GiB; if none fits your card, [write
-your own](#write-a-profile-for-another-card).
+**Weights** are what you download: one GGUF quantization of one model,
+pinned to a Hugging Face commit with checksums. A **profile** is how the
+model server runs downloaded weights: context size, slots, reasoning
+effort, sampling, and the memory it needs. A **slot** is the context that
+one conversation gets; a profile with two slots serves two conversations
+at once.
+
+Every profile declares the GPU memory it needs, and the system memory when
+it keeps weights there; `doctor --profile` compares both with the host. The
+shipped profiles need 15 to 32 GiB; if none fits your card, [write your
+own](#write-a-profile-for-another-card).
 
 ## Included weights
-
-The manifests under `config/weights/` hold the files and sources of
-each; `bash bin/tokencrate weights list` prints them with their
-descriptions.
 
 | Weights | Download | Notes |
 | --- | ---: | --- |
@@ -29,7 +25,7 @@ descriptions.
 | `glm-5.3-flash-orcarouter-uncensored-q2-k` | 116.9 GB | uncensored; 96 GB RAM tier; [gated](#hugging-face-access-and-storage); [build gate](#build-gate) |
 | `qwen3.8-flash-next-ud-q4-k-xl` | 112.2 GB | 96 GB RAM tier; includes the 0.9 GB projector |
 | `qwen3.8-flash-next-orcarouter-uncensored-q4-k-s` | 112.7 GB | uncensored; 96 GB RAM tier; gated; includes its own 0.9 GB projector |
-| `kev-4b-q4-k-m` | 3.0 GB | no profile; the [judge service](configuration.md#memory-server-and-judge-service) serves it |
+| `nemotron-3.5-decision-8b-q4-k-m` | 5.8 GB | no profile; the [judge service](configuration.md#judge-service) serves it |
 
 `weights fetch` prints every license and model card before it writes
 files; review them yourself. The repository's MIT license does not
@@ -37,95 +33,68 @@ cover weights.
 
 ## Included profiles
 
-The profile files under `config/profiles/` hold every setting; `bash
-bin/tokencrate profiles list` prints each profile's weights,
-`[requires]`, build wait, and description. A profile id ends in its
-context per slot, in units of 1,024 tokens, with the slot count in
-front when there is more than one: `-128k` is one 128K slot, `-2x128k`
-two 128K slots.
-
-pi's `/model` selector and pi-web's model menu show each profile's
-description, such as
-`Qwen3.8-27B Q4 uncensored · 1x128K · MTP vision ~ [26G]`: the model and its quantization, `uncensored` for
-[abliterated](#uncensored-profiles) weights, the slot count and the
-context per slot, the flags `MTP` (drafting), `vision` (the
-[projector](#vision) loads), and `f16KV` (an unquantized KV cache), a
-status such as `unverified`, and after `~` the `[requires]` memory:
-`[29G]` of GPU memory, `[29G+96G]` with system memory.
+A profile id ends in its context per slot, in units of 1,024 tokens, with
+the slot count in front when there is more than one: `-128k` is one 128K
+slot, `-2x128k` two 128K slots. The files under `config/profiles/` hold
+every setting.
 
 | Profile | Context | Slots | `[requires]` | Generation, short / long prompt (tokens/s) | Generation in a full slot (tokens/s) | Use it for |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `qwen3.8-27b-q4-mtp-2x128k` (default) | 256K total, 128K per slot | 2 | 31 GiB | ~170 / ~150 | not measured | an agent beside its subagents or another client, such as the built-in chat UI, on one loaded model |
-| `qwen3.8-27b-q4-mtp-256k` | 256K | 1 | 32 GiB | ~170 / ~150 | ~50 | a single agent, for the longest sessions, at the model's trained context |
-| `qwen3.8-27b-q4-mtp-160k` | 160K | 1 | 27 GiB | ~170 / ~150 | ~70 | a single agent beside the judge service on the card |
-| `qwen3.8-27b-q4-mtp-3x80k` | 240K total, 80K per slot | 3 | 31 GiB | ~170 / ~150 | not measured | three clients |
-| `qwen3.8-27b-q4-mtp-4x64k` | 256K total, 64K per slot | 4 | 32 GiB | ~170 / ~150 | not measured | four clients |
-| `qwen3.8-27b-q4-mtp-2x80k` | 160K total, 80K per slot | 2 | 27 GiB | ~170 / ~150 | not measured | two clients beside the judge service on the card |
-| `qwen3.8-27b-q4-mtp-3x56k` | 168K total, 56K per slot | 3 | 27 GiB | ~170 / ~150 | not measured | three clients beside the judge service on the card, without vision |
-| `qwen3.8-27b-q4-mtp-f16kv-160k` | 160K | 1 | 32 GiB | ~170 / ~160 | not measured | an unquantized KV cache, for long documents and tool calls |
-| `qwen3.8-27b-q6-mtp-96k` | 96K | 1 | 32 GiB | ~120 / ~110 | not measured | the larger Q6 quantization |
-| `qwen3.8-27b-q3-32k` | 32K | 1 | 15 GiB | ~90 / ~90 | ~80 | smaller cards with the 27B; answer quality is not measured |
-| `gpt-oss-20b-2x128k` | 256K total, 128K per slot | 2 | 23 GiB | ~360 / ~330 | ~170 | fast chat and a tool-calling fallback |
-| `gpt-oss-20b-32k` | 32K | 1 | 15 GiB | ~360 / ~330 | ~230 | [smaller cards](#write-a-profile-for-another-card) |
+| `qwen3.8-27b-q4-mtp-2x128k` (default) | 256K total, 128K per slot | 2 | 31 GiB | ~180 / ~160 | not measured | an agent beside its subagents or another client, such as the built-in chat UI, on one loaded model |
+| `qwen3.8-27b-q4-mtp-256k` | 256K | 1 | 32 GiB | ~180 / ~160 | ~50 | a single agent, for the longest sessions, at the model's trained context |
+| `qwen3.8-27b-q4-mtp-160k` | 160K | 1 | 27 GiB | ~180 / ~160 | ~70 | a single agent, with 5 GiB of the card left for other programs |
+| `qwen3.8-27b-q4-mtp-3x80k` | 240K total, 80K per slot | 3 | 31 GiB | ~180 / ~160 | not measured | three clients |
+| `qwen3.8-27b-q4-mtp-4x64k` | 256K total, 64K per slot | 4 | 32 GiB | ~180 / ~160 | not measured | four clients |
+| `qwen3.8-27b-q4-mtp-2x80k` | 160K total, 80K per slot | 2 | 27 GiB | ~180 / ~160 | not measured | two clients, with the same room left |
+| `qwen3.8-27b-q4-mtp-3x56k` | 168K total, 56K per slot | 3 | 27 GiB | ~180 / ~160 | not measured | three clients without vision, with the same room left |
+| `qwen3.8-27b-q4-mtp-f16kv-160k` | 160K | 1 | 32 GiB | ~180 / ~170 | not measured | an unquantized KV cache, for long documents and tool calls |
+| `qwen3.8-27b-q6-mtp-96k` | 96K | 1 | 32 GiB | ~120 / ~120 | not measured | the larger Q6 quantization |
+| `qwen3.8-27b-q3-32k` | 32K | 1 | 16 GiB | ~100 / ~100 | ~80 | smaller cards with the 27B; quality on agent work is not measured |
+| `gpt-oss-20b-2x128k` | 256K total, 128K per slot | 2 | 23 GiB | ~380 / ~350 | ~170 | fast chat and a tool-calling fallback |
+| `gpt-oss-20b-32k` | 32K | 1 | 15 GiB | ~380 / ~350 | ~230 | [smaller cards](#write-a-profile-for-another-card) |
 | `gpt-oss-20b-igpu-32k` | 32K | 1 | 15 GiB | ~8 / ~7 | not measured | testing `LLM_DEVICE=amd` on an integrated GPU; chat and `bench`, not agent work |
-| `qwen3.8-27b-q4-uncensored-mtp-160k` | 160K | 1 | 27 GiB | ~150 / ~150 | ~70 | the 160K profile, [uncensored](#uncensored-profiles) |
+| `qwen3.8-27b-q4-uncensored-mtp-160k` | 160K | 1 | 27 GiB | ~150 / ~160 | ~70 | the 160K profile, [uncensored](#uncensored-profiles) |
 | `qwen3.8-27b-q4-uncensored-mtp-256k` | 256K | 1 | 31 GiB | ~150 / ~160 | not measured | a single agent, uncensored |
-| `glm-5.3-flash-q2-128k` | 128K | 1 | 30 GiB and 96 GiB RAM | ~10 / ~20 | ~20 | the [96 GB RAM tier](#the-96-gb-ram-tier) |
+| `glm-5.3-flash-q2-128k` | 128K | 1 | 32 GiB and 96 GiB RAM | ~20 / ~20 | ~20 | the [96 GB RAM tier](#the-96-gb-ram-tier) |
 | `glm-5.3-flash-q2-uncensored-64k` | 64K | 1 | 30 GiB and 96 GiB RAM | not measured | not measured | uncensored, no memory margin; waits behind the [build gate](#build-gate) |
-| `qwen3.8-flash-next-q4-128k` | 128K | 1 | 29 GiB and 96 GiB RAM | ~30 / ~30 | ~30 | the 96 GB RAM tier |
-| `qwen3.8-flash-next-q4-uncensored-128k` | 128K | 1 | 29 GiB and 96 GiB RAM | ~30 / ~30 | not measured | the 96 GB RAM tier, uncensored |
+| `qwen3.8-flash-next-q4-128k` | 128K | 1 | 29 GiB and 96 GiB RAM | ~40 / ~40 | ~30 | the 96 GB RAM tier |
+| `qwen3.8-flash-next-q4-uncensored-128k` | 128K | 1 | 29 GiB and 96 GiB RAM | ~40 / ~40 | not measured | the 96 GB RAM tier, uncensored |
 
-The `[requires]` memory and the speeds were measured with CUDA on an
-RTX 5090, except those of `gpt-oss-20b-igpu-32k`, measured through
-Vulkan on a Radeon 610M (gfx1036, 2 compute units); on any other
-[device](configuration.md#devices) neither is measured. The generation
-speeds are for one request at a time, rounded to the nearest ten, or
-below ten to a whole number: the short and the long run of `bench
---long`, a prompt of about 260 and of about 6,000 tokens, and in the
-full-slot column a reply of about 175 tokens that runs to the end of
-the slot. On the Qwen3.8-27B Q4 profiles, a prompt that shares no
-prefix with the previous request takes about 10 s before the first
-token at 32K tokens, 25 s at 64K, 50 s at 100K, and 160 s in a full
-256K slot; an agent's next request reuses the cached prefix and
-processes only its new part. In a nearly full slot, the Qwen3.8-27B profiles and
-Flash-Next found every fact placed at any depth, GLM missed one of
-eight, and gpt-oss one in five, so prefer the Qwen profiles for work
-that relies on a long prompt.
+The memory and the speeds were measured with CUDA on an RTX 5090, except
+those of `gpt-oss-20b-igpu-32k`, measured through Vulkan on a Radeon 610M.
+On any other [device](configuration.md#devices), neither is measured. The
+speeds are for one request at a time, with a prompt of about 260 and of
+about 6,000 tokens (`bench --long`), and at the end of a full slot.
 
-A declared `[requires]` value is a ceiling that includes headroom:
-llama-server allocates the KV cache when the profile loads, so a full
-slot holds no more than an empty one. The Qwen profiles for a 32 GB
-card leave at least 1.5 GiB of it free after an image request, beside a
-desktop that holds about 0.6 GiB, and declare as `vram_gib` the memory
-then in use plus 1.5 GiB, rounded up to a whole GiB; each profile's
-comments give its measurement. A desktop that holds more takes from that
-margin: beside one of 0.8 GiB, `qwen3.8-27b-q4-mtp-160k` leaves 1.5 GiB
-free with the judge service on the card.
+On the Qwen3.8-27B Q4 profiles, a prompt that shares no beginning with the
+previous request takes about 10 s before the first token at 32K tokens,
+50 s at 110K, and 160 s in a full 256K slot; an agent's next request
+processes only its new part. In a nearly full slot, the Qwen profiles
+found every fact placed in the prompt, GLM missed one of eight, and
+gpt-oss one in five, so prefer the Qwen profiles for work that relies on
+a long prompt.
 
-The default profile has two 128K slots, so a subagent or a second client
-runs beside an agent; `qwen3.8-27b-q4-mtp-256k` gives a single agent one
-256K slot, and a second client waits for it. A profile with several slots splits `ctx_size` evenly. On
-the Qwen3.8-27B ones, two, three, and four requests generating at once
-total about 240, 320, and 370 tokens/s. Long prompts are processed one
-after another, and meanwhile the other slots generate only a few
-tokens/s. A request takes the idle slot whose cached prompt matches
-best, otherwise the least recently used one. A prompt that leaves its
-slot goes to a cache in system memory (8 GiB), and a request that
-continues it restores it in under a second instead of processing it
-again, so two slots can serve an orchestrator and two subagents it
-waits for. The cache holds about two 64K prompts or one 100K prompt and
-drops its oldest prompts when full.
+A `[requires]` value is a ceiling: a full slot needs no more memory than
+an empty one. The Qwen profiles for a 32 GB card leave at least 1.5 GiB of
+it free, beside a desktop that holds about 0.6 GiB; a desktop that holds
+more takes from that margin.
 
-One profile is loaded at a time: a request that names another profile waits
-for the running request, then the router unloads the loaded model and
-reads the other one's file from disk, so keep one profile for a session.
+A client that finds every slot busy waits. On the Qwen3.8-27B profiles,
+two, three, and four requests generating at once total about 240, 320, and
+370 tokens/s. Long prompts are processed one after another, and meanwhile
+the other slots generate only a few tokens/s. A conversation that lost its
+slot to another one is restored from a cache in system memory, which holds
+about two 64K prompts, so two slots can serve an orchestrator and the two
+subagents it waits for.
+
+One profile is loaded at a time: a request that names another profile
+unloads the loaded model and reads the other one's file from disk, so keep
+one profile for a session.
 
 Any OpenAI-compatible client on the host can use the running model server at
-`http://127.0.0.1:4207/v1` (port `LLM_PORT`). Every request names a
-profile id from `/v1/models` in its `model` field, and the router loads
-that profile on first use. A client on the host is outside the
-containment of the agent containers ([Privacy and
-containment](privacy.md#defaults-and-their-limits)).
+`http://127.0.0.1:4207/v1` (port `LLM_PORT`), with a profile id from
+`/v1/models` in its `model` field. Such a client is outside the
+containment of the agent containers ([llama API](privacy.md#llama-api)).
 
 ## Reasoning effort
 
@@ -134,169 +103,121 @@ their effort from the request. The effort is an instruction to the
 model, not a token budget. Higher effort means longer turns, and the
 Qwen template keeps earlier reasoning in the prompt, so a slot fills
 sooner. A client that sends no effort gets the profile's default:
-`xhigh` for Qwen, the default of the [model
-card](https://huggingface.co/Qwen/Qwen3.8-27B), and `medium` for gpt-oss,
-whose purpose is speed.
+`xhigh` for Qwen, the default of its [model
+card](https://huggingface.co/Qwen/Qwen3.8-27B), `medium` for gpt-oss (`low`
+in `gpt-oss-20b-igpu-32k`), and `high` for GLM. Choose another effort
+without reloading the model:
 
-The profiles declare these efforts: Qwen3.8 27B and Flash-Next `low`,
-`medium`, and `xhigh`, with thinking switchable off; gpt-oss `low`,
-`medium`, and `high`; GLM-5.3-Flash `low`, `high`, and `max`. Choose
-another effort without reloading the model:
-
-- **In pi and oh-my-pi**, use the thinking level: `/thinking low` in the
-  session, `--thinking low` on the command line, or
-  `defaultThinkingLevel` in the agent settings. Both agents start at
-  `xhigh` and send the level with every request. pi offers only the
-  declared levels, plus `off` where thinking can be switched off;
-  oh-my-pi sends an undeclared level as the nearest declared effort,
-  upward when one exists. On gpt-oss, pi's starting `xhigh` is not a
-  declared level; the effort pi then sends is a [known
-  gap](validation.md#known-gaps).
+- **In pi**, use the thinking level: `/thinking low` in the session or
+  `--thinking low` on the command line. pi starts at `xhigh` and offers
+  only the levels the profile declares, plus `off` where thinking can be
+  switched off. Where `xhigh` is not declared, pi takes the next higher
+  level, else the next lower one: `high` on gpt-oss, `max` on GLM.
 - **In any other client**, send `reasoning_effort` at the top level of
   the chat completion body, or `chat_template_kwargs` with
-  `reasoning_effort` and, for Qwen, `enable_thinking`.
+  `reasoning_effort` and, for Qwen, `enable_thinking`. The Qwen profiles
+  take `low`, `medium`, and `xhigh`, gpt-oss `low`, `medium`, and `high`,
+  and GLM-5.3-Flash `low`, `high`, and `max`.
 
 ## Vision
 
 A profile on weights with a multimodal projector, the file with
-`role = "mmproj"`, loads it and then accepts images in chat requests;
-the notes of [Included weights](#included-weights) name the weights
-that carry one. `mmproj` in `[server]` overrides this default:
+`role = "mmproj"`, accepts images in chat requests; the notes of [Included
+weights](#included-weights) name these weights. `mmproj = false` in a
+profile's `[server]` keeps it text-only and frees the projector's GPU
+memory, as `qwen3.8-27b-q4-mtp-3x56k` does.
 
-- `mmproj = false` keeps a profile text-only and frees the projector's
-  GPU memory. `qwen3.8-27b-q4-mtp-3x56k` sets it to fit beside the
-  judge service on the card.
-- `mmproj = true` states the default; `profiles check` refuses it for
-  weights without a projector.
+With a profile that loads the projector, pi's `read` tool sends an image
+file (PNG, JPEG, GIF, WebP) to the model; with any other profile, pi leaves
+the image out of the request. A client sends an image inline, as a `data:`
+URL; an `http` or `https` image URL fails, because the model server has no
+network.
 
-The agents' model lists declare image input only for a profile that
-loads the projector, so pi's `read` tool sends an image file (PNG,
-JPEG, GIF, WebP) to the model; with any other profile, pi leaves the
-image out of the request. A profile that loads the projector is skipped
-until the file is downloaded; `weights fetch` downloads it with the
-model file.
-
-On an RTX 5090 the projector and its image-encoding buffer stay on the
-card: about 1.1 GiB more GPU memory when the profile loads and 0.2 GiB
-more after the first image. Generation is as fast as without it, in a
-request with an image too, where the Qwen3.8-27B profiles accepted 70
-to 80 percent of the MTP drafts. The projectors of the Q4, uncensored
-Q4, Q6, and both Flash-Next weights each judged 12 of 12 rendered test
-pages correctly: correct pages and five kinds of fault, such as a
-missing sprite or a wrong colour. MTP drafting
-in the turns after an image turn is not measured; llama-server warns
-that its drafts get no rows for image embeddings.
+On an RTX 5090 the projector takes about 1.3 GiB of GPU memory and does not
+slow generation. The Qwen projectors each judged 12 of 12 test pages
+correctly, faults such as a missing sprite or a wrong colour included.
 
 ## Uncensored profiles
 
-The uncensored profiles appear wherever the other profiles do; their
-descriptions carry the word "uncensored" and the method.
-
 - `qwen3.8-27b-q4-uncensored-mtp-160k` and
-  `qwen3.8-27b-q4-uncensored-mtp-256k` run
-  [huihui-ai's abliteration](https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF)
-  of the default's file with the settings of `qwen3.8-27b-q4-mtp-160k` and
-  `qwen3.8-27b-q4-mtp-256k`; both load the repository's own projector.
-  Abliterated builds can loop in their reasoning; the `reply
-  terminates` check of `smoke` shows such a loop (the reply ends with
-  `length` instead of `stop`), and `n_predict` ends it.
+  `qwen3.8-27b-q4-uncensored-mtp-256k` run [huihui-ai's
+  abliteration](https://huggingface.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF)
+  of the default's file with the settings of the profiles they are named
+  after. Abliterated builds can loop in their reasoning until `n_predict`
+  ends the reply; the `reply terminates` check of `smoke` shows such a
+  loop.
 - `qwen3.8-flash-next-q4-uncensored-128k` and `glm-5.3-flash-q2-uncensored-64k`
   run orcarouter's abliterations. The GLM files drop the MTP head, so
   that profile does not draft, and its plain 2-bit experts leave no
   memory margin on a 96 GB host: its first run decides whether the 64K
-  slot fits, and if it does not, it is expected to swap through the
-  memory map rather than crash.
+  slot fits.
 
 ## The 96 GB RAM tier
 
 Qwen3.8-Flash-Next and GLM-5.3-Flash keep most of their expert weights
 in system memory (`n_cpu_moe`) and the rest on the card, so their
-profiles need a host with 96 GB of RAM besides a 32 GB card.
+profiles need a host with 96 GB of RAM besides a 32 GB card. GLM needs
+about 80 GiB of it available: with 72 GiB available,
+it answered a 6,000-token prompt at about 5 tokens per second.
 
 The weights in system memory are memory-mapped, so the host counts them
 as page cache, not as used memory. The first Flash-Next request after a
-load waits for the page faults of the memory map before the first word,
-an estimated 25 to 45 seconds on an RTX 5090 host. Prompts are slow on
-this tier: a 128K prompt with no cached prefix takes about 3 minutes on
+load waits an estimated 25 to 45 seconds before the first word on an RTX
+5090 host. A 128K prompt with no cached prefix takes about 3 minutes on
 Flash-Next and 16 minutes on GLM. The profile comments
 ([Flash-Next](../config/profiles/qwen3.8-flash-next-q4-128k.toml),
 [GLM](../config/profiles/glm-5.3-flash-q2-128k.toml)) break down the memory
-on the card and in system memory, and say what `load-mode` does to each.
+on the card and in system memory.
 
-The orcarouter GLM weights wait behind the [build gate](#build-gate) as
-`unreleased`: its files declare the pre-release architecture name
-`glm5next`, which no llama.cpp release loads; its profile is untested, a
-[known gap](validation.md#known-gaps).
+The orcarouter GLM weights wait behind the [build gate](#build-gate): no
+llama.cpp release loads their pre-release architecture name `glm5next`.
 
 ## Build gate
 
 Weights whose architecture the pinned llama.cpp build does not know
 declare `[requires] llama_build`: the first build that loads them, as
-`pins.env` spells it (`b12900`), or `unreleased`. The gate compares that
-build with the build number the `LLAMA_CPP_*_TAG` pins share;
-`unreleased` weights wait for every pin. While weights wait, each of
-their profiles:
+`pins.env` spells it (`b13800`), or `unreleased`. Until the pin reaches
+that build, their profiles are listed as waiting, `up` does not prepare
+them, pi does not list them, and `up`, `smoke`, `bench`, `agent`, and `ui`
+refuse them.
+`weights fetch` downloads waiting weights all the same.
 
-- is listed as waiting by `profiles check` and `profiles list` (`waits for
-  llama.cpp build b12900 (pinned: b12826)`); `doctor --profile` warns,
-  and `pins check` names the waiting weights;
-- stays out of llama.cpp's preset file (`models.ini`) and the agent
-  model lists that `up` renders;
-- is refused, with the same reason, as `LLM_DEFAULT_PROFILE` (by
-  `profiles check` and `up`), as `--profile` of `smoke`, `agent`, and
-  `ui`, and in `--profiles` of `bench`.
-
-`weights fetch` downloads waiting weights all the same. When a
-llama.cpp release loads the model, write its build number into the
+When a llama.cpp release loads the model, write its build number into the
 weights manifest and raise the pin to that build or later ([Upgrade a
-pin](configuration.md#upgrade-a-pin)).
+pin](../CONTRIBUTING.md#upgrade-a-pin)).
 
 ## The patched chat template
 
 The template embedded in the Qwen GGUF files raises `System message must
 be at the beginning.` for a system or developer message after the first
-turn, which some clients send mid-conversation. The Qwen weights, the
-Flash-Next and abliterated ones included, therefore use a copy under
-`config/chat-templates/` that renders such a message as a normal system
-turn and is otherwise identical; the header of [the template
-file](../config/chat-templates/qwen3.8-27b-agent.jinja) names the
-upstream source and the reasons. `smoke` checks it on the running
-server.
+turn, which some clients send mid-conversation. The Qwen weights therefore
+use [a copy](../config/chat-templates/qwen3.8-27b-agent.jinja) that renders
+such a message as a normal system turn and is otherwise identical. `smoke`
+checks it on the running server.
 
 ## Add a model
 
 1. Print a manifest draft for the GGUF file and save it under
-   `config/weights/` with a `<name>` that `weights list` does not
-   show:
+   `config/weights/` with a new `<name>`:
 
    ```bash
    bash bin/tokencrate weights draft hf:<owner>/<repository>:<file>.gguf \
      > config/weights/<name>.toml
    ```
 
-   The draft pins the repository's current commit, fills sizes and
-   checksums from the Hub, and sets `mtp` from the GGUF header, whose
-   architecture it names in a comment. Each GGUF file of the repository
-   with `mmproj` in its name follows as a commented-out `mmproj` row;
-   uncomment one, and every profile of the weights loads it
-   ([vision](#vision)). Replace the `TODO` markers, point
-   the license `url` at the license file when the repository has one (the
-   draft uses the pinned README), and add `chat_template_file` when the
-   model needs the patched template. A model whose architecture the
-   pinned llama.cpp build cannot load also gets `[requires] llama_build`.
-   [Manifest keys](#manifest-keys) lists every key.
+   Replace the `TODO` markers. Uncomment one `mmproj` row, if the draft has
+   any, to load that projector ([vision](#vision)). Point the license `url`
+   at the license file when the repository has one, and add
+   `chat_template_file` when the model needs the patched template. A model
+   whose architecture the pinned llama.cpp build cannot load also gets
+   `[requires] llama_build`. [Manifest keys](#manifest-keys) lists every
+   key.
 
-2. Copy the closest profile under `config/profiles/`, point its
-   `weights = "<name>"` at the new weights, and adjust the context size
-   and `[requires] vram_gib`. The profile id is the file name without
-   `.toml`. Profiles express
-   llama-server settings through typed keys; the `[server.extra]` table
-   passes a short list of further options through as `name = value`, and
-   another option joins the list by a code change in
-   `tokencrate/profiles.py`. Run `profiles check` after every edit; it
-   names what it rejects, such as an unknown key, an option outside the
-   list, an invalid combination (MTP drafting on weights without
-   `mtp = true`), or a value the router would cut at a `;` or `#`.
+2. Copy the closest profile under `config/profiles/`, point its `weights =
+   "<name>"` at the new weights, and adjust the context size and `[requires]
+   vram_gib`. The profile id is the file name without `.toml`. The
+   `[server.extra]` table passes the llama-server options of `EXTRA_KEYS` in
+   [`profiles.py`](../tokencrate/profiles.py) through as `name = value`.
 
 3. Check, fetch, start, and measure:
 
@@ -315,9 +236,6 @@ as [Validation](validation.md#record-a-run) describes.
 
 ### Manifest keys
 
-A weights manifest is `config/weights/<name>.toml`; `profiles check`
-refuses any key not listed here.
-
 | Key | Required | Meaning |
 | --- | --- | --- |
 | `schema` | yes | `1` |
@@ -332,18 +250,13 @@ refuses any key not listed here.
 | `[[file]] repository`, `revision`, `source` | yes | The Hugging Face repository (owner and name, neither `.` nor `..`), its full 40-character commit, and the file's path in it; the library keeps the file at `<repository>/<source>` |
 | `[[file]] size`, `sha256` | yes | The byte size and the lowercase SHA-256 of the file |
 
-Exactly one file has `role = "main"`. A main file named
-`*-00001-of-NNNNN.gguf` needs NNNNN−1 `split` rows with the same stem,
-one for each of the parts `00002` to `NNNNN`; a `-00001-of-00001` file
-needs none. At most one file has `role = "mmproj"`, the projector that
-the weights' profiles load ([vision](#vision)).
+Exactly one file has `role = "main"`, and at most one `role = "mmproj"`. A
+main file named `*-00001-of-NNNNN.gguf` needs one `split` row for each
+other part.
 
 ## Write a profile for another card
 
-The smallest shipped profiles, `gpt-oss-20b-32k` and
-`qwen3.8-27b-q3-32k` at 15 GiB, are measured on a 32 GB card, not on a
-16 GB one ([known gaps](validation.md#known-gaps)). `[requires]
-vram_gib` is what `doctor --profile` compares with the memory of the
+`[requires] vram_gib` is what `doctor --profile` compares with the memory of the
 model server's device; nothing else in TokenCrate is tied to a card
 size:
 
@@ -353,13 +266,9 @@ size:
 | `amd` with an integrated GPU | VRAM and GTT together, and system memory, from which both come |
 | `cpu` | system memory |
 
-System memory holds `ram_gib`, plus `vram_gib` on `cpu` and on an
-integrated GPU, plus the judge service's memory on those devices. An
-AMD GPU is integrated when the kernel's kfd topology gives it no local
-memory (`local_mem_size`), or, on a host without kfd, when it has less
-than 4 GiB of VRAM; without kfd, an integrated GPU with a larger
-firmware carve-out, such as a Strix Halo set that way, counts as a
-card, and its GTT is not counted.
+System memory must also hold `ram_gib` and, on `cpu` and on an integrated
+GPU, the judge service. `doctor` says whether it treats an AMD GPU as
+integrated.
 
 1. Copy the closest shipped profile under `config/profiles/` and shrink
    the slot count (`parallel`) and the context (`ctx_size`) first,
@@ -370,26 +279,25 @@ card, and its GTT is not counted.
 3. Check, start, and measure with the commands of [Add a
    model](#add-a-model), step 3.
 4. Set `vram_gib` to what `nvidia-smi` shows in use on the card after
-   `smoke` and, when the profile loads a projector, one chat request with
-   an image, plus 1.5 GiB, rounded up to a whole GiB, as the shipped
-   profiles do, write it in the description, and attach the reports to the change. On an AMD GPU,
-   read the bytes in use from `mem_info_vram_used` in
+   `smoke` and, when the profile loads a projector, one chat request with an
+   image, plus 1.5 GiB, rounded up to a whole GiB, write it in the
+   description, and attach the reports to the change. The shipped
+   profiles count 0.6 GiB for the desktop: subtract what yours holds
+   above that before the start. On
+   an AMD GPU, read the bytes in use from `mem_info_vram_used` in
    `/sys/class/drm/renderD<N>/device/`, and on an integrated GPU add
    `mem_info_gtt_used`.
 
 ## Hugging Face access and storage
 
 Gated repositories need a read token. Accept the license on Hugging Face,
-create a token, and add `HF_TOKEN=hf_...` to the uncommitted `.env`. The
-wrapper keeps it out of every subprocess and sends it to huggingface.co
-only ([What leaves the machine](privacy.md#what-leaves-the-machine)).
+create a token, and add `HF_TOKEN=hf_...` to the uncommitted `.env`.
+TokenCrate keeps it out of every subprocess and sends it to huggingface.co
+only.
 
-Files download into a hidden staging directory beside their destination
-and become visible only after the size and checksum match. An
-interrupted download resumes on the next run. `fetch` refuses to start
-when the bytes still to download exceed the free space, naming both
-figures. A file at the same destination with different content is never
-overwritten, and a file another tool downloaded into the library layout
-([Storage layout](configuration.md#storage-layout)) is reused when its
-checksum matches. [`weights`](cli.md#weights) says how `weights status`
-verifies files without network access.
+An interrupted download resumes on the next run. `fetch` refuses to start
+when the bytes still to download exceed the free space. A file at the same
+destination with different content is never overwritten, and a file another
+tool downloaded into the library layout ([Storage
+layout](configuration.md#storage-layout)) is reused when its checksum
+matches.

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import TokenCrateError
+from .env import Settings
 
 # Where the kernel lists its DRM devices, and where devtmpfs puts their nodes.
 DRM_CLASS = Path("/sys/class/drm")
@@ -60,11 +61,11 @@ GC_TARGET_VERSIONS = dict(
 # Strix Halo set to a larger carve-out then counts as discrete.
 DISCRETE_MIN_VRAM = 4 << 30
 # How long the judge feature waits for one answer of the judge service, by
-# the judge's device: a done check (about 3,500 prompt tokens) took 0.27 s
-# on an RTX 5090, 15 s on the 16 cores of a Ryzen 9 7950X (llama.cpp's
-# default of one thread per core) and 24 s beside 16 busy processes, and
-# 59 s on its Radeon 610M.
-JUDGE_TIMEOUT_MS = {"nvidia": 5000, "cpu": 60000, "amd": 180000}
+# the judge's device: the longest question done.js sends (3,650 tokens) took
+# 0.3 s on an RTX 5090, 48 s on the 16 cores of a Ryzen 9 7950X (llama.cpp's
+# default of one thread per core), more beside other busy processes, and
+# 92 s on its Radeon 610M.
+JUDGE_TIMEOUT_MS = {"nvidia": 5000, "cpu": 120000, "amd": 180000}
 
 
 def vendor_render_node(brand: str, who: str, drm: Path = DRM_CLASS, dri: Path = DRI_DIRECTORY) -> str:
@@ -72,7 +73,7 @@ def vendor_render_node(brand: str, who: str, drm: Path = DRM_CLASS, dri: Path = 
     (PCI_VENDORS), whose node below `dri` is the character device sysfs
     names, which the calling user can open, and which not only group root
     may open, so a container gets no other GPU, no access the user lacks,
-    and never group root (engine.render_group). `who` names what asks for
+    and never group root (render_group). `who` names what asks for
     it in the refusals."""
     vendor = PCI_VENDORS[brand]
     seen, matching = [], []
@@ -226,3 +227,41 @@ def amd_backend(
     if target in ROCM_GFX_TARGETS:
         return "rocm", f"LLM_AMD_BACKEND=auto, {kfd} is usable, and the ROCm image is built for {target}"
     return "vulkan", f"LLM_AMD_BACKEND=auto, and the ROCm image is not built for {target or 'an unknown gfx target'}"
+
+
+@dataclass(frozen=True)
+class ModelDevice:
+    """What a model service runs on: `nvidia`, `amd`, or `cpu`, the llama.cpp
+    backend for it, and on `amd` the device nodes its container gets."""
+
+    name: str
+    backend: str  # a key of env.LLAMA_TAG_KEYS
+    nodes: tuple[str, ...] = ()
+
+
+def model_device(settings: Settings, key: str) -> ModelDevice:
+    """The device the setting `key` (LLM_DEVICE or LLM_JUDGE_DEVICE) names,
+    with everything a start reads from this host's GPU."""
+    name = settings.device if key == "LLM_DEVICE" else settings.judge_device
+    if name != "amd":
+        return ModelDevice(name, {"nvidia": "cuda", "cpu": "cpu"}[name])
+    node = vendor_render_node("amd", f"{key}=amd", DRM_CLASS, DRI_DIRECTORY)
+    backend, _ = amd_backend(settings.amd_backend, node, KFD, KFD_TOPOLOGY, DRM_CLASS)
+    if backend != "rocm":
+        return ModelDevice(name, backend, (node,))
+    if problem := kfd_problem(KFD):
+        raise TokenCrateError(f"{key}=amd with the ROCm backend: {problem}; set LLM_AMD_BACKEND=vulkan")
+    return ModelDevice(name, backend, (str(KFD), node))
+
+
+def render_group(engine: str, node: str) -> str:
+    """The group a container needs to open a device node, as the engine
+    spells it, or empty for a node everyone may read and write. Rootless
+    Podman maps no host group into the container; crun's keep-groups keeps
+    the caller's own, all of them, for access checks. Docker adds the
+    node's group by number (`vendor_render_node` and `kfd_problem` refuse
+    group 0)."""
+    info = os.stat(node)
+    if info.st_mode & 0o006 == 0o006:
+        return ""
+    return "keep-groups" if engine == "podman" else str(info.st_gid)

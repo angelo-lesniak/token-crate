@@ -15,7 +15,8 @@
 // follows the loop detection prompt of Gemini CLI
 // (packages/core/src/services/loopDetectionService.ts), Apache License 2.0:
 // Copyright 2025 Google LLC.
-import { target, text, toolCalls, yesNo } from "./calls.js";
+import { advice } from "./advice.js";
+import { fit, target, text, toolCalls, yesNo } from "./calls.js";
 
 // The gate: failures in the window, failures on one target, the tool
 // results to wait after a question, and the turns to wait after a steer.
@@ -26,16 +27,19 @@ const COOLDOWN = 3;
 // another method) before a second steer, more than a window's six calls.
 const QUIET_TURNS = 10;
 const ERROR_LINE = /error|fail|not found|denied|refused|exception|traceback/i;
-const ADVICE =
-  "The last attempts repeat one failing strategy. Re-read the error, state a new hypothesis, and change the " +
-  "approach (gather the missing information or try another method) before trying again; if two methods have " +
-  "failed, report the blocker to the user.";
-const QUESTIONS = {
+const ADVICE = advice(
+  "the last attempts repeat one failing strategy. Re-read the error, state a new hypothesis, and change the " +
+    "approach (gather the missing information or try another method) before trying again; if two methods have " +
+    "failed, report the blocker to the user.",
+);
+const SAME_STRATEGY = {
   sameStrategy: yesNo(
     "Do the failed entries in `calls` repeat the same strategy with only superficial variation?",
     "Yes: the same command or edit is retried, or only flags, paths, names, or wording change while the idea stays the same",
     "No: incremental edits to one file, a build or test re-run after a change, sequential reads of different files, or a retry with a real variation",
   ),
+};
+const PROGRESS = {
   progress: yesNo(
     "Do the later entries in `calls` show a different error, a partial success, or new information compared with the earlier ones?",
     "A different error, a partial success, or new information",
@@ -94,14 +98,27 @@ export class StallCheck {
     this.#observed = new Set();
     this.#sinceSteered++;
     if (this.#sinceSteered < QUIET_TURNS || this.#sinceAsked < COOLDOWN || event.toolResults.length === 0) return undefined;
-    if (!this.#stalled()) return undefined;
+    const repeated = this.#repeated();
+    if (repeated === undefined) return undefined;
     this.#sinceAsked = 0;
-    const calls = this.#attempts.map(({ target, ...attempt }) => attempt);
-    const answers = await this.#judge.ask({ request, calls }, QUESTIONS, { signal });
+    // The question is about the failures on one target, so the other calls go first.
+    const others = new Set();
+    const calls = this.#attempts.map(({ target, ...attempt }) => {
+      if (!attempt.failed || target !== repeated) others.add(attempt);
+      return attempt;
+    });
+    const state = fit({ request: request.slice(0, 1000), calls }, MIN_FAILURES, (left) => left.findIndex((call) => others.has(call)));
+    // One question a request, as in done.js. Attempts that make progress also
+    // reach 0.98 on sameStrategy, so progress is what tells the two apart.
+    let answers = await this.#judge.ask(state, PROGRESS, { signal });
     if (!answers) return undefined;
-    // Kev-4B rates scripted repeats without progress 0.72 to 0.88 on
-    // sameStrategy and 0.04 to 0.12 on progress; 0.75 steers on most.
-    const advise = answers.sameStrategy?.noul >= 0.75 && answers.progress?.noul < 0.5;
+    let advise = false;
+    if (answers.progress?.noul < 0.5) {
+      const same = await this.#judge.ask(state, SAME_STRATEGY, { signal });
+      if (!same) return undefined;
+      answers = { ...same, ...answers };
+      advise = same.sameStrategy?.noul >= 0.75;
+    }
     this.#report.answered("stall", answers, advise);
     if (!advise) return undefined;
     // The next steer rests on failures after this one.
@@ -126,11 +143,12 @@ export class StallCheck {
     this.#sinceAsked++;
   }
 
-  #stalled() {
+  // The target with enough failures.
+  #repeated() {
     const perTarget = new Map();
     for (const attempt of this.#attempts) {
       if (attempt.failed) perTarget.set(attempt.target, (perTarget.get(attempt.target) ?? 0) + 1);
     }
-    return Math.max(0, ...perTarget.values()) >= MIN_FAILURES;
+    return [...perTarget].find(([, failures]) => failures >= MIN_FAILURES)?.[0];
   }
 }

@@ -1,0 +1,60 @@
+run
+--label 'io.tokencrate.spec=<SPEC>'
+--name tokencrate-agent-x
+--init
+--read-only
+--cap-drop ALL
+--security-opt no-new-privileges
+--security-opt label=disable
+--user 1001:1002
+--userns keep-id:uid=1001,gid=1002
+--sdnotify ignore
+--http-proxy=false
+--security-opt 'seccomp=<ROOT>/services/agents/seccomp.json'
+--pull never
+--restart no
+--pids-limit 512
+--memory 8g
+--network none
+--sysctl net.ipv4.ip_unprivileged_port_start=0
+--device /dev/dri/renderD128
+--group-add keep-groups
+--tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=1g
+--tmpfs /run/tokencrate:rw,noexec,nosuid,nodev,mode=1777,size=64m
+--tmpfs /home/agent:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+--tmpfs /home/agent/.pi:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+--tmpfs /home/agent/.pi/agent:rw,exec,nosuid,nodev,mode=0750,U,size=256m
+--mount 'type=bind,source=/src/a project,target=/src/a project'
+--mount type=bind,source=/agents/pi/project-x/.pi/agent/sessions,target=/home/agent/.pi/agent/sessions
+--mount 'type=bind,source=<ROOT>/config/agents/pi,target=/etc/tokencrate/agent,readonly'
+--mount 'type=bind,source=<ROOT>/build/agents/pi/models.json,target=/etc/tokencrate/agent-generated/models.json,readonly'
+--mount 'type=bind,source=<ROOT>/data/skills,target=/opt/tokencrate/skills,readonly'
+--mount 'type=bind,source=<ROOT>/local/skills,target=/opt/tokencrate/skills-local,readonly'
+--mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
+--mount 'type=bind,source=<ROOT>/services/agents/hosts,target=/etc/hosts,readonly'
+--mount 'type=bind,source=<ROOT>/services/agents/resolv.conf,target=/etc/resolv.conf,readonly'
+--volume crate-model:/run/tc/model:ro
+--env HOME=/home/agent
+--env XDG_CONFIG_HOME=/home/agent/.config
+--env XDG_CACHE_HOME=/tmp/cache
+--env XDG_STATE_HOME=/home/agent/.local/state
+--env npm_config_cache=/tmp/npm
+--env UMASK=0002
+--env TOKENCRATE_AGENT=pi
+--env TOKENCRATE_PROFILE=a-profile
+--env TOKENCRATE_SKILLS=core/a,local/b
+--env 'TOKENCRATE_PROJECT_DIR=/src/a project'
+--env TOKENCRATE_SHIM=in:4201=/run/tc/model/llama.sock
+--env TOKENCRATE_JUDGE_URL=
+--env TOKENCRATE_JUDGE_TIMEOUT_MS=120000
+--env GIT_AUTHOR_NAME=
+--env GIT_AUTHOR_EMAIL=
+--env GIT_COMMITTER_NAME=
+--env GIT_COMMITTER_EMAIL=
+--label io.tokencrate.session=agent-x
+--label io.tokencrate.wrapper=7:1
+--label io.tokencrate.project=crate
+--label io.tokencrate.role=agent
+--workdir '/src/a project'
+--hostname localhost
+tokencrate/agent-pi:pi-version-nodenode-tag-features-tag

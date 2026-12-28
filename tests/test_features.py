@@ -131,22 +131,17 @@ class FeatureTests(unittest.TestCase):
         for name in catalog:
             walk(name, ())
 
-    def test_each_agent_note_names_the_search_tools_its_image_installs(self) -> None:
+    def test_the_agent_note_names_the_search_tools_the_image_installs(self) -> None:
         # Debian ships fd as fdfind; the stage that installs it links `fd`.
         commands = {"ripgrep": "rg", "fd-find": "fd", "jq": "jq"}
         dockerfile = (PROJECT_ROOT / "services" / "agents" / "Dockerfile").read_text()
         stages = {stage.split("AS ", 1)[1].split()[0]: stage for stage in dockerfile.split("\nFROM ")[1:]}
-        notes = {
-            "pi": features.NOTE_HEADER,
-            "omp": (PROJECT_ROOT / "config" / "agents" / "omp" / "AGENTS.md").read_text(),
-        }
-        self.assertEqual(set(stages), set(notes))
-        for agent, stage in stages.items():
-            for package, command in commands.items():
-                installed = f"        {package} \\\n" in stage
-                if package == "fd-find" and installed:
-                    self.assertIn("ln -s /usr/bin/fdfind /usr/local/bin/fd", stage)
-                self.assertEqual(f"`{command}`" in notes[agent], installed, f"{agent}: {command}")
+        self.assertEqual(set(stages), {"pi"})
+        for package, command in commands.items():
+            installed = f"        {package} \\\n" in stages["pi"]
+            if package == "fd-find" and installed:
+                self.assertIn("ln -s /usr/bin/fdfind /usr/local/bin/fd", stages["pi"])
+            self.assertEqual(f"`{command}`" in features.NOTE_HEADER, installed, command)
 
     def test_a_manifest_renders_every_step_kind_in_order(self) -> None:
         self.write_entry(
@@ -316,7 +311,6 @@ class FeatureTests(unittest.TestCase):
             sorted(path.name for path in output.iterdir()),
             ["AGENTS.md", "Dockerfile", "checks", "pi-lens.json", "pi-packages.txt"],
         )
-        self.assertEqual(output.stat().st_mode & 0o777, 0o755)
         self.assertEqual([path.name for path in output.parent.iterdir()], [tag])
         # A directory that exists is complete: nothing is rewritten.
         (output / "Dockerfile").write_text("kept\n")
@@ -543,6 +537,12 @@ class FeatureTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "tool names both a feature and a UI"):
             features.load_feature(self.root, "tool")
 
+    def test_a_linked_entry_is_refused(self) -> None:
+        elsewhere = self.write_entry("elsewhere", "schema = 1\n")
+        elsewhere.with_name("linked").symlink_to(elsewhere)
+        with self.assertRaisesRegex(TokenCrateError, "config/features/linked is a symbolic link"):
+            features.load_feature(self.root, "linked")
+
     def test_manifests_are_validated(self) -> None:
         head = 'schema = 1\ndescription = "x"\ncheck = []\n'
         ui = '[ui]\ncommand = "x"\nport = 8080\nstate = ".x"\n'
@@ -560,6 +560,7 @@ class FeatureTests(unittest.TestCase):
             head + '[[asset]]\nurl = "https://x/y.tgz"\ninto = "/opt/y"\n': "exactly one of sha256",
             head + f'[[asset]]\nurl = "https://x/y.tgz"\nsha256 = "{digest}"\ninto = "opt/y"\n': "absolute path",
             head + zipped + "strip = 1\n": "tar.gz assets only",
+            head + zipped + "strip = true\n": "strip is a non-negative integer",
             head + tgz + 'mode = "0755"\n': "plain files only",
             head + tgz + 'members = ["a"]\n': "members applies to .zip assets only",
             head + zipped + 'members = "a"\n': "members must be a list of strings",
@@ -568,7 +569,7 @@ class FeatureTests(unittest.TestCase):
             head + zipped + 'members = ["-x"]\n': "members entry must be a relative path",
             head + 'pi_packages = ["../escape"]\n': "pi_packages entry must be a relative path",
             head + "pi_lens = 1\n": "pi_lens must be a table",
-            head + "[pi_lens]\nsince = 2026-10-20\n": "may not contain TOML dates or times",
+            head + "[pi_lens]\nsince = 2026-10-20\n": "may not contain TOML dates, times, inf, or nan",
             head + '[env]\npath = "/x"\n': "not a variable name",
             head + '[env]\nX = "a b"\n': "may not contain whitespace",
             # An empty value renders `ENV PATH=${PATH}:`, and that trailing
@@ -601,6 +602,7 @@ class FeatureTests(unittest.TestCase):
             head + "pids_limit = 256\n": "pids_limit must be an integer from 512 to 32768",
             head + "pids_limit = 40000\n": "pids_limit must be an integer from 512 to 32768",
             head + "pids_limit = true\n": "pids_limit must be an integer",
+            head + "[pi_lens]\nx = nan\n": "may not contain TOML dates, times, inf, or nan",
             head + 'pids_limit = "4096"\n': "pids_limit must be an integer",
             # A render node is named by vendor, and only AMD's is offered.
             head + 'render_node = "nvidia"\n': "render_node must be one of: amd",
@@ -610,9 +612,10 @@ class FeatureTests(unittest.TestCase):
             head + 'render_node = ["amd"]\n': "render_node must be one of: amd",
             head + "brings = 1\n": "brings must be a string of one line",
             head + 'brings = "a\\nb"\n': "brings must be a string of one line",
-            head + 'requires = ["base"]\n' + ui: "a UI has no requires, skills, or brings",
-            head + 'skills = ["tdd"]\n' + ui: "a UI has no requires, skills, or brings",
-            head + 'brings = "x 1"\n' + ui: "a UI has no requires, skills, or brings",
+            head + 'requires = ["base"]\n' + ui: "a UI has no requires, skills, brings, or egress",
+            head + 'skills = ["tdd"]\n' + ui: "a UI has no requires, skills, brings, or egress",
+            head + 'brings = "x 1"\n' + ui: "a UI has no requires, skills, brings, or egress",
+            head + 'egress = ["npm"]\n' + ui: "a UI has no requires, skills, brings, or egress",
         }
         for index, (manifest, message) in enumerate(cases.items()):
             kind = "ui" if "[ui]" in manifest else "feature"
@@ -620,6 +623,17 @@ class FeatureTests(unittest.TestCase):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(TokenCrateError, message):
                     features.read_manifest(directory, f"config/{features.KINDS[kind][1]}/case{index}", kind)
+        # `report` and the retired `all` are reserved --egress values, a name
+        # with a dot is a host, and one with an upper-case letter no allowlist:
+        # such a feature's egress key could never be named.
+        for name in ("report", "all", "node.js", "Web"):
+            directory = self.write_entry(name, head + 'egress = ["npm"]\n')
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(TokenCrateError, f"--egress cannot name {re.escape(name)}, so its egress key"),
+            ):
+                features.read_manifest(directory, f"config/features/{name}")
+        features.read_manifest(self.write_entry("node.js", head), "config/features/node.js")
 
     def test_a_zip_asset_extracts_only_its_members(self) -> None:
         # Godot's .tpz export templates are a zip.

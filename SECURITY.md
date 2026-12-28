@@ -1,18 +1,104 @@
 # Security policy
 
-TokenCrate is intended for a trusted single-user environment. It is not a
-hardened multi-user service. [Coding agents and skills](docs/agents.md)
-describes what an agent container can and cannot touch;
-[Privacy and containment](docs/privacy.md) describes the network defaults
-and their limits.
+This page states what TokenCrate protects against and the risks it leaves
+to you. [What the container can and cannot
+do](docs/agents.md#what-the-container-can-and-cannot-do) gives the
+permissions of an agent container, and [Privacy and
+containment](docs/privacy.md) the network defaults and their limits.
+
+## Report a vulnerability
 
 Use the repository's **Security → Report a vulnerability** action to open a
 private GitHub security advisory. If that action is unavailable, open a
 bug report containing no vulnerability details and ask a maintainer to
 establish a private channel.
 
-Keep cloud provider keys in the file
-[Cloud providers](docs/agents.md#cloud-providers) describes. Keep the
-Hugging Face token in `.env`. Never place credentials in profiles,
-weights, skill-source, or skill-set manifests, feature or UI
-directories, image build arguments, logs, or reports.
+## Threat model
+
+TokenCrate treats the agent as untrusted: the model, the skills, the
+files of the project, and what the session downloads can all steer it.
+The container keeps the agent away from the host and your other files
+while the session runs. It has no network and reaches only the model
+server, the judge service with the `judge` feature, and, when the session
+asks for a route out, a proxy of its own ([What a session
+reaches](docs/privacy.md#what-a-session-reaches)).
+A web page in your own browser is untrusted too: the ports of the llama
+API, a browser UI, and the stats server check the `Host` header;
+published ports do not ([Ports on the
+host](docs/privacy.md#ports-on-the-host)).
+
+### One person uses the computer
+
+TokenCrate assumes that every local process acts for that person. The
+llama API, browser UIs, the display viewer, and published ports have no
+password and answer every local process, and TokenCrate accepts `.env`
+whatever its owner and mode. Computers that several people use are not
+supported.
+
+### The container shares the host's kernel
+
+A flaw in the kernel or the container engine is reachable from the
+container, and with the [`igpu`](docs/features.md#igpu) feature, a flaw
+in the GPU driver too. SELinux adds no barrier on a host that enforces
+it: TokenCrate turns its separation off for the containers, because it
+would need new labels on your files.
+
+### What the agent writes runs on the host later
+
+Everything the agent leaves in the project is untrusted code: source,
+build files, package scripts, and `.git/config` and `.git/hooks`. It
+runs on the host when you or a tool run it, and some of it runs without
+any action of yours: an editor that opens the project runs `git status`,
+and `git status` runs the command that a `core.fsmonitor` line in
+`.git/config` names. TokenCrate has no mechanism against this; [keep the
+agent in its own clone](docs/agents.md#keep-the-agent-in-its-own-clone),
+where you run no Git command and no editor.
+
+### Routes out
+
+- A session or browser UI started with `--egress` or `--cloud` reaches
+  the outside through a proxy of its own, on ports 443 and 80: the hosts
+  of its allowlists, or with `report` every public host. The proxy
+  decides by host name and port and never decrypts a connection, so it
+  limits where the session connects, not what it sends.
+  [Egress](docs/privacy.md#egress) gives the limits and what no value
+  reaches.
+- Every process in a `--cloud` session can read the cloud keys that the
+  session gets (with `report`, all of them), and send them to any host that
+  the session reaches ([Cloud providers](docs/agents.md#cloud-providers)).
+- Every process in a session whose allowlists admit a forge host with a
+  Git token can read that token and send it to any host the allowlists
+  admit; a push can start the forge's CI with the agent's code ([Git
+  over HTTPS](docs/agents.md#git-over-https)).
+- An app that the agent serves through `--publish` runs in your browser
+  when you open it, and your browser has the internet. Such an app can
+  send project data out even from a session without a route out.
+  [Published ports](docs/privacy.md#published-ports) says who else
+  reaches the port.
+
+### One model server for all sessions
+
+No session or browser UI reaches another, but all use the same
+llama-server, its management endpoints included. The `timings.cache_n`
+value of a response is the number of prompt tokens that the server took
+from its cache, so a session can test whether a guessed text matches a
+prompt that another session sent, in any project. This is an accepted
+risk; only a separate model server per project would close it. Sessions
+that run at the same time share the cache; before a session in a project
+you do not trust, run `down` and `up` if earlier sessions sent secrets.
+
+A session that took over llama-server could read the requests of every
+session and change the answers. llama-server has no network, and with
+`LLM_DASHBOARD=true` it can write one host directory; [Metrics
+directory](docs/privacy.md#metrics-directory) says how the host reads
+it.
+
+## Credentials
+
+Keep cloud provider keys in the file [Cloud
+providers](docs/agents.md#cloud-providers) describes, and Git tokens in the
+file [Git over HTTPS](docs/agents.md#git-over-https) describes, each a token
+for one repository. Keep the Hugging Face token in `.env`. Never place
+credentials in profiles, weights, skill-source, skill-set, or allowlist
+manifests, feature or UI directories, image build arguments, logs, or
+reports.

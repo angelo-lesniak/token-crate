@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import fnmatch
 import http.client
+import json
 import re
 import urllib.error
 import urllib.parse
@@ -28,7 +29,8 @@ def comment(text: str) -> str:
 
 
 def toml_string(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    # A JSON string is a TOML one but for DEL, which TOML wants escaped.
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007F")
 
 
 def read_head(repository: str, revision: str, source: str, token: str | None) -> gguf.Header:
@@ -97,7 +99,7 @@ def draft(spec: str, token: str | None) -> str:
         raise TokenCrateError("Hugging Face did not report a commit for the main branch")
     siblings = {
         item["rfilename"]: item
-        for item in payload.get("siblings", [])
+        for item in payload.get("siblings") or []
         if isinstance(item, dict) and isinstance(item.get("rfilename"), str)
     }
     if wanted not in siblings:

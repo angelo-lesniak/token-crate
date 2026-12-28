@@ -1,0 +1,6 @@
+schema = 1
+description = "GitHub Container Registry images"
+class = "uploads"
+# Blobs redirect to pkg-containers.githubusercontent.com; the registry also
+# takes pushes with a token.
+hosts = ["ghcr.io", "pkg-containers.githubusercontent.com"]

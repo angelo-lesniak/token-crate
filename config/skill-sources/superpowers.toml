@@ -1,10 +1,10 @@
 schema = 1
 description = "Verification before completion from obra/superpowers (MIT)"
 repository = "https://github.com/obra/superpowers"
-commit = "22f0b463e7a5e579904dd6211a520321035526f7"
+commit = "522986dabe61efd8bee711a6ffe30df679cf6195"
 license = "MIT"
 
-# Pinned at tag v7.0.2. Refresh with:
+# Pinned at tag v7.1.0. Refresh with:
 #   bash bin/tokencrate skills status superpowers
 # and recompute the digests for a new commit as CONTRIBUTING.md describes.
 #

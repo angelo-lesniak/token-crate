@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 from tests.support import Scratch
 from tokencrate import TokenCrateError, stats
+from tokencrate.stats import page as statspage
 from tokencrate.stats import tables, transcripts
 from tokencrate.stats.report import meta_text, recent_clause
 
@@ -66,7 +67,7 @@ PI_SESSION = "\n".join(
             message={"role": "toolResult", "toolName": "read", "isError": False},
         ),
         "{not json",
-        # Timed by the metrics feature's extension, in oh-my-pi's fields.
+        # Timed by the metrics feature's extension (`ttft`, `duration`).
         assistant("tokencrate", "qwen-fixture", "stop", tokens(400, 100, 16000), "16:01:00", ttft=300, duration=900),
         entry(type="compaction", id="c", tokensBefore=16500, summary="TOPSECRET-SUMMARY"),
         # Another extension's entry, and timing fields that are not numbers.
@@ -89,7 +90,8 @@ PI_SESSION = "\n".join(
     ]
 )
 CLOUD_SESSION = assistant("openrouter", "acme/model|x", "stop", tokens(2000, 50, 0), "18:00:00")
-OMP_SESSION = "\n".join(
+# A second project's session: an hour long, a failing tool, an errored turn.
+SECOND_SESSION = "\n".join(
     [
         entry(type="session", version=3, id="b", timestamp="2026-09-21T17:00:00.000Z", cwd="/srv/PROJECTSECRET"),
         entry(type="thinking_level_change", id="l", timestamp="2026-09-21T17:00:00.000Z", thinkingLevel="high"),
@@ -115,21 +117,22 @@ OMP_SESSION = "\n".join(
 
 def write_transcripts(agents_dir: Path) -> None:
     pi_sessions = agents_dir / "pi" / "PROJECTSECRET-1a2b3c" / ".pi" / "agent" / "sessions" / CWD_DIRECTORY
-    omp_sessions = agents_dir / "omp" / "PROJECTSECRET-9z8y7x" / ".omp" / "agent" / "sessions" / CWD_DIRECTORY
+    second_sessions = agents_dir / "pi" / "PROJECTSECRET-9z8y7x" / ".pi" / "agent" / "sessions" / CWD_DIRECTORY
     pi_sessions.mkdir(parents=True)
-    omp_sessions.mkdir(parents=True)
+    second_sessions.mkdir(parents=True)
     (pi_sessions / "2026-09-21T16-00-00-000Z_a.jsonl").write_text(PI_SESSION, encoding="utf-8")
     (pi_sessions / "2026-09-21T18-00-00-000Z_c.jsonl").write_text(CLOUD_SESSION, encoding="utf-8")
     (pi_sessions / "abandoned.jsonl").write_text(entry(type="session", version=3, id="x"), encoding="utf-8")
-    (omp_sessions / "2026-09-21T17-00-00-000Z_b.jsonl").write_text(OMP_SESSION, encoding="utf-8")
+    (second_sessions / "2026-09-21T17-00-00-000Z_b.jsonl").write_text(SECOND_SESSION, encoding="utf-8")
     # Not transcripts: a UI extension's registry below the same home, and
-    # oh-my-pi's terminal buffers; a loose glob would count both.
+    # the sessions of a home that is no agent's (a removed agent's); a
+    # loose glob would count both.
     registry = agents_dir / "pi" / "PROJECTSECRET-1a2b3c" / ".config" / "ui-ext" / "sessions"
     registry.mkdir(parents=True)
     (registry / "x.registry.jsonl").write_text(assistant("tokencrate", "decoy", "stop", tokens(999999, 1, 0)))
-    terminals = agents_dir / "omp" / "PROJECTSECRET-9z8y7x" / ".omp" / "agent" / "terminal-sessions"
-    terminals.mkdir(parents=True)
-    (terminals / "t.jsonl").write_text(assistant("tokencrate", "decoy", "stop", tokens(888888, 1, 0)))
+    retired = agents_dir / "retired" / "PROJECTSECRET-9z8y7x" / ".retired" / "agent" / "sessions" / CWD_DIRECTORY
+    retired.mkdir(parents=True)
+    (retired / "t.jsonl").write_text(assistant("tokencrate", "decoy", "stop", tokens(888888, 1, 0)))
 
 
 class StatsReportTests(unittest.TestCase):
@@ -142,57 +145,54 @@ class StatsReportTests(unittest.TestCase):
     def test_the_report_aggregates_sessions_requests_models_and_timings(self) -> None:
         text = stats.report(stats.read_sessions(self.agents_dir))
         self.assertTrue(text.startswith("# TokenCrate stats report\n\n- Date: "), text)
-        self.assertIn("- Scope: 3 sessions, 6 requests, all agents, all time; none in the last 24 h\n", text)
+        self.assertIn("- Scope: 3 sessions, 6 requests, all time; none in the last 24 h\n", text)
         # Sessions: count, requests, turns p50, duration p50/p90 (first to
-        # last message; the cloud session has one message, so the pi p90 is
-        # the timed session's four minutes), first-request p50, peak context
-        # p50/p90/max, compactions with the p50 context before them.
-        self.assertIn("| pi | 2 | 4 | 0 | 0s | 4m 00s | 1500 | 2050 | 16500 | 16500 | 1 | 16500 |", text)
-        self.assertIn("| omp | 1 | 2 | 1 | 1h 12m | 1h 12m | 19000 | 19160 | 19160 | 19160 | 0 | - |", text)
+        # last message; the cloud session has one message, the timed one
+        # four minutes, the second project's 1h 12m), first-request p50,
+        # peak context p50/p90/max, compactions with the p50 context before
+        # them.
+        self.assertIn("| 3 | 6 | 1 | 4m 00s | 1h 12m | 2000 | 16500 | 19160 | 19160 | 1 | 16500 |", text)
         # The headers say what they count, once each; the footnote is a
         # keyed list of definitions.
-        self.assertIn("| Agent | Sessions | Requests | Turns p50 | Length p50 | Length p90 | First request p50 |", text)
+        self.assertIn("| Sessions | Requests | Turns p50 | Length p50 | Length p90 | First request p50 |", text)
         self.assertIn("| Context p50 | Context p90 | Context max | over 16K | over 32K | over 48K |", text)
         self.assertIn("| TTFT p50 ms | TTFT p90 ms | Duration p50 ms | Duration p90 ms |", text)
         self.assertIn("\n## Definitions\n\n- **Context**: one request as the server saw it", text)
-        self.assertIn("\n- **Slot**: the context one request may use on a rendered profile", text)
+        self.assertIn("\n- **Slot**: the context one request may use on a profile", text)
         # Without a rendered pi model list the fit table is its note.
-        self.assertIn("## Profile fit\n\nNo rendered profiles: `up` renders them", text)
+        self.assertIn("## Profile fit\n\nNo profiles yet: `bash bin/tokencrate up` prepares", text)
         # Requests: input and output are summed once per request; the context
         # columns are nearest-rank percentiles and the >16K/32K/48K shares.
-        self.assertIn("| pi | 4 | 5900 | 450 | 74% | 2050 | 16500 | 16500 | 25% | 0% | 0% |", text)
-        self.assertIn("| omp | 2 | 19100 | 100 | 50% | 19040 | 19160 | 19160 | 100% | 0% | 0% |", text)
-        self.assertIn("| all | 6 | 25000 | 550 | 59% | 4000 | 19160 | 19160 | 50% | 0% | 0% |", text)
+        self.assertIn("| 6 | 25000 | 550 | 59% | 4000 | 19160 | 19160 | 50% | 0% | 0% |", text)
         # Providers and models: local and cloud rows stay apart, and a pipe
         # in a transcript-supplied name cannot break the table.
         self.assertIn("| tokencrate | qwen-fixture | 5 |", text)
         self.assertIn("| openrouter | acme/model/x | 1 | 2000 | 50 |", text)
-        self.assertIn("| pi | 1 | 0 | stop 3, toolUse 1 |", text)
-        self.assertIn("| omp | 1 | 1 | stop 1, toolUse 1 |", text)
+        # The errored turn has no stop reason of its own to count.
+        self.assertIn("| 2 | 1 | stop 4, toolUse 2 |", text)
         # Thinking levels: the last change before each request; a malformed
         # level is "?", the cloud session has no level entry.
-        self.assertIn("| pi | xhigh | 2 | 100 | 100 |", text)
-        self.assertIn("| pi | low | 1 | 200 | 200 |", text)
-        self.assertIn("| pi | ? | 1 | 50 | 50 |", text)
-        self.assertIn("| omp | high | 2 | 40 | 60 |", text)
+        self.assertIn("| xhigh | 2 | 100 | 100 |", text)
+        self.assertIn("| low | 1 | 200 | 200 |", text)
+        self.assertIn("| ? | 1 | 50 | 50 |", text)
+        self.assertIn("| high | 2 | 40 | 60 |", text)
         # Timings exist only where a transcript carries numeric ttft and
-        # duration, one row per agent: the two agents measure differently.
-        self.assertIn("| pi | tokencrate | qwen-fixture | 1 | 300 | 300 | 900 | 900 |", text)
-        self.assertIn("| omp | tokencrate | qwen-fixture | 2 | 800 | 1200 | 1500 | 3400 |", text)
+        # duration.
+        self.assertIn("| tokencrate | qwen-fixture | 3 | 800 | 1200 | 1500 | 3400 |", text)
         self.assertNotIn("No timed requests", text)
 
     def test_the_summary_says_how_much_is_from_the_last_day(self) -> None:
         # Sessions count by their last message; a --since inside the
         # window says nothing more, an older one keeps the clause.
         sessions = stats.read_sessions(self.agents_dir)
-        pi_last = 1790006400.0 + 240  # 2026-09-21T16:04:00Z; the cloud and omp sessions end about two hours later
+        pi_last = 1790006400.0 + 240  # 2026-09-21T16:04:00Z; the cloud and second sessions end about two hours later
         self.assertEqual(recent_clause(sessions, now=pi_last + 86400 + 1), "2 sessions and 3 requests in the last 24 h")
         self.assertEqual(recent_clause(sessions, now=pi_last + 3 * 86400), "none in the last 24 h")
         self.assertEqual(recent_clause(sessions, stats.Filter(since=stats.since_cutoff("2h")), now=None), "")
         self.assertEqual(recent_clause(sessions, stats.Filter(since=stats.since_cutoff("24h")), now=None), "")
         self.assertEqual(
             meta_text(sessions, now=pi_last + 3600),
-            "3 sessions, 6 requests, all agents, all time; 3 sessions and 6 requests in the last 24 h",
+            "3 sessions, 6 requests, all time; 3 sessions and 6 requests in the last 24 h",
         )
 
     def test_the_profile_fit_table_judges_every_rendered_slot(self) -> None:
@@ -216,22 +216,61 @@ class StatsReportTests(unittest.TestCase):
 
     def test_an_errored_turn_and_an_abandoned_session_are_not_counted(self) -> None:
         sessions = stats.read_sessions(self.agents_dir)
-        self.assertEqual([session.agent for session in sessions], ["pi", "pi", "omp"])
+        self.assertEqual([session.agent for session in sessions], ["pi", "pi", "pi"])
         self.assertEqual(sum(len(session.requests) for session in sessions), 6)
 
-    def test_since_and_agent_keep_whole_sessions(self) -> None:
+    def test_a_copied_session_counts_its_entries_once(self) -> None:
+        # pi's `/clone` writes the entries into the new session's file, ids
+        # and timestamps kept; the level that was current goes on in the copy.
+        before = stats.read_sessions(self.agents_dir)
+        sessions = self.agents_dir / "pi" / "PROJECTSECRET-9z8y7x" / ".pi" / "agent" / "sessions" / CWD_DIRECTORY
+        header, *entries = SECOND_SESSION.split("\n")
+        # pi stamps every entry.
+        entries = [line for line in entries if '"timestamp"' in line]
+        entries.append(entry(type="compaction", id="c", timestamp="2026-09-21T18:12:40.000Z", tokensBefore=9))
+        (sessions / "2026-09-21T17-00-00-000Z_b.jsonl").write_text("\n".join([header, *entries]), encoding="utf-8")
+        more = [user("19:00:00"), assistant("tokencrate", "qwen-fixture", "stop", tokens(7, 7, 0), "19:00:04")]
+        # A session of its own, and a subagent's that started from its parent's.
+        for name in ("2026-09-21T19-00-00-000Z_d.jsonl", "2026-09-21T17-00-00-000Z_b/run/session.jsonl"):
+            copy = sessions / name
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_text("\n".join([header, *entries]), encoding="utf-8")
+            self.assertEqual(len(stats.read_sessions(self.agents_dir)), len(before), "a copy that never went on")
+            copy.write_text("\n".join([header, *entries, *more]), encoding="utf-8")
+            (original, copied) = stats.read_sessions(self.agents_dir)[-2:]
+            self.assertEqual((len(original.requests), original.turns, original.compaction_tokens), (2, 1, [9]))
+            self.assertEqual((len(copied.requests), copied.turns, copied.compaction_tokens), (1, 1, []))
+            self.assertEqual((copied.requests[0].level, copied.duration_s), ("high", 4.0))
+            copy.unlink()
+
+    def test_a_name_that_steers_a_terminal_or_does_not_encode_prints_as_spaces(self) -> None:
+        # An agent writes its transcripts, so a model's name can hold any character.
+        sessions = self.agents_dir / "pi" / "PROJECTSECRET-1a2b3c" / ".pi" / "agent" / "sessions" / CWD_DIRECTORY
+        name = "\x1b]0;title\x07 \x1b[31mred\u202e \ud800end"
+        (sessions / "hostile.jsonl").write_text(assistant(name, name, name, tokens(1, 1, 0)), encoding="utf-8")
+        read = stats.read_sessions(self.agents_dir)
+        for text in (stats.report(read), statspage.html(read)):
+            text.encode("utf-8")
+            self.assertIn("]0;title [31mred end", text)
+            self.assertNotRegex(text, "[\x00-\x08\x0b-\x1f\x7f-\x9f\u202e]")
+
+    def test_a_context_of_exactly_the_slot_fits(self) -> None:
+        # A request that fills its slot was served.
+        sessions = stats.read_sessions(self.agents_dir)
+        peak = max(session.peak_context for session in sessions)
+        self.assertEqual(tables.fit_verdict(sessions, peak), (0, 0, True))
+        self.assertEqual(tables.fit_verdict(sessions, peak - 1), (1, 1, False))
+
+    def test_since_keeps_whole_sessions(self) -> None:
         # A session counts whole when its last message is at or after the
-        # cutoff; the summary names the filters; nothing matching is its own
+        # cutoff; the summary names the cutoff; nothing matching is its own
         # sentence, distinct from an empty directory.
         cutoff = stats.since_cutoff("2026-09-21T17:30:00+00:00")
         kept = stats.read_sessions(self.agents_dir, stats.Filter(since=cutoff))
-        self.assertEqual([session.agent for session in kept], ["pi", "omp"])
+        self.assertEqual([session.agent for session in kept], ["pi", "pi"])
         self.assertEqual(sum(len(session.requests) for session in kept), 3)
         text = stats.report(kept, stats.Filter(since=cutoff))
-        self.assertIn("- Scope: 2 sessions, 3 requests, all agents, since 2026-09-21T17:30:00+00:00", text)
-        only_pi = stats.read_sessions(self.agents_dir, stats.Filter(agent="pi"))
-        self.assertEqual({session.agent for session in only_pi}, {"pi"})
-        self.assertEqual(len(stats.read_sessions(self.agents_dir, stats.Filter(since=cutoff, agent="pi"))), 1)
+        self.assertIn("- Scope: 2 sessions, 3 requests, since 2026-09-21T17:30:00+00:00", text)
         with self.assertRaises(TokenCrateError) as caught:
             stats.read_sessions(self.agents_dir, stats.Filter(since=stats.since_cutoff("2027-01-01")))
         self.assertIn("no agent transcripts match since 2027-01-01T00:00:00", str(caught.exception))
@@ -302,14 +341,16 @@ class StatsReportTests(unittest.TestCase):
         # json.loads raises a plain ValueError for it, not a JSONDecodeError.
         session = stats.Session("pi")
         transcripts.read_line(
-            '{"type": "message", "message": {"role": "assistant", "usage": {"input": ' + "9" * 5000 + "}}}", session
+            '{"type": "message", "message": {"role": "assistant", "usage": {"input": ' + "9" * 5000 + "}}}",
+            session,
+            set(),
         )
         self.assertEqual(session.requests, [])
 
     def test_a_deeply_nested_line_is_skipped(self) -> None:
         # json.loads raises RecursionError, not ValueError, for it.
         session = stats.Session("pi")
-        transcripts.read_line("[" * 100000, session)
+        transcripts.read_line("[" * 100000, session, set())
         self.assertEqual(session.requests, [])
 
     def test_a_line_beyond_the_limit_is_skipped(self) -> None:
@@ -337,7 +378,7 @@ class StatsReportTests(unittest.TestCase):
     def test_an_unrepresentable_timing_does_not_discard_the_request(self) -> None:
         session = transcripts.Session("pi")
         transcripts.read_line(
-            assistant("tokencrate", "fixture", "stop", tokens(5, 2, 0), ttft=10**400, duration=10**400), session
+            assistant("tokencrate", "fixture", "stop", tokens(5, 2, 0), ttft=10**400, duration=10**400), session, set()
         )
         self.assertEqual(len(session.requests), 1)
         self.assertIsNone(session.requests[0].ttft_ms)
@@ -351,7 +392,6 @@ class StatsReportTests(unittest.TestCase):
 
     def test_the_transcript_directories_are_the_retained_ones(self) -> None:
         self.assertEqual(transcripts.sessions_directory("pi"), ".pi/agent/sessions")
-        self.assertEqual(transcripts.sessions_directory("omp"), ".omp/agent/sessions")
 
 
 class StatsCommandTests(unittest.TestCase):
@@ -367,7 +407,7 @@ class StatsCommandTests(unittest.TestCase):
         self.assertIn("Saved stats report to", result.stdout)
         saved = list((self.scratch.root / "reports").glob("stats-*.md"))
         self.assertEqual(len(saved), 1, saved)
-        self.assertIn("| pi | 2 | 4 |", saved[0].read_text(encoding="utf-8"))
+        self.assertIn("| 3 | 6 |", saved[0].read_text(encoding="utf-8"))
         self.assertIn("Saved stats page to", result.stdout)
         page = saved[0].with_suffix(".html")
         self.assertIn('id="ecdf-data"', page.read_text(encoding="utf-8"))
@@ -390,18 +430,17 @@ class StatsCommandTests(unittest.TestCase):
         self.assertIn("--since requires a duration such as 30m, 12h, 7d, or 2w", result.stderr)
         result = self.scratch.run("bench", "--since", "7d")
         self.assertIn("--since is only valid with stats", result.stderr)
-        result = self.scratch.run("stats", "--agent", "claude")
-        self.assertIn("--agent requires pi or omp", result.stderr)
+        result = self.scratch.run("stats", "--agent", "pi")
+        self.assertIn("--agent is only valid with smoke", result.stderr)
 
-    def test_stats_filters_by_time_and_agent(self) -> None:
+    def test_stats_filters_by_time(self) -> None:
         write_transcripts(self.scratch.storage / "agents")
-        result = self.scratch.run("stats", "--since", "2026-09-21T17:30:00Z", "--agent", "omp", PATH=self.scratch.tools)
+        result = self.scratch.run("stats", "--since", "2026-09-21T17:30:00Z", PATH=self.scratch.tools)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
-            "- Scope: 1 session, 2 requests, agent omp, since 2026-09-21T17:30:00+00:00",
+            "- Scope: 2 sessions, 3 requests, since 2026-09-21T17:30:00+00:00",
             result.stdout,
         )
-        self.assertNotIn("| pi |", result.stdout)
 
 
 if __name__ == "__main__":

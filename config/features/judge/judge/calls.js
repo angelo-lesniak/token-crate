@@ -18,6 +18,17 @@ export const describe = (input) => {
   return command.length > 200 ? `${command.slice(0, 100)}…${command.slice(-100)}` : command;
 };
 
+// The judge's context is 4096 tokens (tokencrate/services.py), and dense
+// command output costs about 1.3 characters a token, so a state stays below
+// 5000 characters: `next` finds the call that goes first, by default the
+// oldest, until `least` are left.
+const MAX_STATE = 5000;
+export const fit = (state, least, next = () => 0) => {
+  const calls = [...state.calls];
+  while (calls.length > least && JSON.stringify({ ...state, calls }).length > MAX_STATE) calls.splice(Math.max(0, next(calls)), 1);
+  return { ...state, calls };
+};
+
 // llama.cpp's wire name for a yes/no question is `noul`; the answer is the
 // probability of true.
 export const yesNo = (instructions, yes, no) => ({ type: "noul", instructions, criteria: { true: yes, false: no } });

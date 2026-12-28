@@ -1,7 +1,6 @@
 // Records each request's time to first token and its duration on the
-// assistant message pi writes to the transcript, in the fields oh-my-pi
-// writes (`ttft` and `duration`, milliseconds), so `stats` reads both
-// agents the same way. The extension registers no tool, no command, and
+// assistant message pi writes to the transcript, as `ttft` and `duration`
+// (milliseconds), which `stats` reads. The extension registers no tool, no command, and
 // no prompt text: the request pi sends does not change.
 //
 // The clock starts in `before_provider_request`, which pi fires inside the

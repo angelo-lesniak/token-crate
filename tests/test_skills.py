@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tokencrate import PROJECT_ROOT, TokenCrateError, skills
 from tokencrate.names import select_entries
@@ -162,6 +163,27 @@ class SkillManifestTests(unittest.TestCase):
         (root / "SKILL.md").write_text("---\nname: other\ndescription: x\n---\n", encoding="utf-8")
         with self.assertRaisesRegex(TokenCrateError, "must equal the directory name"):
             skills.validate_skill_document(root, "wrong")
+
+    def test_the_frontmatter_is_read_as_the_container_reads_it(self):
+        root = self.workdir / "demo"
+        root.mkdir()
+        cases = {
+            "---\nname: demo\ndescription: x\n---\n": "",
+            "---\r\nname: 'demo' \r\ndescription: x\r\n---\r\n": "",
+            '---\ndescription: x --- y\nname: "demo"\n---\n': "",
+            "---\nname: demo\ndescription: x\n--- \nbody\n": "",
+            "--- \nname: demo\ndescription: x\n---\n": "must start with YAML frontmatter",
+            "---\nname:\n  demo\ndescription: x\n---\n": "must equal the directory name",
+            "---\nname: demo\ndescription: x\n": "is not closed",
+        }
+        for document, refusal in cases.items():
+            (root / "SKILL.md").write_bytes(document.encode())
+            with self.subTest(document=document):
+                if refusal:
+                    with self.assertRaisesRegex(TokenCrateError, refusal):
+                        skills.validate_skill_document(root, "demo")
+                else:
+                    skills.validate_skill_document(root, "demo")
 
 
 class ResolveTests(unittest.TestCase):
@@ -381,6 +403,48 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(hidden.is_dir())
         self.assertTrue(linked.is_symlink())
         self.assertEqual(plain_file.read_text(), "keep")
+
+    def test_a_fetch_leaves_the_repository_git_points_at_alone(self):
+        repository, commit, _ = self.make_repository()
+        own = self.workdir / "own"
+        subprocess.run(["git", "init", "-q", str(own)], check=True, env=skills.git_environment())
+        before = sorted((path, path.read_bytes()) for path in own.rglob("*") if path.is_file())
+        with mock.patch.dict(os.environ, GIT_DIR=str(own / ".git"), GIT_WORK_TREE=str(own)):
+            subtree = skills.checkout_subtree(repository, commit, "skills/demo", self.workdir)
+        self.assertTrue((subtree / "SKILL.md").is_file())
+        self.assertEqual(before, sorted((path, path.read_bytes()) for path in own.rglob("*") if path.is_file()))
+        listed = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
+        self.assertLessEqual(set(listed.stdout.split()), skills.GIT_LOCAL_VARIABLES)
+
+    def test_a_skill_swapped_during_the_look_counts_as_missing(self):
+        destination = self.workdir / "demo"
+        destination.mkdir()
+        (destination / "SKILL.md").write_text("x")
+        with mock.patch.object(skills, "tree_digest", side_effect=FileNotFoundError("SKILL.md")):
+            self.assertEqual(skills.installed_state(destination, skill("demo", "one")), "missing")
+
+    def test_every_git_call_disables_repository_programs_and_prompts(self):
+        hardening = {
+            "credential.helper": "",
+            "core.askPass": "/bin/false",
+            "http.followRedirects": "false",
+            "core.fsmonitor": "false",
+            "core.hooksPath": "/dev/null",
+            "core.untrackedCache": "false",
+        }
+        repository, commit, _ = self.make_repository()
+        with mock.patch.object(skills.subprocess, "run", wraps=subprocess.run) as run:
+            skills.checkout_subtree(repository, commit, "skills/demo", self.workdir)
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(
+            [command[command.index("-C") + 2] for command in commands],
+            ["init", "remote", "fetch", "checkout", "rev-parse"],
+        )
+        for command in commands:
+            options = command[1 : command.index("-C")]
+            self.assertEqual(options[::2], ["-c"] * (len(options) // 2), command)
+            values = dict(option.split("=", 1) for option in options[1::2])
+            self.assertEqual({key: values.get(key) for key in hardening}, hardening, command)
 
     def test_a_linked_source_directory_is_refused_without_pruning_its_target(self):
         outside = self.workdir / "outside"

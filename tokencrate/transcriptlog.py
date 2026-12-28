@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import os
 import time
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -36,6 +35,8 @@ from .stats.transcripts import (
     integer,
     level_name,
     open_transcript,
+    order,
+    printable,
     read_request,
     sessions_directory,
     timestamp,
@@ -63,19 +64,17 @@ class Cursor:
 
 @dataclass(frozen=True)
 class Selection:
-    """Which transcripts: one agent or both, the homes of one project or of
-    all, and the ones written to at or after `since` (epoch seconds)."""
+    """Which transcripts: the homes of one project or of all, and the ones
+    written to at or after `since` (epoch seconds)."""
 
     agents_dir: Path
-    agent: str = ""
     project: Path | None = None
     since: float | None = None
 
     def homes(self) -> list[tuple[str, Path]]:
-        agents = [self.agent] if self.agent else list(AGENTS)
         if self.project is None:
-            return [(agent, self.agents_dir / agent) for agent in agents]
-        return [(agent, self.agents_dir / agent / agent_home_name(self.project)) for agent in agents]
+            return [(agent, self.agents_dir / agent) for agent in AGENTS]
+        return [(agent, self.agents_dir / agent / agent_home_name(self.project)) for agent in AGENTS]
 
     def files(self) -> list[Path]:
         found = []
@@ -91,19 +90,12 @@ class Selection:
         when = (
             f" written since {datetime.fromtimestamp(self.since).isoformat(timespec='seconds')}" if self.since else ""
         )
-        return f"{self.agent + ' ' if self.agent else ''}transcripts {where}{when}"
-
-
-def order(path: Path) -> tuple[str, ...]:
-    """A session before its children: pi-subagents writes them below a
-    directory named like the session's own file, without `.jsonl`."""
-    return (*path.parts[:-1], path.name.removesuffix(".jsonl"))
+        return f"transcripts {where}{when}"
 
 
 def clean(value: object, width: int = WIDTH) -> str:
     """`value` as one printable line of at most `width` characters."""
-    text = "".join(" " if unicodedata.category(character)[0] == "C" else character for character in str(value))
-    text = " ".join(text.split())
+    text = printable(value)
     return text if len(text) <= width else text[: width - 3] + "..."
 
 

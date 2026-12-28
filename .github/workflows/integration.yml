@@ -8,17 +8,20 @@ on:
       - bin/tokencrate
       - tokencrate/**
       - services/**
-      - compose.yaml
-      - compose/**
       - .dockerignore
       - pins.env
       - config/**
       - tests/integration.py
       - tests/concurrent_clients.py
+      - tests/live.py
       - tests/support.py
+      - tests/egress_filter.py
+      - tests/egress_learn.py
+      - tests/egress_summary.py
+      - tests/egress_git_token.py
+      - tests/engine_contract.py
       - tests/fixtures/**
       - .env.example
-      - requirements-dev.txt
       - .github/workflows/integration.yml
   push:
     branches:
@@ -27,17 +30,20 @@ on:
       - bin/tokencrate
       - tokencrate/**
       - services/**
-      - compose.yaml
-      - compose/**
       - .dockerignore
       - pins.env
       - config/**
       - tests/integration.py
       - tests/concurrent_clients.py
+      - tests/live.py
       - tests/support.py
+      - tests/egress_filter.py
+      - tests/egress_learn.py
+      - tests/egress_summary.py
+      - tests/egress_git_token.py
+      - tests/engine_contract.py
       - tests/fixtures/**
       - .env.example
-      - requirements-dev.txt
       - .github/workflows/integration.yml
   schedule:
     - cron: "17 5 * * 1"
@@ -71,8 +77,6 @@ jobs:
       TOKENCRATE_CI_JOB: ${{ matrix.job }}
       # Output reaches the log as it happens, so its timestamps are true.
       PYTHONUNBUFFERED: "1"
-      # omp's cold ~16,000-token prompt takes over ten minutes on the CPU.
-      TOKENCRATE_CONCURRENT_AGENTS: pi
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,9 +85,6 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
-
-      - name: Install the test dependencies
-        run: python3 -m pip install -r requirements-dev.txt
 
       - name: Create .env and the host directories
         run: bash bin/tokencrate init
@@ -122,26 +123,124 @@ jobs:
         run: bash bin/tokencrate doctor
 
       - name: Run the containment check
-        run: bash bin/tokencrate smoke --agent pi
+        run: bash bin/tokencrate smoke --agent pi --egress npm
 
       - name: List the models and the default pi selects
         # An explicit bash adds pipefail, so the wrapper's status survives `tee`.
         shell: bash
         run: |
-          bash bin/tokencrate agent pi --cloud --dir "$RUNNER_TEMP/project" -- --list-models < /dev/null | tee models.txt
+          bash bin/tokencrate agent pi --cloud report --dir "$RUNNER_TEMP/project" -- --list-models < /dev/null | tee models.txt
           grep -q '^openai ' models.txt
           if grep -q '^tokencrate ' models.txt; then exit 1; fi
           printf '{"type":"get_state","id":"1"}\n' \
-            | timeout 300 bash bin/tokencrate agent pi --cloud --dir "$RUNNER_TEMP/project" -- --mode rpc --no-session \
+            | timeout 300 bash bin/tokencrate agent pi --cloud report --dir "$RUNNER_TEMP/project" -- --mode rpc --no-session \
             | tee state.txt
           grep -q '"command":"get_state","success":true,"data":{"model":{[^}]*"provider":"openai"' state.txt
 
       - name: Start and stop pi-web
         run: |
-          bash bin/tokencrate ui pi-web --cloud --dir "$RUNNER_TEMP/project" < /dev/null
+          bash bin/tokencrate ui pi-web --cloud report --dir "$RUNNER_TEMP/project" < /dev/null
           curl -fsS -o /dev/null http://127.0.0.1:4224/
           bash bin/tokencrate ui stop pi-web
 
       - name: Stop the containers
         if: always()
         run: bash bin/tokencrate down
+
+  podman:
+    # Rootless Podman, in the Podman project's image under the runner's
+    # Docker: the CPU fixture model, the agent check, the filtered egress
+    # check, the engine contract check, learn mode, the egress summary, and
+    # the Git token check. The image's settings set it
+    # up for image builds (the outer container's namespaces and /proc, no
+    # cgroups); the job replaces them with the settings of a host without
+    # systemd (cgroupfs, logs in files) and delegates a cgroup.
+    # Every step but the first two runs as the image's podman user (uid 1000).
+    name: integration (podman)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    container:
+      # The -immutable tag is never rebuilt; the version tags are, daily.
+      # Not 6.2.0: it cannot start a rootless container with a CDI device.
+      image: quay.io/podman/stable:v6.2.1-immutable@sha256:1e0371fee6f525d3cc961036a1b5bfe664a2932218aebc461f8264004f7a6896
+      options: --privileged
+    defaults:
+      run:
+        # -E keeps the job's environment, -H sets the podman user's HOME.
+        shell: sudo -E -H -u podman bash --noprofile --norc -eo pipefail {0}
+    env:
+      CONTAINER_ENGINE: podman
+      LLM_DEVICE: cpu
+      LLM_DEFAULT_PROFILE: ci-small
+      LLM_FEATURES: ""
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up rootless Podman and hand the checkout to the podman user
+        shell: bash
+        run: |
+          # The image's settings are in containers.conf or the drop-in
+          # directories; what replaces them keeps what a host without
+          # systemd needs (cgroupfs, logs in files). A drop-in, because the
+          # vendor one (journald) overrides containers.conf.
+          rm -f /etc/containers/containers.conf /etc/containers/containers.conf.d/*.conf \
+            /etc/containers/containers.rootless.conf.d/*.conf
+          mkdir -p /etc/containers/containers.conf.d
+          printf '[containers]\nlog_driver = "k8s-file"\n[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' \
+            > /etc/containers/containers.conf.d/20-ci.conf
+          # The containers' limits need a cgroup the podman user may write:
+          # the processes move to a leaf (where runc puts each later step),
+          # and the root delegates every controller to that user.
+          cgroup=/sys/fs/cgroup
+          mkdir "$cgroup/init"
+          for pid in $(< "$cgroup/cgroup.procs"); do
+            echo "$pid" > "$cgroup/init/cgroup.procs" 2> /dev/null || true
+          done
+          sed -e 's/ / +/g' -e 's/^/+/' "$cgroup/cgroup.controllers" > "$cgroup/cgroup.subtree_control"
+          chown podman:podman "$cgroup" "$cgroup/cgroup.procs" "$cgroup/cgroup.threads" "$cgroup/cgroup.subtree_control"
+          chown -R podman:podman "$GITHUB_WORKSPACE"
+
+      - name: Create .env, the host directories, and the fixture copies
+        run: |
+          bash bin/tokencrate init < /dev/null
+          cp tests/fixtures/weights/ci-small.toml config/weights/
+          cp tests/fixtures/profiles/ci-small.toml config/profiles/
+
+      - name: Run the host checks
+        run: bash bin/tokencrate doctor < /dev/null
+
+      - name: Start the stack on the CPU fixture
+        timeout-minutes: 15
+        run: bash bin/tokencrate up --weights ci-small < /dev/null
+
+      - name: Run the containment check
+        timeout-minutes: 15
+        run: bash bin/tokencrate smoke --agent pi < /dev/null
+
+      - name: Run the filtered egress check
+        run: python3 tests/egress_filter.py < /dev/null
+
+      - name: Run the engine contract check and stop the stack
+        run: |
+          # The judge answers no request here: any model file serves.
+          (
+            cd data/weights
+            mkdir -p ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF
+            cp unsloth/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q4_K_M.gguf ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF/NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M.gguf
+          )
+          python3 tests/engine_contract.py --judge --down < /dev/null
+
+      - name: Run the learn mode check
+        run: python3 tests/egress_learn.py < /dev/null
+
+      - name: Run the egress summary check
+        run: python3 tests/egress_summary.py < /dev/null
+
+      - name: Run the Git token check
+        run: python3 tests/egress_git_token.py < /dev/null
+
+      - name: Stop the containers
+        if: always()
+        run: bash bin/tokencrate down < /dev/null

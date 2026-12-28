@@ -2,72 +2,53 @@
   <img src="docs/assets/brand/tokencrate-banner.svg" width="640" alt="TokenCrate">
 </h1>
 
-Coding agents in containers, assembled from small pinned manifests.
+A local coding agent, kept away from the rest of your machine.
 
-TokenCrate runs the pi coding agent in a Docker or Podman container on
-x86-64 Linux, on a model that llama.cpp serves on your GPU, on cloud
-models, or both. Each part of a session is a TOML file: the model it
-runs, the skills it loads, and the tools in its image. The shipped ones
-are in `config/`; your own skills, skill sets, features, and stacks go
-below `local/`, which Git ignores.
+TokenCrate runs the coding agent pi in a Docker or Podman container on
+x86-64 Linux, on a model that llama.cpp serves from your own graphics card.
+One command downloads and starts the model, and one opens pi in a project.
 
-<p align="center">
-  <img src="docs/assets/concepts.svg" width="640" alt="TokenCrate's concepts in two lanes that meet in one agent session. Agent lane: a pinned skill source provides skills, skill sets group skills, and a stack combines features, skill sets, and single skills. Model lane: pinned weights are run by one or more profiles, the session's local model; --cloud adds cloud models. The session is pi in a container on one project, started with agent pi --stack and --profile.">
-</p>
+- **The agent sees one project directory.** Its container has no network
+  and reaches only the local model.
+- **You open each way out yourself.** `--egress` lets one session reach the
+  hosts you name, through a proxy that logs every request. `--cloud` adds a
+  cloud model to one session, with your key for it.
+- **What the agent writes is not checked.** The container protects your
+  machine while the session runs, but code that the agent leaves in the
+  project can run on your machine later. Give the agent a clone of its own,
+  as the steps below show ([Keep the agent in its own
+  clone](docs/agents.md#keep-the-agent-in-its-own-clone)).
 
-| Concept | What it is | Commands |
+## What your machine needs
+
+| Your graphics card | What you get | Start with |
 | --- | --- | --- |
-| Weights | One GGUF model file, pinned to a Hugging Face commit with SHA-256 checksums | `weights draft` writes one for a Hugging Face file, `weights fetch` downloads it |
-| Profile | How llama.cpp runs weights: context, slots, KV cache, and the GPU memory it needs | `profiles list`, `--profile` |
-| Skill source | The skills of one Git repository, pinned at a commit with a tree digest per skill; your own skills form the source `local` | `skills list`, `skills fetch` |
-| Skill set | Skills for one use case | `skill-sets list`, `--skill-sets` |
-| Feature | Toolchains, language servers, and pi extensions built into the agent image, with a note that tells the agent what it has | `features list`, `--features` |
-| Stack | The features, skill sets, and skills for one kind of project | `stacks list`, `--stack` |
+| NVIDIA, 32 GB | Qwen3.8-27B with vision and two conversations at once, 128K tokens each: an agent beside its subagents or the chat page | [Run a local model](#run-a-local-model) |
+| NVIDIA, 24 GB | gpt-oss-20b with two conversations of 128K tokens: fast chat; an agent on it misses more of a long conversation than on Qwen | [Run a local model](#run-a-local-model), with the names for your card |
+| NVIDIA, 16 GB | Qwen3.8-27B in 3 bits with 32K tokens: chat and short tasks; larger agent tasks [advance slowly](docs/troubleshooting.md#pi-compacts-after-almost-every-tool-call-on-a-32k-profile) | [Run a local model](#run-a-local-model), with the names for your card |
+| None of these | pi on cloud models, in the same container; no model download | [Use cloud models only](#use-cloud-models-only) |
 
-A private stack is a few lines:
-
-```toml
-# local/stacks/vue-app.toml
-schema = 1
-description = "A Vue app, tested in real browsers"
-features = ["coding", "refs", "metrics", "web", "browser"]
-skills = ["skill-crate/ux-design", "pocock/tdd"]
-```
-
-`bash bin/tokencrate agent pi --stack vue-app --dir ~/src/my-app` then
-builds an image with TypeScript, the Vue tools, and Playwright's
-browsers, and loads the skills at their pinned commits. [Write a
-feature](docs/features.md#write-a-feature) adds a toolchain the same
-way; a feature's manifest runs as root during the image build, with the
-build's network access.
-
-The shipped manifests cover .NET, TypeScript and Vue, Odin, Godot,
-Playwright with Chromium, Firefox, and WebKit, and a virtual display on
-which the agent runs and captures windows, with stacks for web, Odin,
-and Godot games. The default profile runs Qwen3.8-27B with vision in two
-128K slots on a 32 GB card ([Models and profiles](docs/models.md)),
-and the `roles` feature runs a project larger than one context with
-subagents, each on the model you name ([Long projects](docs/projects.md)).
-
-The agent sees one project directory, its root filesystem is read-only,
-and it has no route to the internet unless the session asks for one with
-`--egress` or `--cloud`. On cloud models alone, every session has that
-route, and it is not limited to your provider ([Privacy and
-containment](docs/privacy.md)).
+The profiles for 24 GB and 16 GB have only been measured on a 32 GB card.
+AMD graphics cards and the CPU can serve the model too
+([Devices](docs/configuration.md#devices)). Hosts with SELinux in enforcing
+mode, the default on Fedora and RHEL, are untested, and the containers run
+[without its protection](SECURITY.md#the-container-shares-the-hosts-kernel)
+there.
 
 ## Start here
 
-Install these host tools:
+Install Bash, Git, Python 3.11 or newer, and one container engine:
 
-- Bash, Git, and Python 3.11 or newer (the standard library is enough);
-- [Docker Engine](https://docs.docker.com/engine/install/) 28 or newer
-  with [Compose v2](https://docs.docker.com/compose/install/), or
-  [rootless Podman](https://github.com/podman-container-tools/podman/blob/main/docs/tutorials/rootless_tutorial.md)
-  6 or newer with `crun` and
-  [podman-compose](https://github.com/containers/podman-compose), which
-  `podman compose` must resolve to.
+- rootless
+  [Podman](https://github.com/podman-container-tools/podman/blob/main/docs/tutorials/rootless_tutorial.md)
+  6 or newer with `crun` (recommended), or
+- [Docker Engine](https://docs.docker.com/engine/install/) 29 or newer, for
+  a distribution with an older Podman, such as Ubuntu 24.04 or Debian 13.
+  Docker's daemon runs as root, so an escape from a container does more harm
+  than on rootless Podman. TokenCrate supports Docker and tests it in CI
+  without a GPU; it has never been tested with an NVIDIA GPU.
 
-Clone the repository and create the settings file:
+Then get TokenCrate and create its settings file `.env`:
 
 ```bash
 git clone https://github.com/angelo-lesniak/token-crate.git tokencrate
@@ -75,146 +56,167 @@ cd tokencrate
 bash bin/tokencrate init
 ```
 
-`init` creates the storage directories and the settings file `.env`; to
-change a setting, copy its line from `.env.example` into `.env`. If both
-engines are installed, TokenCrate uses Podman; `CONTAINER_ENGINE=docker`
-selects Docker.
-
-Both paths below end by opening pi in a project: an existing directory
-below your home directory or in `LLM_PROJECT_ROOTS`. The agent can read
-and change every file in it. The first agent start fetches the skills of
-the default skill set from GitHub and builds the agent image, which
-downloads a few hundred megabytes and takes several minutes.
-
-- [Use cloud models only](#use-cloud-models-only): no GPU and no model
-  download.
-- [Run a local model](#run-a-local-model): an NVIDIA card with 32 GB, or
-  16 to 24 GB with a smaller profile, and a download of about 25 GB.
-- [Run fully orchestrated projects](#run-fully-orchestrated-projects):
-  both of the above, with a cloud model that plans and reviews and the
-  local model that writes the code.
-
-### Use cloud models only
-
-Turn off the local model server and create the cloud keys file from its
-template:
-
-```bash
-echo LLM_MODEL_SERVER=false >> .env
-cp cloud-keys.env.example local/cloud-keys.env && chmod 600 local/cloud-keys.env
-```
-
-Set your provider's key in `local/cloud-keys.env`; the template lists
-the variable each provider reads. A `--cloud` session sends the whole
-conversation, the project files the agent reads included, to the
-provider, and its route out is not limited to that provider: start it
-only in a project you trust ([Cloud
-providers](docs/agents.md#cloud-providers)).
-
-```bash
-bash bin/tokencrate doctor
-bash bin/tokencrate smoke --agent pi
-bash bin/tokencrate agent pi --cloud --dir ~/src/my-project
-```
-
-`doctor` must finish without a `[fail]` line; read any warnings. The
-agent check must report no failures. pi starts on the default model of
-the first provider with a key; `/model` picks another. [Without a local
-model](docs/agents.md#without-a-local-model) lists what needs the local
-model and is refused.
+If both engines are installed, TokenCrate uses Podman; to use Docker, run
+`echo CONTAINER_ENGINE=docker >> .env`.
 
 ### Run a local model
 
-Install the [NVIDIA Container
-Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
-with a driver whose major version is at least `CUDA_MIN_DRIVER_MAJOR` in
-[`pins.env`](pins.env); `doctor` checks it. Generate the NVIDIA CDI
-configuration, and regenerate it after every driver upgrade:
+1. Install the [NVIDIA Container
+   Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+   and let containers use the card. Repeat the first command after every
+   driver upgrade:
 
-```bash
-sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
-nvidia-ctk cdi list   # must list nvidia.com/gpu=all
-```
+   ```bash
+   sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
+   nvidia-ctk cdi list   # must list nvidia.com/gpu=all
+   ```
 
-The default profile needs 31 GiB of GPU memory, a 32 GB card. On a 16 or
-24 GB card, set `LLM_DEFAULT_PROFILE=qwen3.8-27b-q3-32k` in `.env` and
-pass `--weights qwen3.8-27b-ud-q3-k-xl` below; that profile is untested
-on a card that small ([Known gaps](docs/validation.md#known-gaps)). Set
-`LLM_WEIGHTS_DIR` to store weights on another disk.
+2. On a 24 GB or 16 GB card only, select the profile for it, and use its
+   weights in step 3:
 
-Check the host, then download and start the model and test its API. The
-default weights are 18.6 GB; with the llama.cpp server image, allow about
-25 GB of disk and tens of minutes. `up --weights` prints the model's
-license and starts the download without asking; stop it with Ctrl+C if
-you do not accept the license:
+   | Card | Command | Weights |
+   | --- | --- | --- |
+   | 24 GB | `echo LLM_DEFAULT_PROFILE=gpt-oss-20b-2x128k >> .env` | `gpt-oss-20b-mxfp4` (12.1 GB) |
+   | 16 GB | `echo LLM_DEFAULT_PROFILE=qwen3.8-27b-q3-32k >> .env` | `qwen3.8-27b-ud-q3-k-xl` (13.1 GB) |
 
-```bash
-bash bin/tokencrate doctor
-bash bin/tokencrate up --weights qwen3.8-27b-ud-q4-k-xl
-bash bin/tokencrate smoke
-```
+3. Check the machine, then download and start the model. The default
+   weights are 18.6 GB. With the server's image, allow 25 GB of disk and
+   tens of minutes. To keep the weights on another disk, set
+   `LLM_WEIGHTS_DIR=/path` in `.env` first. `up` prints the model's license
+   and downloads without asking: stop it with Ctrl-C if you do not accept
+   the license.
 
-`doctor` must finish without a `[fail]` line; read any warnings. `up`
-prints the address once the default profile is loaded. Every row of the
-`smoke` table must say `pass`.
+   ```bash
+   bash bin/tokencrate doctor
+   bash bin/tokencrate up --weights qwen3.8-27b-ud-q4-k-xl   # smaller card: the weights of step 2
+   bash bin/tokencrate smoke
+   ```
 
-Open <http://127.0.0.1:4207/> for the built-in chat UI. If the chat UI
-is all you need, stop here. Otherwise check that the agent container has
-no route to the internet and open pi in a project:
+   `doctor` must print no `[fail]` line, `up` ends with `TokenCrate is
+   ready`, and every row of the `smoke` table must say `pass`. A chat page
+   for the model is now at <http://127.0.0.1:4207/>; if that is all you need,
+   stop here.
 
-```bash
-bash bin/tokencrate smoke --agent pi
-bash bin/tokencrate agent pi --dir ~/src/my-project
-```
+4. Give the agent a clone of your project and open pi in it. The project
+   must lie below your home directory. The first start fetches a skill from
+   GitHub and builds the agent's image, which downloads a few hundred
+   megabytes and takes several minutes:
 
-The agent check must report no failures.
+   ```bash
+   git clone ~/src/my-project ~/src/my-project-agent
+   bash bin/tokencrate smoke --agent pi   # proves that the container has no network
+   bash bin/tokencrate agent pi --dir ~/src/my-project-agent
+   ```
+
+   `smoke --agent` must report 0 failures. Continue with [After the first
+   session](#after-the-first-session).
+
+### Use cloud models only
+
+The provider receives the conversation and every file the agent reads, and
+every process in the session can read your key. Use `--cloud` only in a
+project you trust ([Cloud providers](docs/agents.md#cloud-providers)).
+
+1. Turn off the local model server and create the file for your keys:
+
+   ```bash
+   echo LLM_MODEL_SERVER=false >> .env
+   cp cloud-keys.env.example local/cloud-keys.env
+   chmod 600 local/cloud-keys.env
+   ```
+
+2. In `local/cloud-keys.env`, remove the `# ` before your provider's variable
+   and fill in the key.
+
+3. Give the agent a clone of your project and open pi in it. The first start
+   fetches a skill from GitHub and builds the agent's image, which downloads
+   a few hundred megabytes and takes several minutes. Replace `anthropic`
+   with your provider; `bash bin/tokencrate allowlists list` prints the
+   names:
+
+   ```bash
+   git clone ~/src/my-project ~/src/my-project-agent
+   bash bin/tokencrate doctor
+   bash bin/tokencrate smoke --agent pi --egress anthropic
+   bash bin/tokencrate agent pi --cloud anthropic --dir ~/src/my-project-agent
+   ```
+
+   `doctor` must print no `[fail]` line, and `smoke --agent` must report 0
+   failures.
+
+`/model` in pi picks another model. Some commands need the local model and
+are refused ([Without a local model](docs/agents.md#without-a-local-model)).
 
 ### Run fully orchestrated projects
 
-With the local model running, create the cloud keys file and set a key
-as [Use cloud models only](#use-cloud-models-only) shows, but leave
-`LLM_MODEL_SERVER` on. For commits made in the container, set
-`GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` in `.env` ([Coding agents and
-skills](docs/agents.md#what-the-container-can-and-cannot-do)). Then start
-pi with a stack, here the one for browser games, in a new Git
-repository. The stack's first start builds its own image, with
-Playwright's browsers about 2 GB larger:
+A cloud model plans the project and reviews the work, and your local model
+writes the code. The provider receives the whole conversation, and the code
+that the reviewer reads. With the local model running:
 
-```bash
-git init ~/src/my-game
-bash bin/tokencrate agent pi --stack web-game --cloud --dir ~/src/my-game
-```
+1. Create the keys file as [Use cloud models only](#use-cloud-models-only)
+   shows, but leave `LLM_MODEL_SERVER` on.
+2. For commits made in the container, set `GIT_AUTHOR_NAME` and
+   `GIT_AUTHOR_EMAIL` in `.env`.
+3. Open pi with a stack, a ready selection of tools and skills, here the one
+   for browser games. Its first start builds another image, about 2 GB
+   larger. `--cloud anthropic,web` reaches your provider and the npm
+   registry:
 
-In the session, pick a cloud model with `/model`, then describe the
-project:
+   ```bash
+   git init ~/src/my-game-agent
+   bash bin/tokencrate agent pi --stack web-game --cloud anthropic,web --dir ~/src/my-game-agent
+   ```
 
-```text
-/project A browser snake game with a high-score table
-```
+4. Pick a cloud model with `/model`, then describe the project:
 
-The session runs on the cloud model and plans the project with you: it
-asks one question at a time, each with its recommendation, writes the
-plan to `work/` in the project, shows `work/PROJECT.md`, and starts after
-your approval. It then delegates each task to a worker on the local
-profile, whose two slots run two workers at once, and has a reviewer on
-the cloud model check it. pi's footer shows the
-progress, such as `work: 2 ready, 1 doing, 5/12 done`, and the models in
-use. The provider receives the session's conversation and what the
-session and the reviewer read ([What leaves the
-machine](docs/privacy.md#what-leaves-the-machine)). [Long
-projects](docs/projects.md) explains the files, a model per role, and
-the questions the agent leaves in `work/BLOCKERS.md`.
+   ```text
+   /project A browser snake game with a high-score table
+   ```
+
+pi asks you questions, shows its plan, and starts after your approval. [Long
+projects](docs/projects.md) says how to follow the work, choose a model per
+role, and answer the agent's questions.
 
 ### After the first session
 
-Press Ctrl+C to leave pi; the session is kept per project. [Coding
-agents and skills](docs/agents.md#what-the-container-can-and-cannot-do)
-states what else the container can reach and which files it writes can
-run on your host later.
+Leave pi with Ctrl-D, or with Ctrl-C pressed twice quickly. The conversation
+is saved per project; reopen it with the options you started it with:
 
-`bash bin/tokencrate down` removes the containers and networks and keeps
-models, sessions, and images. If a command fails, start with
-[Troubleshooting](docs/troubleshooting.md).
+```bash
+bash bin/tokencrate agent pi --dir ~/src/my-project-agent -- --continue   # the last one
+bash bin/tokencrate agent pi --dir ~/src/my-project-agent -- --resume     # pick one from a list
+```
+
+Bring the agent's work into your own copy with `git fetch`, and run no Git
+command or editor in the agent's clone ([Keep the agent in its own
+clone](docs/agents.md#keep-the-agent-in-its-own-clone) says why and how).
+
+`bash bin/tokencrate down` stops everything and keeps models, conversations,
+and images; `up` starts the model again, also after a reboot. If a command
+fails, start with [Troubleshooting](docs/troubleshooting.md).
+
+## How a session is put together
+
+Each part of a session is a small file: which model it runs, which skills it
+loads, and which tools its image contains. The shipped files are in
+`config/`; your own go below `local/`, which Git ignores.
+
+<p align="center">
+  <img src="docs/assets/concepts.svg" width="640" alt="TokenCrate's concepts in two lanes that meet in one agent session. Agent lane: a pinned skill source provides skills, skill sets group skills, and a stack combines features, skill sets, and single skills. Model lane: pinned weights are run by one or more profiles, the session's local model; --cloud adds cloud models. The session is pi in a container on one project, started with agent pi --stack and --profile.">
+</p>
+
+| Part | What it is | Commands |
+| --- | --- | --- |
+| Weights | One model, pinned to a Hugging Face commit and its checksums | `weights list`, `weights fetch` |
+| Profile | How llama.cpp runs weights: the context, how many conversations at once, and the GPU memory it needs | `profiles list`, `--profile` |
+| Feature | Tools built into the agent's image, such as a language toolchain, browsers, or a virtual display | `features list`, `--features` |
+| Skill source | The skills of one Git repository, pinned at a commit | `skills list`, `--skills` |
+| Skill set | Skills for one use case | `skill-sets list`, `--skill-sets` |
+| Stack | The features and skills for one kind of project | `stacks list`, `--stack` |
+
+The shipped features cover .NET, TypeScript and Vue, Odin, Godot, and
+browser tests; [Stacks](docs/features.md#stacks) lists the stacks and shows
+how to write your own.
 
 ## Choose what to do next
 
@@ -222,35 +224,26 @@ models, sessions, and images. If a command fails, start with
 | --- | --- |
 | Look up any command or flag | [CLI reference](docs/cli.md) |
 | Fix a failing command or check | [Troubleshooting](docs/troubleshooting.md) |
-| Measure tokens per second, or token usage across agent sessions | [`bench`](docs/cli.md#bench), [`stats`](docs/cli.md#stats) |
-| Watch the model server over weeks in Grafana | [Dashboard](docs/configuration.md#dashboard) |
+| Measure speed, or see token usage and GPU memory over time | [`bench`](docs/cli.md#bench), [`stats`](docs/cli.md#stats) |
 | Pick another profile, write one for another card, or add a GGUF model | [Models and profiles](docs/models.md) |
-| Use oh-my-pi, a cloud model, a browser UI, skills, or network access | [Coding agents and skills](docs/agents.md) |
+| Use pi in the browser | [Browser UIs](docs/agents.md#browser-uis) |
+| Give a session network access, a Git token, a cloud model, or skills | [Coding agents and skills](docs/agents.md) |
 | Run a project larger than one context with subagents | [Long projects](docs/projects.md) |
-| Choose or write a pi toolchain, stack, or browser UI | [Features](docs/features.md) |
+| Add a language, browsers, or other tools to the agent's image | [Features](docs/features.md) |
 | Understand what leaves the machine | [Privacy and containment](docs/privacy.md) |
-| Change a setting, a storage path, or a port, or update pins | [Configuration](docs/configuration.md) |
+| Change a setting, a storage path, or a port; update or remove TokenCrate | [Configuration](docs/configuration.md) |
 | See what is validated, or validate a change | [Validation](docs/validation.md) |
 | Contribute a change | [Contributing](CONTRIBUTING.md) |
-| Report a security problem | [Security policy](SECURITY.md) |
+| See what TokenCrate protects against, or report a security problem | [Security policy](SECURITY.md) |
 
 ## Scope and support
 
-TokenCrate does not run in native Windows containers or on macOS or
-ARM64. Instead of the NVIDIA GPU, the model services can use an AMD GPU,
-through Vulkan or ROCm, or the CPU ([Devices](docs/configuration.md#devices)).
-It uses one inference server, llama.cpp's `llama-server`, and runs
-agents only in containers. If you want a desktop application with a
-model catalogue, or a server for several users, other projects are
-simpler. [Validation](docs/validation.md#status) records the
-environments and devices checked.
-
-## Privacy
-
-The privacy defaults do not make an unreviewed skill or model safe.
-Before mounting a sensitive project, read [Privacy and
-containment](docs/privacy.md) for what leaves the machine and the limits
-of each default.
+TokenCrate does not run in native Windows containers, on macOS, or on ARM64.
+A computer that several people use is not supported ([Threat
+model](SECURITY.md#threat-model)). If you want a desktop application with a
+model catalogue, or a server for several users, other projects are simpler.
+[Validation](docs/validation.md#status) records the machines and engines
+checked.
 
 ## License
 

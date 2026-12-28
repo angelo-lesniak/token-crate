@@ -1,8 +1,7 @@
 """`display view`: a loopback port on the host that shows VNC viewers the
 virtual display of a running agent container, view-only.
 
-Nothing is published, because Docker publishes no port of a container on
-internal networks only. Each viewer connection gets an `exec` into the
+Nothing is published, because an agent container has no network. Each viewer connection gets an `exec` into the
 container whose standard input and output are the connection's socket;
 inside, `tokencrate-display _view` attaches a view-only x11vnc to the
 display.
@@ -16,14 +15,13 @@ import subprocess
 import tempfile
 
 from . import TokenCrateError, warn
-from .engine import SERVICE_LABEL, Engine
+from .containers import ROLE_LABEL
+from .engine import Engine, label, name_of
+from .services import SESSION_ROLES
 from .transcriptlog import clean
 
-# `display view` without `--port`, next to the stats page (4210) and the
-# dashboard (4211).
+# `display view` without `--port`, next to the stats page (4210).
 VIEW_PORT = 4212
-# The services whose containers run pi with the selected features.
-AGENT_SERVICES = ("agent-pi", "agent-ui")
 # A VNC viewer waits for the server's greeting, while a browser sends its
 # WebSocket or HTTP request at once; libvncserver answers a WebSocket
 # handshake, so without this a web page could watch the display.
@@ -32,11 +30,9 @@ VIEW_COMMAND = ("/usr/local/bin/tokencrate-display", "_view")
 
 
 def agent_containers(engine: Engine) -> list[str]:
-    """The names of this Compose project's running agent sessions and UIs."""
+    """The names of this project's running agent sessions and UIs."""
     return sorted(
-        (item.get("Name") or "").lstrip("/")
-        for item in engine.containers(all_states=False)
-        if (item["Config"].get("Labels") or {}).get(SERVICE_LABEL) in AGENT_SERVICES
+        name_of(item) for item in engine.containers(all_states=False) if label(item, ROLE_LABEL) in SESSION_ROLES
     )
 
 
@@ -48,7 +44,7 @@ def choose_container(names: list[str], requested: str) -> str:
         return requested
     if not names:
         raise TokenCrateError(
-            "no agent session or UI runs in this Compose project; "
+            "no agent session or UI runs in this project; "
             "start one with the display feature, such as: bash bin/tokencrate agent pi --features display"
         )
     if len(names) > 1:

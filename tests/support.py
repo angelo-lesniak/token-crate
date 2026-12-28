@@ -7,12 +7,14 @@ import contextlib
 import http.server
 import json
 import os
+import random
 import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
@@ -22,8 +24,6 @@ COPIED = (
     "tokencrate",
     "config",
     "services",
-    "compose.yaml",
-    "compose",
     "pins.env",
     ".env.example",
 )
@@ -43,16 +43,15 @@ with mock.patch.object(doctor, "_meminfo_kb", memory.get):
 # bash and dirname, python3, which also runs the fake engines, and the git
 # and uname that skills fetch and doctor run.
 SCRATCH_TOOLS = ("bash", "dirname", "git", "python3", "uname")
-# Where compose.yaml mounts the agent home; the contract test and the
-# integration checks read the container against it.
+# The agent home; the integration checks read a running container against it.
 HOME_IN_CONTAINER = "/home/agent"
 
 
 def home_tmpfs_directories(agent: str) -> set[str]:
     """Every ancestor of a retained bind needs a writable, owned tmpfs of
     its own (the home root among them, as "."); the engines otherwise
-    create root-owned ancestors for nested mounts. What the tests check
-    compose.yaml and a running container against."""
+    create root-owned ancestors for nested mounts. What the integration
+    checks read a running container against."""
     from tokencrate.agenthome import PERSISTENT_DIRECTORIES
 
     return {str(parent) for relative in PERSISTENT_DIRECTORIES[agent] for parent in Path(relative).parents}
@@ -81,11 +80,50 @@ def shipped(kind: str) -> list[str]:
     return sorted(path.stem for path in (SOURCE_ROOT / "config" / kind).glob("*.toml"))
 
 
+def _reserved_ports() -> Iterator[int]:
+    """The ports of blocks that this process holds until it ends, each once.
+
+    A port the kernel picked and the test then closed is any other
+    program's again: the kernel gives it to the next bind to port 0, and to
+    the next outgoing connection, before the test's server listens on it.
+    So the ports lie outside the range the kernel picks from, and a socket
+    bound to a loopback address nothing else uses keeps test processes that
+    run at the same time out of each other's blocks."""
+    size = 64
+    low, high = map(int, Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split())
+    blocks = range(10000, 65536 - size, size)
+    # A host whose range covers every port has no such block.
+    outside = [first for first in blocks if first + size <= low or first > high] or list(blocks)
+    with contextlib.ExitStack() as holders:
+        for first in random.sample(outside, len(outside)):
+            try:
+                holders.enter_context(socket.socket()).bind(("127.0.0.254", first))
+            except OSError:
+                continue
+            # Not the first: a server on every address meets the holder.
+            for port in range(first + 1, first + size):
+                with socket.socket() as probe:
+                    try:
+                        # Every address: a listener on any of them blocks such a server.
+                        probe.bind(("", port))
+                    except OSError:
+                        continue
+                yield port
+    raise AssertionError("no free block of ports")
+
+
+# The process that reserved the ports, and the ports: a fork reserves its own.
+_ports: tuple[int, Iterator[int]] | None = None
+
+
 def free_port() -> int:
-    """A port nothing listens on, so `up` and `status` see no service."""
-    with contextlib.closing(socket.socket()) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    """A port nothing listens on, and that nothing else takes while this
+    process runs, so `up` and `status` see no service and a server started
+    on it can listen."""
+    global _ports
+    if _ports is None or _ports[0] != os.getpid():
+        _ports = (os.getpid(), _reserved_ports())
+    return next(_ports[1])
 
 
 class Scratch:

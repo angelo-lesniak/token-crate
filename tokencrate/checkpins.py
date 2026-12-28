@@ -315,10 +315,10 @@ def docker_hub_tags(
     """The matching tags of the image, newest push first, each with the
     `sha256:...` reference of the manifest it points at; the listing carries
     both. Docker Hub lists at most ten pages to an anonymous client, and
-    an image such as VictoriaMetrics has over a thousand tags in one major,
-    so the listing is read newest first and stops after the first page that
-    adds no tag `rank` places above the best one seen (a release pushes its
-    tags together, so the latest is at the front)."""
+    an image can have over a thousand tags in one major, so the listing is
+    read newest first and stops after the first page that adds no tag
+    `rank` places above the best one seen (a release pushes its tags
+    together, so the latest is at the front)."""
     query = urllib.parse.urlencode({"page_size": 100, "name": search, "ordering": "last_updated"})
     url: str | None = f"https://hub.docker.com/v2/namespaces/{namespace}/repositories/{repository}/tags?{query}"
     tags: dict[str, str] = {}
@@ -370,7 +370,7 @@ def resolve_tag(
 ) -> Resolution:
     """Resolve a tag-valued pin of the Docker Hub image namespace/repository.
     `search` narrows the listing; empty, it is the pinned major (Docker Hub
-    lists thousands of Grafana tags), so a new major is a manual choice."""
+    lists thousands of tags of an image), so a new major is a manual choice."""
     current = required_value(values, key)
     current_key = version_key(current, pattern)
     if current_key is None:
@@ -406,7 +406,6 @@ def resolve_tag(
 RESOLVERS: dict[str, Callable[[dict[str, str]], Resolution | tuple[Resolution, ...]]] = {
     LLAMA_CPP_COMPONENT: resolve_llama_cpp,
     "pi": resolve_pi,
-    "omp": functools.partial(resolve_npm, "OMP_VERSION", "@oh-my-pi/pi-coding-agent"),
     "playwright": functools.partial(resolve_npm, "PLAYWRIGHT_VERSION", "@playwright/test"),
     "node": functools.partial(
         resolve_tag,
@@ -417,13 +416,6 @@ RESOLVERS: dict[str, Callable[[dict[str, str]], Resolution | tuple[Resolution, .
         search="trixie-slim",
         even_major_only=True,
     ),
-    "bun": functools.partial(
-        resolve_tag, "BUN_TAG", "oven", "bun", re.compile(rf"^{STABLE_TAG_RE}-slim$"), search="slim"
-    ),
-    "victoriametrics": functools.partial(
-        resolve_tag, "VICTORIAMETRICS_TAG", "victoriametrics", "victoria-metrics", re.compile(rf"^v{STABLE_TAG_RE}$")
-    ),
-    "grafana": functools.partial(resolve_tag, "GRAFANA_TAG", "grafana", "grafana", re.compile(rf"^{STABLE_TAG_RE}$")),
 }
 
 

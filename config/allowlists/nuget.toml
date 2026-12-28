@@ -1,0 +1,6 @@
+schema = 1
+description = "NuGet packages for dotnet restore and dotnet add package"
+class = "downloads"
+# The v3 index and the packages are on api.nuget.org; pushes go to
+# www.nuget.org, which is not listed.
+hosts = ["api.nuget.org"]

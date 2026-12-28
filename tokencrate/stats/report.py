@@ -32,15 +32,19 @@ def recent_clause(sessions: list[Session], selection: Filter | None = None, now:
 
 
 def meta_text(sessions: list[Session], selection: Filter | None = None, now: float | None = None) -> str:
-    """The report's one-line scope: counts, the filters or their absence,
-    and the last day's share."""
-    requests = sum(len(session.requests) for session in sessions)
-    agent = f"agent {selection.agent}" if selection and selection.agent else "all agents"
-    since = f"since {selection.since.isoformat(timespec='seconds')}" if selection and selection.since else "all time"
+    """The report's one-line scope: counts, the `--since` cutoff or its
+    absence, and the last day's share."""
     recent = recent_clause(sessions, selection, now)
-    return f"{plural(len(sessions), 'session')}, {plural(requests, 'request')}, {agent}, {since}" + (
-        f"; {recent}" if recent else ""
-    )
+    return f"{counts_text(sessions)}, {since_text(selection)}" + (f"; {recent}" if recent else "")
+
+
+def counts_text(sessions: list[Session]) -> str:
+    requests = sum(len(session.requests) for session in sessions)
+    return f"{plural(len(sessions), 'session')}, {plural(requests, 'request')}"
+
+
+def since_text(selection: Filter | None) -> str:
+    return f"since {selection.since.isoformat(timespec='seconds')}" if selection and selection.since else "all time"
 
 
 def report(sessions: list[Session], selection: Filter | None = None, slots: dict[str, int] | None = None) -> str:

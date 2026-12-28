@@ -1,0 +1,32 @@
+schema = 1
+description = "Nemotron-3.5-Decision-8B Q4_K_M (5.8 GB), a decision model for llama.cpp's /v1/systemone that the judge service runs; no profile loads it"
+upstream_model = "nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16"
+model_card = "https://huggingface.co/ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF/blob/be8a762f2ec4572a4e1498fd080c122e4cdbda04/README.md"
+# NVIDIA's decision model on Ministral 3 8B, converted by ggml-org (decision
+# type nvidia-nemotron-decision). It answers only /v1/systemone and
+# generates no text, so no profile names it: the router keeps one model
+# loaded, and a judgment would swap the session's model out.
+mtp = false
+
+# The GGUF repository's card says Apache-2.0; the file's own metadata and
+# NVIDIA's card say OpenMDW-1.1. NOTICE names the licenses of the models it
+# was made from.
+[[license]]
+name = "OpenMDW License Agreement 1.1 (Nemotron-3.5-Decision-8B)"
+url = "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16/blob/cb83b363e8cbef0b2345a5f656eee0c5fc820146/LICENSE"
+
+[[license]]
+name = "NVIDIA Nemotron Open Model License (Nemotron-Labs-Diffusion-8B, the model it was made from)"
+url = "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Decision-8B-BF16/blob/cb83b363e8cbef0b2345a5f656eee0c5fc820146/NOTICE"
+
+[[license]]
+name = "Apache License 2.0 (Ministral-3-8B-Instruct-2512, as its model card declares)"
+url = "https://huggingface.co/mistralai/Ministral-3-8B-Instruct-2512-BF16/blob/fb3313d27dd71163eb24636a1845883489b542f2/README.md"
+
+[[file]]
+role = "main"
+repository = "ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-GGUF"
+revision = "be8a762f2ec4572a4e1498fd080c122e4cdbda04"
+source = "NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M.gguf"
+size = 5765711136
+sha256 = "70d8ea741be0d1a896dac4b4dc57c750ac62a994dc919e5c47e6c72e8c0a0768"

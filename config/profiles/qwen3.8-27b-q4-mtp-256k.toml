@@ -4,9 +4,10 @@ weights = "qwen3.8-27b-ud-q4-k-xl"
 
 # The slot is the model's trained context (262,144 tokens,
 # max_position_embeddings of Qwen/Qwen3.8-27B); a larger slot would need
-# RoPE scaling. With llama.cpp b12826 on an RTX 5090 beside a desktop,
-# 29.6 GiB of the card are in use after an image request, the projector
-# included (30,294 MiB at most), and 1.8 GiB are free.
+# RoPE scaling. With llama.cpp b13709 on an RTX 5090 beside a desktop
+# that holds 1.1 GiB, 29.9 GiB of the card are in use after an image
+# request, the projector included (30,576 MiB at most), and 1.5 GiB are
+# free.
 [server]
 ctx_size = 262144
 n_predict = 32768

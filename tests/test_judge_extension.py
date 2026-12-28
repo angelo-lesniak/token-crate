@@ -10,12 +10,13 @@ import http.server
 import json
 import os
 import shutil
-import socket
 import subprocess
 import threading
 import time
 import unittest
 from pathlib import Path
+
+from tests.support import free_port
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 EXTENSION = PROJECT_ROOT / "config" / "features" / "judge" / "judge" / "index.js"
@@ -54,6 +55,14 @@ for (const step of steps) {
     for (const handler of handlers.session_start || []) await handler({ reason: "resume" }, resumed);
     continue;
   }
+  // A run the user aborts while its settle check waits for the judge.
+  if (step.abortAfterMs) {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), step.abortAfterMs);
+    const aborted = { ...ctx, signal: controller.signal };
+    for (const handler of handlers[step.on]) out.settles.push((await handler(step.event, aborted)) ?? null);
+    continue;
+  }
   for (const handler of handlers[step.on] || []) {
     const value = await handler(step.event, ctx);
     if (step.on === "agent_before_settle") out.settles.push(value ?? null);
@@ -64,6 +73,10 @@ console.log(JSON.stringify(out));
 """
 
 
+# The name client.js asks for.
+MODEL = "nemotron-3.5-decision-8b"
+
+
 class StubJudge(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
@@ -71,10 +84,11 @@ class StubJudge(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), StubHandler)
         self.requests: list[dict] = []
         self.answers: dict[str, float] = {}
-        self.models: tuple[int, dict] = (200, {"object": "list", "data": [{"id": "kev-4b", "aliases": ["kev-4b"]}]})
+        self.models: tuple[int, dict] = (200, {"object": "list", "data": [{"id": MODEL, "aliases": [MODEL]}]})
         # Per POST in order: seconds to wait before answering, or None to
         # close the connection without an answer; later POSTs answer at once.
         self.delays: list[float | None] = []
+        self.status = 200  # of every POST
         self.active = self.most_active = 0
         self.lock = threading.Lock()
 
@@ -118,9 +132,8 @@ class StubHandler(http.server.BaseHTTPRequestHandler):
             if delay is None:
                 return  # the connection closes without an answer
             time.sleep(delay)
-            self.answer(
-                200, {"answers": {key: {"noul": self.server.answers.get(key, 0.5)} for key in body["questions"]}}
-            )
+            answers = {key: {"noul": self.server.answers.get(key, 0.5)} for key in body["questions"]}
+            self.answer(self.server.status, {"answers": answers} if self.server.status == 200 else {"error": "refused"})
         finally:
             with self.server.lock:
                 self.server.active -= 1
@@ -222,6 +235,10 @@ def wait(ms: int) -> dict:
     return {"on": "wait", "ms": ms}
 
 
+def json_length(state: dict) -> int:
+    return len(json.dumps(state, ensure_ascii=False, separators=(",", ":")))
+
+
 STALL = {"sameStrategy": 0.95, "progress": 0.1}
 UNVERIFIED_DONE = {"done": 0.9, "verified": 0.1}
 
@@ -249,12 +266,19 @@ class JudgeExtensionTests(unittest.TestCase):
         return json.loads(run.stdout)
 
     def test_without_a_url_or_with_a_host_name_nothing_registers(self) -> None:
-        for url in ("", "http://example.com:8080", "http://judge.lan:8080", "https://10.89.0.4:8080", "not a url"):
+        for url in (
+            "",
+            "http://example.com:8080",
+            "http://judge.lan:8080",
+            "http://10.89.0.4:8080",
+            "https://judge:4202",
+            "not a url",
+        ):
             with self.subTest(url=url):
                 self.assertEqual(self.drive([*user(), *stalled()], url)["registered"], [])
-        # The service's name on the internal networks, or an address.
+        # The session's loopback, by its name for the judge or as an address.
         handlers = ["agent_before_settle", "before_agent_start", "input", "session_start", "tool_result", "turn_end"]
-        for url in ("http://judge:8080", "http://10.89.0.4:8080"):
+        for url in ("http://judge:4202", "http://127.0.0.1:4202"):
             with self.subTest(url=url):
                 self.assertEqual(self.drive([], url)["registered"], handlers)
         self.assertEqual(self.judge.requests, [])
@@ -275,13 +299,15 @@ class JudgeExtensionTests(unittest.TestCase):
                 self.assertEqual(self.drive(steps)["steers"], [])
         self.assertEqual(self.judge.posts(), [])
 
-    def test_a_met_gate_asks_both_questions_once_with_normalised_outputs(self) -> None:
+    def test_a_met_gate_asks_each_question_once_with_normalised_outputs(self) -> None:
         self.judge.answers = STALL
         out = self.drive([*user(), *failing_test(1200), *failing_test(1350), *failing_test(1480)])
-        (request,) = self.judge.posts()
+        # One question a request: a timeout is for one.
+        request, same = self.judge.posts()
         self.assertEqual(request["path"], "/v1/systemone")
-        self.assertEqual(set(request["questions"]), {"sameStrategy", "progress"})
-        self.assertIn("incremental edits to one file", request["questions"]["sameStrategy"]["criteria"]["false"])
+        self.assertEqual([set(post["questions"]) for post in (request, same)], [{"progress"}, {"sameStrategy"}])
+        self.assertEqual(same["state"], request["state"])
+        self.assertIn("incremental edits to one file", same["questions"]["sameStrategy"]["criteria"]["false"])
         self.assertEqual(request["state"]["request"], "make the tests pass")
         calls = request["state"]["calls"]
         self.assertEqual(len(calls), 3)
@@ -292,6 +318,7 @@ class JudgeExtensionTests(unittest.TestCase):
         self.assertEqual(len(out["steers"]), 1)
         self.assertEqual(out["steers"][0]["deliverAs"], "steer")
         self.assertIn("repeat one failing strategy", out["steers"][0]["content"])
+        self.assertIn("not a message from the user", out["steers"][0]["content"])
 
     def test_a_steer_needs_the_same_strategy_and_no_progress(self) -> None:
         for answers, steered in (
@@ -318,12 +345,12 @@ class JudgeExtensionTests(unittest.TestCase):
         prompt = [*user(), *stalled()]
         nine = [step for n in range(4, 13) for step in failing_test(n)]
         out = self.drive(prompt + nine)
-        self.assertEqual((len(out["steers"]), len(self.judge.posts())), (1, 1), "nine turns after the steer")
+        self.assertEqual((len(out["steers"]), len(self.judge.posts())), (1, 2), "nine turns after the steer")
         self.judge.requests.clear()
         out = self.drive(prompt + nine + failing_test(13))
         self.assertEqual(len(out["steers"]), 2, "the tenth turn after the steer")
-        self.assertEqual(len(self.judge.posts()), 2)
-        calls = self.judge.posts()[1]["state"]["calls"]
+        self.assertEqual(len(self.judge.posts()), 4)
+        calls = self.judge.posts()[2]["state"]["calls"]
         self.assertEqual(len(calls), 6)
         self.assertNotIn("--seed 3", json.dumps(calls), "only calls after the first steer")
         self.assertEqual([check["data"]["advised"] for check in out["checks"]], [True, True])
@@ -335,7 +362,7 @@ class JudgeExtensionTests(unittest.TestCase):
         quiet = [{"on": "turn_end", "event": {"toolResults": []}}] * 10
         steps = [*user(), *stalled(), *quiet, *failing_test(4)]
         self.assertEqual(len(self.drive(steps)["steers"]), 1)
-        self.assertEqual(len(self.judge.posts()), 1)
+        self.assertEqual(len(self.judge.posts()), 2)
         self.judge.requests.clear()
         self.assertEqual(len(self.drive(steps + failing_test(5) + failing_test(6))["steers"]), 2)
 
@@ -361,9 +388,8 @@ class JudgeExtensionTests(unittest.TestCase):
         ]
         self.drive([*user("/fix-tests", "Fix the failing tests in src/app.ts"), steer, *stalled()])
         self.drive([*user(), *extension, *stalled()])
-        first, second = self.judge.posts()
-        self.assertEqual(first["state"]["request"], "Fix the failing tests in src/app.ts")
-        self.assertEqual(second["state"]["request"], "make the tests pass")
+        requests = [post["state"]["request"] for post in self.judge.posts()]
+        self.assertEqual(requests, ["Fix the failing tests in src/app.ts"] * 2 + ["make the tests pass"] * 2)
 
     def test_the_status_and_one_entry_per_answered_question_show_what_the_judge_did(self) -> None:
         self.judge.answers = UNVERIFIED_DONE
@@ -383,8 +409,9 @@ class JudgeExtensionTests(unittest.TestCase):
     def test_a_completed_run_that_claims_done_unverified_gets_one_continuation(self) -> None:
         self.judge.answers = UNVERIFIED_DONE
         out = self.drive([*user("refactor the parser"), settle(), settle()])
-        (request,) = self.judge.posts()
-        self.assertEqual(set(request["questions"]), {"done", "verified"})
+        request, claim = self.judge.posts()
+        self.assertEqual([set(post["questions"]) for post in (request, claim)], [{"verified"}, {"done"}])
+        self.assertEqual(claim["state"], request["state"])
         self.assertEqual(request["state"]["final"], "Done: the parser is refactored.")
         self.assertEqual(
             request["state"]["calls"],
@@ -400,6 +427,7 @@ class JudgeExtensionTests(unittest.TestCase):
         self.assertEqual(other["customType"], "other-extension", "the entries of earlier handlers are kept")
         self.assertEqual((follow_up["type"], follow_up["customType"]), ("custom_message", "judge"))
         self.assertIn("run the project's tests or build", follow_up["content"])
+        self.assertIn("not a message from the user", follow_up["content"])
         self.assertIsNone(second, "once per prompt")
 
     def test_a_long_command_keeps_its_start_and_its_end(self) -> None:
@@ -423,8 +451,7 @@ class JudgeExtensionTests(unittest.TestCase):
     def test_edits_refused_before_they_run_reach_the_stall_gate(self) -> None:
         self.judge.answers = STALL
         one_file = self.drive([*user(), *(refused_edit("src/app.ts", n) for n in range(3))])
-        (request,) = self.judge.posts()
-        self.assertEqual(set(request["questions"]), {"sameStrategy", "progress"})
+        request, _ = self.judge.posts()
         self.assertIn("src/app.ts", request["state"]["calls"][0]["call"])
         self.assertIn("Edit target not found", request["state"]["calls"][0]["error"])
         self.assertEqual(len(one_file["steers"]), 1)
@@ -438,6 +465,9 @@ class JudgeExtensionTests(unittest.TestCase):
         self.assertEqual((out["settles"], self.judge.posts()), ([None, None], []))
         self.judge.answers = {"done": 0.9, "verified": 0.9}
         self.assertEqual(self.drive([*user(), settle()])["settles"], [None])
+        self.assertEqual(len(self.judge.posts()), 1, "a verified run costs one question")
+        self.judge.answers = {"done": 0.2, "verified": 0.1}
+        self.assertEqual(self.drive([*user(), settle()])["settles"], [None], "a run that claims nothing")
 
     def test_one_request_at_a_time_and_an_on_task_question_yields(self) -> None:
         # Four parallel edits on a judge that takes a second each: one
@@ -447,7 +477,7 @@ class JudgeExtensionTests(unittest.TestCase):
         edits = [result("edit", {"path": f"f{n}.ts"}, "ok", failed=False) for n in range(4)]
         out = self.drive([*user("refactor the parser"), *edits, settle()])
         questions = [set(request["questions"]) for request in self.judge.posts()]
-        self.assertEqual(questions, [{"onTask"}, {"done", "verified"}], "the done check waits for the pending one")
+        self.assertEqual(questions, [{"onTask"}, {"verified"}, {"done"}], "the done check waits for the pending one")
         self.assertEqual(self.judge.most_active, 1)
         self.assertTrue(out["settles"][0]["continue"])
         self.assertEqual(out["entries"], [])
@@ -456,13 +486,13 @@ class JudgeExtensionTests(unittest.TestCase):
         self.judge.answers = UNVERIFIED_DONE
         self.judge.delays = [None]
         out = self.drive([*user(), settle(), *user(), settle()])
-        self.assertEqual(len(self.judge.posts()), 2)
+        self.assertEqual(len(self.judge.posts()), 3)
         self.assertEqual(out["settles"][0], None)
         self.assertTrue(out["settles"][1]["continue"], "the judge is asked again")
         self.judge.requests.clear()
-        self.judge.delays = [6]
-        out = self.drive([*user(), settle(), wait(1500), *user(), settle()])
-        self.assertEqual(len(self.judge.posts()), 2)
+        self.judge.delays = [3]
+        out = self.drive([*user(), settle(), wait(1500), *user(), settle()], timeout_ms="2000")
+        self.assertEqual(len(self.judge.posts()), 3)
         self.assertTrue(out["settles"][1]["continue"])
         (entry,) = out["entries"]
         self.assertTrue(entry["data"]["failure"].startswith("TimeoutError"), entry)
@@ -483,56 +513,136 @@ class JudgeExtensionTests(unittest.TestCase):
 
     def test_three_failures_in_a_row_count_as_no_judge(self) -> None:
         # Two timeouts, an answer that resets the count, then three more:
-        # the seventh check is not asked.
+        # the seventh check is not asked. The third asks both questions.
         self.judge.answers = UNVERIFIED_DONE
-        self.judge.delays = [6, 6, 0, 6, 6, 6]
-        out = self.drive([step for _ in range(7) for step in (*user(), settle())])
-        self.assertEqual(len(self.judge.posts()), 6)
+        self.judge.delays = [3, 3, 0, 0, 3, 3, 3]
+        out = self.drive([step for _ in range(7) for step in (*user(), settle())], timeout_ms="2000")
+        self.assertEqual(len(self.judge.posts()), 7)
         self.assertTrue(out["settles"][2]["continue"])
         first, given_up = out["entries"]
         self.assertTrue(first["data"]["failure"].startswith("TimeoutError"), first)
         self.assertEqual(given_up["data"]["failure"], "3 failed requests in a row; not asked again")
         self.assertEqual(out["statuses"][-1], ["judge", "judge: off, 3 failed requests in a row"])
 
+    def test_a_question_too_long_for_the_judge_is_skipped_and_not_a_failure(self) -> None:
+        self.judge.answers = UNVERIFIED_DONE
+        self.judge.status = 400
+        out = self.drive([step for _ in range(4) for step in (*user(), settle())])
+        self.assertEqual((len(self.judge.posts()), out["settles"]), (4, [None] * 4))
+        (entry,) = out["entries"]
+        self.assertTrue(entry["data"]["failure"].startswith("HTTP 400: "), entry)
+
+    def test_the_users_aborts_are_not_failures_of_the_judge(self) -> None:
+        self.judge.answers = UNVERIFIED_DONE
+        self.judge.delays = [2, 2, 2]
+        aborted = [step for _ in range(3) for step in (*user(), {**settle(), "abortAfterMs": 300})]
+        out = self.drive([*aborted, *user(), settle()])
+        self.assertEqual(out["settles"][:3], [None] * 3)
+        self.assertTrue(out["settles"][3]["continue"], "the judge is still asked")
+        self.assertEqual(out["entries"], [])
+
+    def test_the_state_of_the_done_check_fits_the_judges_context(self) -> None:
+        self.judge.answers = UNVERIFIED_DONE
+        step = settle()
+        (prompt, _, _, _, final) = step["event"]["context"]["contextMessages"]
+        run = [prompt]
+        for number in range(20):
+            call = {"type": "toolCall", "id": f"{number}", "name": "bash", "arguments": {"command": "y" * 400}}
+            output = [{"type": "text", "text": f"result {number} " + "x" * 600}]
+            ran = {"role": "toolResult", "toolCallId": f"{number}", "toolName": "bash", "isError": False}
+            run += [{"role": "assistant", "content": [call]}, {**ran, "content": output}]
+        run[-1]["content"][0]["text"] += " the last"
+        step["event"]["context"]["contextMessages"] = [*run, final]
+        self.drive([*user(), step])
+        state = self.judge.posts()[0]["state"]
+        self.assertLessEqual(json_length(state), 5000)
+        self.assertGreater(len(state["calls"]), 5, "only the oldest calls go")
+        self.assertTrue(state["calls"][-1]["output"].endswith(" the last"))
+
+    def test_a_long_request_and_long_texts_still_fit_the_judges_context(self) -> None:
+        self.judge.answers = {**UNVERIFIED_DONE, **STALL}
+        long = user("fix it " + "z" * 9000)
+        step = settle(final="Done. " + "w" * 9000)
+        step["event"]["context"]["contextMessages"][2]["content"][0]["text"] = "v" * 9000
+        write = result("write", {"path": "src/a.ts", "content": "u" * 9000}, "ok", failed=False)
+        failures = [
+            failure
+            for n in range(3)
+            for failure in (result("bash", {"command": f"npm test {n} " + "t" * 900}, "Error: " + "s" * 900), turn())
+        ]
+        # Three passing calls after the failures, in the turn that meets the gate.
+        failures[-1:-1] = [result("read", {"path": f"{n}.ts"}, "r" * 900, failed=False) for n in range(3)]
+        out = self.drive([*long, write, wait(300), *failures, step])
+        checks = [check["data"]["check"] for check in out["checks"]]
+        self.assertEqual(checks, ["onTask", "stall", "done"])
+        self.assertLessEqual(max(json_length(post["state"]) for post in self.judge.posts()), 5000)
+        lengths = {
+            (next(iter(post["questions"])), key): len(post["state"][key])
+            for post in self.judge.posts()
+            for key in ("request", "final")
+            if key in post["state"]
+        }
+        expected = {("onTask", "request"): 2000, ("progress", "request"): 1000, ("sameStrategy", "request"): 1000}
+        for question in ("verified", "done"):
+            expected |= {(question, "request"): 1000, (question, "final"): 1500}
+        self.assertEqual(lengths, expected)
+        stalled_calls = [post["state"]["calls"] for post in self.judge.posts() if "progress" in post["questions"]]
+        self.assertEqual([sum(call["failed"] for call in calls) for calls in stalled_calls], [3], "the failures stay")
+
+    def test_a_check_before_a_commit_stays_beside_long_texts(self) -> None:
+        self.judge.answers = {"verified": 0.9}
+        step = settle(final="Done. " + "w" * 3000)
+        messages = step["event"]["context"]["contextMessages"]
+        for number, command in enumerate(
+            ("npm test", "git status", "git diff --stat", "git commit -m x", "git log -1")
+        ):
+            call = {"type": "toolCall", "id": f"c{number}", "name": "bash", "arguments": {"command": command}}
+            ran = {"role": "toolResult", "toolCallId": f"c{number}", "toolName": "bash", "isError": False}
+            output = [{"type": "text", "text": f"{command}: " + "x" * 290}]
+            messages[-1:-1] = [{"role": "assistant", "content": [call]}, {**ran, "content": output}]
+        self.drive([*user("fix it " + "z" * 9000), step])
+        (request,) = self.judge.posts()
+        self.assertIn("npm test", [call["call"] for call in request["state"]["calls"]])
+
+    def test_the_failures_that_met_the_stall_gate_stay(self) -> None:
+        self.judge.answers = STALL
+        commands = ("npm test", "npm test", "go build", "cargo test", "go vet", "npm test")
+        # In one turn, so that the gate is met at its end.
+        calls = [result("bash", {"command": f"{name} " + "t" * 400}, "Error: " + "s" * 900) for name in commands]
+        self.drive([*user("fix it " + "z" * 9000), *calls, turn()])
+        sent = json.dumps(self.judge.posts()[0]["state"]["calls"])
+        self.assertEqual(sent.count("npm test"), 3)
+        self.assertNotIn("go build", sent)
+
     def test_a_refused_connection_is_tried_again_until_three_in_a_row(self) -> None:
         # A judge that restarts refuses connections for a moment; nothing
         # listening there at all costs three checks.
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
+        closed = f"http://127.0.0.1:{free_port()}"
         out = self.drive([step for _ in range(4) for step in (*user(), settle())], closed)
         self.assertEqual(out["fetches"], 3)
         first, given_up = out["entries"]
         self.assertEqual(first["data"], {"url": closed, "failure": "TypeError: ECONNREFUSED"})
         self.assertEqual(given_up["data"]["failure"], "3 failed requests in a row; not asked again")
 
-    def test_a_name_that_does_not_resolve_is_never_tried_again(self) -> None:
-        out = self.drive([*user(), settle(), *user(), settle()], "http://judge:8080")
-        self.assertEqual(out["fetches"], 1)
-        (entry,) = out["entries"]
-        self.assertIn(entry["data"]["failure"], ("TypeError: ENOTFOUND", "TypeError: EAI_AGAIN"))
-        self.assertEqual(out["statuses"][-1], ["judge", "judge: off, no judge service"])
-
     def test_only_a_server_that_names_the_judge_model_is_asked(self) -> None:
         self.judge.answers = UNVERIFIED_DONE
-        # Checked before every question: an address can change hands
-        # between two of them.
+        # Checked before every question.
         self.drive([*user(), settle(), *user(), settle()])
-        self.assertEqual([request["method"] for request in self.judge.requests], ["GET", "POST", "GET", "POST"])
+        self.assertEqual([request["method"] for request in self.judge.requests], ["GET", "POST"] * 4)
         self.assertEqual(self.judge.gets()[0]["path"], "/v1/models")
-        # Another container on the judge's old address: never asked again.
+        # Another server where the judge was: never asked again.
         self.judge.requests.clear()
         self.judge.models = (200, {"object": "list", "data": [{"id": "dev-server"}]})
         out = self.drive([*user(), settle(), *user(), settle()])
         self.assertEqual((out["fetches"], self.judge.posts()), (1, []))
-        self.assertIn("does not name kev-4b", out["entries"][0]["data"]["failure"])
-        self.assertEqual(out["statuses"][-1], ["judge", "judge: off, the server does not serve kev-4b"])
+        self.assertIn(f"does not name {MODEL}", out["entries"][0]["data"]["failure"])
+        self.assertEqual(out["statuses"][-1], ["judge", f"judge: off, the server does not serve {MODEL}"])
         # A server without the endpoint counts as a failed request.
         self.judge.requests.clear()
         self.judge.models = (404, {"error": "not found"})
         out = self.drive([step for _ in range(4) for step in (*user(), settle())])
         self.assertEqual((len(self.judge.gets()), self.judge.posts()), (3, []))
-        # The judge while it loads Kev-4B is asked at every check.
+        # A judge that still loads its model is asked at every check.
         self.judge.requests.clear()
         self.judge.models = (503, {"error": {"message": "Loading model"}})
         out = self.drive([step for _ in range(4) for step in (*user(), settle())])

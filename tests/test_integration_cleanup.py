@@ -70,7 +70,7 @@ class IntegrationCleanupTests(unittest.TestCase):
             owned.extend(selections)
         self.assertEqual(sorted(owned), sorted(integration.SELECTIONS))
         tests, _ = job("clients")
-        self.assertIn("test_omp_check_passes", tests)
+        self.assertIn("test_home_lifecycle_pi", tests)
         self.assertNotIn("test_agent_checks_pass", tests)
         with mock.patch.dict(os.environ, {}, clear=True):
             self.assertEqual(integration.selections(), integration.SELECTIONS)

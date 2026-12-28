@@ -53,7 +53,10 @@ CHECKS_DIR = "/opt/tokencrate/checks"
 NOTE_HEADER = (
     "This container has no internet unless the session was started with --egress or --cloud; "
     "without it, package installs (npm, pip, apt) fail. "
-    "Try an install once before working around a missing package.\n"
+    "Try an install once before working around a missing package. "
+    "With an allowlist only the listed hosts answer: `CONNECT tunnel failed, response 403`, "
+    "`Proxy response (403)`, `ERR_PROXY_TUNNEL`, or a 403 from the proxy means the host is not allowed; "
+    "do not retry, name the host to the user.\n"
     "`rg`, `fd` and `jq` are installed; prefer `rg` and `fd` over `grep` and `find`."
 )
 # Heads the selected features' `brings` lines, which follow NOTE_HEADER.
@@ -93,27 +96,34 @@ KNOWN_KEYS = {
     "skills",
     "pids_limit",
     "render_node",
+    "egress",
 }
 ASSET_KEYS = {"url", "sha256", "sha512", "into", "strip", "mode", "members"}
 UI_KEYS = {"command", "port", "state"}
 UI_OPTIONAL_KEYS = {"host_port", "path"}
-# A UI's name ends the names of its two containers, `tokencrate-ui-<name>`
-# and `tokencrate-ui-forward-<name>`: a DNS label (63 characters), and no
-# UI may name another UI's forwarder.
+# A UI's name ends the names of its containers and volumes, among them
+# `tokencrate-ui-<name>` and `tokencrate-ui-forward-<name>`, so no UI may be
+# called `forward-` and another UI's name.
 UI_NAME_RE = re.compile(r"^(?!forward-)[a-z0-9][a-z0-9-]{0,40}$")
 # These CLI verbs cannot also name a UI.
 UI_ACTIONS = ("list", "stop", "logs")
 # The home directories an agent's own state occupies; a UI's state directory
 # is a sibling of them, never one of them.
-RESERVED_HOME_DIRECTORIES = {".", "..", ".pi", ".omp", ".agents", ".config", ".local", ".cache"}
+RESERVED_HOME_DIRECTORIES = {".", "..", ".pi", ".agents", ".config", ".local", ".cache"}
 COMMAND_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 # The path of the address `ui` prints: URL characters and the {project}
 # placeholder, no fragment.
 UI_PATH_RE = re.compile(r"^/(?:[A-Za-z0-9._~/?=&%+-]|\{project\})*$")
 PROJECT_PLACEHOLDER = "{project}"
+# An allowlist name, which `egress` lists and tokencrate/allowlists.py
+# reads: no dot, since a token with a dot in an --egress value is a host.
+EGRESS_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+# The --egress values that are not lists, `report` and the retired `all`
+# (allowlists.ALL_RETIRED): no allowlist or feature with an `egress` key may
+# take them.
+EGRESS_RESERVED = ("all", "report")
 STATE_RE = re.compile(r"^\.?[A-Za-z0-9][A-Za-z0-9._-]*$")
-# The process limit of an agent container (compose.yaml, x-agent-common,
-# whose fallback is the same number); a selected entry's `pids_limit`
+# The process limit of an agent container; a selected entry's `pids_limit`
 # raises it for that start.
 AGENT_PIDS_LIMIT = 512
 MAX_PIDS_LIMIT = 32768
@@ -193,6 +203,8 @@ class Feature:
     # The vendor (RENDER_NODE_VENDORS) whose GPU render node the agent
     # container gets; empty: none.
     render_node: str = ""
+    # The allowlists `--egress <feature>` names (tokencrate/allowlists.py).
+    egress: tuple[str, ...] = ()
 
     @property
     def target(self) -> str:
@@ -245,7 +257,7 @@ def read_asset(entry: dict, context: str) -> Asset:
     into = absolute_path(entry.get("into"), "asset into", context)
     kind = asset_kind(url)
     strip = entry.get("strip", 0)
-    if not isinstance(strip, int) or strip < 0 or (strip and kind != "tar"):
+    if not isinstance(strip, int) or isinstance(strip, bool) or strip < 0 or (strip and kind != "tar"):
         raise fail(context, f"asset {url}: strip is a non-negative integer and applies to .tar.gz assets only")
     mode = entry.get("mode", "0644")
     if not isinstance(mode, str) or not MODE_RE.fullmatch(mode) or ("mode" in entry and kind != "file"):
@@ -280,8 +292,6 @@ def read_ui(table: dict, name: str, kind: str, context: str) -> UiSpec | None:
         raise fail(context, "a UI needs a [ui] table")
     if name in UI_ACTIONS:
         raise fail(context, f"UI name {name!r} is reserved for a ui command")
-    # The name goes into the containers' names, one of which resolves on
-    # the ui network: a DNS label, and never a sibling's forwarder.
     if not UI_NAME_RE.fullmatch(name):
         raise fail(
             context,
@@ -358,14 +368,19 @@ def read_manifest(directory: Path, source: str, kind: str = "feature") -> Featur
     if not isinstance(pi_lens, dict):
         raise fail(context, "pi_lens must be a table")
     try:
-        json.dumps(pi_lens)
-    except TypeError:
-        raise fail(context, "pi_lens is written as JSON and may not contain TOML dates or times") from None
+        json.dumps(pi_lens, allow_nan=False)
+    except (TypeError, ValueError):
+        raise fail(context, "pi_lens is written as JSON and may not contain TOML dates, times, inf, or nan") from None
 
-    if kind == "ui" and ("requires" in table or "skills" in table or "brings" in table):
-        raise fail(context, "a UI has no requires, skills, or brings; name them in a feature")
+    if kind == "ui" and {"requires", "skills", "brings", "egress"} & set(table):
+        raise fail(context, "a UI has no requires, skills, brings, or egress; name them in a feature")
     requires = names_list(table, "requires", context, NAME_RE, "feature name")
     skills = names_list(table, "skills", context, QUALIFIED_RE, QUALIFIED)
+    egress = names_list(table, "egress", context, EGRESS_NAME_RE, "allowlist name")
+    # `--egress <feature>` reads the key, so the name must be one an
+    # --egress value can carry.
+    if egress and (not EGRESS_NAME_RE.fullmatch(name) or name in EGRESS_RESERVED):
+        raise fail(context, f"--egress cannot name {name}, so its egress key would never apply; rename the feature")
 
     pids_limit = table.get("pids_limit")
     if pids_limit is not None and (
@@ -399,6 +414,7 @@ def read_manifest(directory: Path, source: str, kind: str = "feature") -> Featur
         skills,
         pids_limit,
         render_node,
+        egress,
     )
 
 
@@ -412,6 +428,9 @@ def entry_directories(root: Path, name: str, kind: str = "feature") -> list[tupl
     for prefix in PREFIXES:
         directory = root / prefix / folder / name
         if (directory / manifest).is_file():
+            # The image build copies the link, not what it names.
+            if directory.is_symlink():
+                raise TokenCrateError(f"{prefix}/{folder}/{name} is a symbolic link; move the directory there")
             found.append((directory, f"{prefix}/{folder}/{name}"))
     return found
 
@@ -595,8 +614,8 @@ def selection_tag(files: tuple[str, ...]) -> str:
     the same tag have the same content whatever produced them: a change to
     a manifest, to the base Dockerfile, or to the renderer changes the
     tag. An entry's other files reach the image through the build context,
-    whose COPY layer the engine hashes itself, so an edit there rebuilds
-    the image under the same tag."""
+    which `images.build` digests, so an edit there rebuilds the image
+    under the same tag."""
     digest = hashlib.sha256()
     for text in files:
         digest.update(text.encode() + b"\0")
@@ -695,9 +714,6 @@ def render(root: Path, build_dir: Path, selected: list[Feature]) -> str:
     # not enter the build context.
     staging = Path(tempfile.mkdtemp(prefix=f".staging-{rendered.tag}-", dir=parent))
     try:
-        # The build context is read by the engine; a temporary directory is
-        # private by default.
-        staging.chmod(0o755)
         (staging / "Dockerfile").write_text(rendered.dockerfile, encoding="utf-8")
         (staging / "pi-packages.txt").write_text(rendered.packages, encoding="utf-8")
         (staging / "AGENTS.md").write_text(rendered.note, encoding="utf-8")

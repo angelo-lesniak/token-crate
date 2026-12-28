@@ -1,0 +1,50 @@
+run
+--label 'io.tokencrate.spec=<SPEC>'
+--name crate-llama
+--init
+--read-only
+--cap-drop ALL
+--security-opt no-new-privileges
+--security-opt label=disable
+--user 1001:1002
+--userns keep-id:uid=1001,gid=1002
+--sdnotify ignore
+--http-proxy=false
+--pull never
+--restart no
+--pids-limit 1024
+--stop-timeout 60
+--network none
+--device nvidia.com/gpu=all
+--tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=2g
+--volume crate-model:/run/tc/model:rw
+--mount 'type=bind,source=<ROOT>/data/weights,target=/models,readonly'
+--mount 'type=bind,source=<ROOT>/services/agents/hosts,target=/etc/hosts,readonly'
+--mount 'type=bind,source=<ROOT>/services/agents/resolv.conf,target=/etc/resolv.conf,readonly'
+--mount 'type=bind,source=<ROOT>/build/models.ini,target=/etc/tokencrate/models.ini,readonly'
+--mount 'type=bind,source=<ROOT>/config/chat-templates,target=/etc/tokencrate/chat-templates,readonly'
+--mount 'type=bind,source=<ROOT>/config/llama/ui-config.json,target=/etc/tokencrate/ui-config.json,readonly'
+--mount 'type=bind,source=<ROOT>/data/metrics,target=/var/lib/tokencrate/metrics'
+--env TOKENCRATE_SOCKET=/run/tc/model/llama.sock
+--env NVIDIA_VISIBLE_DEVICES=void
+--env LLAMA_ARG_OFFLINE=1
+--env LLAMA_ARG_CORS_ORIGINS=localhost
+--env HOME=/tmp
+--env LLAMA_CACHE=/tmp/llama-cache
+--env NVIDIA_DRIVER_CAPABILITIES=compute,utility
+--env NVIDIA_TF32_OVERRIDE=0
+--env CUDA_CACHE_PATH=/tmp/cuda-cache
+--env LLM_DASHBOARD=true
+--label 'io.tokencrate.config-sha256=<DIGEST>'
+--label 'io.tokencrate.ui-config-sha256=<DIGEST>'
+--label 'io.tokencrate.chat-templates-sha256=<DIGEST>'
+--label io.tokencrate.project=crate
+--label io.tokencrate.role=llama
+--entrypoint /bin/sh
+tokencrate/llama:cuda-b1
+/opt/tokencrate/entrypoint.sh /app/llama-server
+--host 127.0.0.1,/run/tc/model/llama.sock
+--port 8080
+--models-preset /etc/tokencrate/models.ini
+--models-max 1
+--ui-config-file /etc/tokencrate/ui-config.json

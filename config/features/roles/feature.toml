@@ -11,13 +11,14 @@ pi_packages = ["extension"]
 # image lacks. The configuration (pi-subagents.json) goes where
 # pi-subagents reads it, in the agent home:
 # - disabledFeatures lists every optional feature group. Without
-#   workflow-scripts the tool takes plain `tasks` and `chain` lists instead
-#   of JavaScript; the other groups are tools the roles do not use.
+#   workflow-scripts there is no JavaScript workflow tool, and `subagent`
+#   takes steps in order as `options.chain`; the other groups are tools the
+#   roles do not use.
 # - No schedules, missions, or resuming interrupted runs at session start:
 #   nothing runs on the model unless the session starts it.
 # - asyncByDefault false: a child runs in the foreground, so the session
 #   sends no request while its child holds the slot. pi-subagents runs a
-#   `tasks` or `chain` call in the background unless it says
+#   `tasks` or `options.chain` call in the background unless it says
 #   `async: false`; the work extension sets that on every launch, also one
 #   that says `async: true`.
 # - intercomBridge off: a child reports in its answer and gets no
@@ -52,8 +53,9 @@ check = [
   'if grep -F "Failed to load extension" <<<"$out"; then exit 1; fi',
   'test -f "$HOME/.pi/agent/extensions/subagent/config.json"',
   # Every launch runs in the foreground, also one that says `async: true`;
-  # a management action and another tool are left alone.
-  '''node --input-type=module -e 'const on = {}; (await import("/opt/tokencrate/features/roles/extension/work/index.js")).default({ on: (name, handler) => (on[name] = handler), registerTool() {}, sendMessage() {}, appendEntry() {} }); const call = (input, toolName = "subagent") => (on.tool_call({ toolName, toolCallId: "c", input }, {}), input.async); if (call({ tasks: [{ agent: "scout", task: "t" }] }) !== false || call({ chain: [{ agent: "scout", task: "t" }] }) !== false || call({ tasks: [{ agent: "scout", task: "t" }], async: true }) !== false || call({ chain: [{ agent: "scout", task: "t" }], async: true }) !== false || call({ agent: "scout", task: "t" }) !== false || call({ agent: "scout", task: "t", async: true }) !== false || call({ action: "status", async: true }) !== true || call({ tasks: [] }, "bash") !== undefined) process.exit(1)'''',
+  # subagent_resume, which refuses `async: false`, and another tool are left
+  # alone.
+  '''node --input-type=module -e 'const on = {}; (await import("/opt/tokencrate/features/roles/extension/work/index.js")).default({ on: (name, handler) => (on[name] = handler), registerTool() {}, sendMessage() {}, appendEntry() {} }); const call = (input, toolName = "subagent") => (on.tool_call({ toolName, toolCallId: "c", input }, {}), input.async); if (call({ tasks: [{ agent: "scout", task: "t" }] }) !== false || call({ options: { chain: [{ agent: "scout", task: "t" }] } }) !== false || call({ tasks: [{ agent: "scout", task: "t" }], async: true }) !== false || call({ options: { chain: [{ agent: "scout", task: "t" }] }, async: true }) !== false || call({ agent: "scout", task: "t" }) !== false || call({ agent: "scout", task: "t", async: true }) !== false || call({ id: "r1" }, "subagent_resume") !== undefined || call({ tasks: [] }, "bash") !== undefined) process.exit(1)'''',
   # The status counts the tasks work.mjs accepts by status (one with a BOM
   # counts; one without an area and a directory named like a task file do
   # not), the ready ones (an unknown dep keeps a task waiting), and the open
@@ -77,7 +79,7 @@ check = [
   # a child only when an active listed tool is missing from its request, so
   # a tool an extension deactivates (pi-lens's situational tools) would be
   # listed but never callable.
-  'settings=$HOME/.pi/agent/settings.json; probe=$(mktemp --suffix .js); printf "%s\n" "export default (pi) => pi.on(\"session_start\", () => console.error(\"ACTIVE \" + pi.getActiveTools().join(\",\")));" > "$probe"; args=$(jq -r ".subagents.defaultSubagentOnlyExtensions // [] | map(\"-e \" + .) | join(\" \")" "$settings"); failed=0; for role in $(jq -r ".subagents.agentOverrides // {} | keys[]" "$settings"); do tools=$(jq -r --arg role "$role" ".subagents.agentOverrides[\$role].tools | join(\",\")" "$settings"); active=$(pi --no-extensions $args -e "$probe" --tools "$tools" --mode rpc --no-session </dev/null 2>&1 | sed -n "s/^ACTIVE //p"); for tool in ${tools//,/ }; do case ",$active," in *",$tool,"*) ;; *) echo "the $role role lists $tool, which is not active when its child starts"; failed=1;; esac; done; done; rm -f "$probe"; exit "$failed"',
+  'settings=$HOME/.pi/agent/settings.json; probe=$(mktemp --suffix .js); printf "%s\n" "export default (pi) => pi.on(\"session_start\", () => console.error(\"ACTIVE \" + pi.getActiveTools().join(\",\")));" > "$probe"; args=$(jq -r ".subagents.defaultSubagentOnlyExtensions // [] | map(\"-e \" + .) | join(\" \")" "$settings"); failed=0; for role in $(jq -r ".subagents.agentOverrides // {} | keys[]" "$settings"); do tools=$(jq -r --arg role "$role" ".subagents.agentOverrides[\$role].tools | join(\",\")" "$settings"); active=$(pi --no-extensions $args -e "$probe" --tools "$tools" --mode rpc --no-session </dev/null 2>&1 | sed -n "s/^ACTIVE //p"); for tool in ${tools//,/ }; do case ",$active," in *",$tool,"*) ;; *) echo "the $role role lists $tool, which is not active when its child starts"; failed=1;; esac; done; done; rm -f "$probe"; test "$failed" = 0',
   # pi offers /project as a prompt template of this package.
   '''test "$(printf '{"type":"get_commands"}\n' | pi --mode rpc --no-session 2>/dev/null | jq -r 'select(.command == "get_commands") | .data.commands[] | select(.name == "project" and .source == "prompt") | .sourceInfo.path')" = /opt/tokencrate/features/roles/extension/prompts/project.md''',
   'echo "pi loads pi-subagents $(jq -r .version /opt/tokencrate/features/roles/node_modules/pi-subagents/package.json) with the roles $(cd /opt/tokencrate/features/roles/extension/agents && echo *.md) and the work extension, which holds every launch in the foreground, shows the work/ status, steers STATE.md back after a compaction, nudges at most five times a prompt, and fills in the model work/PROJECT.md names for each launch, and offers /project"',

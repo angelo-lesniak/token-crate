@@ -14,8 +14,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass
 
-from ..agenthome import AGENTS
-from .transcripts import Request, Session
+from .transcripts import Request, Session, printable
 
 # The per-request context sizes the capacity columns count: would a slot
 # of this size have fit the request?
@@ -34,8 +33,8 @@ DEFINITIONS = (
     ),
     (
         "Slot",
-        "the context one request may use on a rendered profile: `ctx-size` / `parallel` "
-        "(the profile's `ctx_size` and `parallel`), read back from the rendered model list. "
+        "the context one request may use on a profile: `ctx-size` / `parallel` "
+        "(the profile's `ctx_size` and `parallel`), as the last `up` wrote them. "
         '"Would not fit" counts every request in the report against that slot, whichever profile or provider served '
         "it; a profile fits when none of them exceeds its slot.",
     ),
@@ -53,16 +52,13 @@ DEFINITIONS = (
     ("Thinking level", "the last level change before a request."),
     (
         "TTFT, Duration",
-        "oh-my-pi records `ttft` and `duration` itself; pi records them through the `metrics` feature, from the "
-        "moment the request is sent (provider retries included) to the first streamed content and to the final "
-        "message, for completed answers only. The two agents measure differently, so their rows stay apart.",
+        "pi records `ttft` and `duration` through the `metrics` feature, from the moment the request is sent "
+        "(provider retries included) to the first streamed content and to the final message, for completed "
+        "answers only.",
     ),
 )
-NO_PROFILES = "No rendered profiles: `up` renders them and writes the model list the wrapper reads back."
-NO_TIMINGS = (
-    "No timed requests: oh-my-pi transcripts carry `ttft` and `duration`; pi transcripts carry them when the "
-    "`metrics` feature is loaded."
-)
+NO_PROFILES = "No profiles yet: `bash bin/tokencrate up` prepares every profile whose weights are downloaded."
+NO_TIMINGS = "No timed requests: pi transcripts carry `ttft` and `duration` when the `metrics` feature is loaded."
 NO_LEVELS = "No thinking levels: no transcript carries a `thinking_level_change` entry before its requests."
 # The per-request columns, shared by the Requests and the Providers tables.
 REQUEST_HEADERS = (
@@ -85,7 +81,7 @@ def percentile(values: list, fraction: float):
 
 def cell(value: object) -> str:
     """A transcript-supplied string as one Markdown table cell."""
-    return " ".join(str(value).split())[:80].replace("|", "/") or "?"
+    return printable(value)[:80].replace("|", "/") or "?"
 
 
 def share(part: int, whole: int) -> str:
@@ -109,17 +105,14 @@ class Table:
     numeric: tuple[bool, ...]
     rows: list[list[str]]
     empty_note: str = ""
-    # The last row sums the others (the page renders it as a footer).
-    total: bool = False
 
 
-def session_cells(label: str, sessions: list[Session]) -> list[str]:
+def session_cells(sessions: list[Session]) -> list[str]:
     peaks = [session.peak_context for session in sessions]
     firsts = [session.first_request for session in sessions]
     durations = [seconds for session in sessions if (seconds := session.duration_s) is not None]
     compactions = [tokens for session in sessions for tokens in session.compaction_tokens]
     return [
-        label,
         str(len(sessions)),
         str(sum(len(session.requests) for session in sessions)),
         str(percentile([session.turns for session in sessions], 0.5)),
@@ -185,11 +178,10 @@ def profile_fit_table(sessions: list[Session], slots: dict[str, int]) -> Table:
     )
 
 
-def sessions_table(present: dict[str, list[Session]]) -> Table:
+def sessions_table(sessions: list[Session]) -> Table:
     return Table(
         "Sessions",
         (
-            "Agent",
             "Sessions",
             "Requests",
             "Turns p50",
@@ -202,27 +194,18 @@ def sessions_table(present: dict[str, list[Session]]) -> Table:
             "Compactions",
             "Before compaction p50",
         ),
-        (False, *(True,) * 11),
-        [session_cells(agent, grouped) for agent, grouped in present.items()],
+        (True,) * 11,
+        [session_cells(sessions)] if sessions else [],
     )
 
 
-def requests_table(present: dict[str, list[Session]], requests: list[Request]) -> Table:
-    """One row per agent and, when more than one agent is present, an
-    `all` row over `requests`, every request of the report."""
-    rows = [
-        request_cells([agent], [request for session in grouped for request in session.requests])
-        for agent, grouped in present.items()
-    ]
-    total = len(present) > 1
-    if total:
-        rows.append(request_cells(["all"], requests))
+def requests_table(requests: list[Request]) -> Table:
+    """One row over every request of the report."""
     return Table(
         "Requests",
-        ("Agent", *REQUEST_HEADERS),
-        (False, *(True,) * len(REQUEST_HEADERS)),
-        rows,
-        total=total,
+        REQUEST_HEADERS,
+        (True,) * len(REQUEST_HEADERS),
+        [request_cells([], requests)] if requests else [],
     )
 
 
@@ -238,77 +221,57 @@ def providers_table(requests: list[Request]) -> Table:
     )
 
 
-def tools_table(present: dict[str, list[Session]]) -> Table:
-    rows = []
-    for agent, grouped in present.items():
-        reasons = Counter(request.stop_reason for session in grouped for request in session.requests)
-        rows.append(
-            [
-                agent,
-                str(sum(session.tool_calls for session in grouped)),
-                str(sum(session.tool_errors for session in grouped)),
-                ", ".join(f"{cell(reason)} {count}" for reason, count in reasons.most_common()),
-            ]
-        )
+def tools_table(sessions: list[Session]) -> Table:
+    reasons = Counter(request.stop_reason for session in sessions for request in session.requests)
+    row = [
+        str(sum(session.tool_calls for session in sessions)),
+        str(sum(session.tool_errors for session in sessions)),
+        ", ".join(f"{cell(reason)} {count}" for reason, count in reasons.most_common()),
+    ]
     return Table(
         "Tools and stop reasons",
-        ("Agent", "Tool calls", "Tool errors", "Stop reasons"),
-        (False, True, True, False),
-        rows,
+        ("Tool calls", "Tool errors", "Stop reasons"),
+        (True, True, False),
+        [row] if sessions else [],
     )
 
 
-def levels_table(present: dict[str, list[Session]]) -> Table:
-    """The requests per thinking level and agent; empty (with its note)
-    when no transcript carried a level."""
+def levels_table(requests: list[Request]) -> Table:
+    """The requests per thinking level; empty (with its note) when no
+    transcript carried a level."""
+    by_level: dict[str, list[Request]] = {}
+    for request in requests:
+        by_level.setdefault(request.level, []).append(request)
     rows = []
-    for agent, grouped in present.items():
-        by_level: dict[str, list[Request]] = {}
-        for session in grouped:
-            for request in session.requests:
-                by_level.setdefault(request.level, []).append(request)
-        for level, level_requests in sorted(by_level.items(), key=lambda item: -len(item[1])):
-            outputs = [request.output for request in level_requests]
-            rows.append(
-                [agent, level, str(len(level_requests)), str(percentile(outputs, 0.5)), str(percentile(outputs, 0.9))]
-            )
+    for level, level_requests in sorted(by_level.items(), key=lambda item: -len(item[1])):
+        outputs = [request.output for request in level_requests]
+        rows.append([level, str(len(level_requests)), str(percentile(outputs, 0.5)), str(percentile(outputs, 0.9))])
     return Table(
         "Thinking levels",
-        ("Agent", "Level", "Requests", "Output p50", "Output p90"),
-        (False, False, True, True, True),
-        rows if any(row[1] != "?" for row in rows) else [],
+        ("Level", "Requests", "Output p50", "Output p90"),
+        (False, True, True, True),
+        rows if any(row[0] != "?" for row in rows) else [],
         empty_note=NO_LEVELS,
     )
 
 
-def timings_table(present: dict[str, list[Session]]) -> Table:
-    # Keyed by agent as well: both agents name the same provider and model,
-    # and each measures its timings by its own definition.
-    rows = []
-    for agent, grouped in present.items():
-        timed = [
-            request
-            for session in grouped
-            for request in session.requests
-            if request.ttft_ms is not None and request.duration_ms is not None
+def timings_table(requests: list[Request]) -> Table:
+    timed = [request for request in requests if request.ttft_ms is not None and request.duration_ms is not None]
+    rows = [
+        [
+            cell(provider),
+            cell(model),
+            str(len(timed_group)),
+            f"{percentile([request.ttft_ms for request in timed_group], 0.5):.0f}",
+            f"{percentile([request.ttft_ms for request in timed_group], 0.9):.0f}",
+            f"{percentile([request.duration_ms for request in timed_group], 0.5):.0f}",
+            f"{percentile([request.duration_ms for request in timed_group], 0.9):.0f}",
         ]
-        for (provider, model), timed_group in by_provider_and_model(timed):
-            rows.append(
-                [
-                    agent,
-                    cell(provider),
-                    cell(model),
-                    str(len(timed_group)),
-                    f"{percentile([request.ttft_ms for request in timed_group], 0.5):.0f}",
-                    f"{percentile([request.ttft_ms for request in timed_group], 0.9):.0f}",
-                    f"{percentile([request.duration_ms for request in timed_group], 0.5):.0f}",
-                    f"{percentile([request.duration_ms for request in timed_group], 0.9):.0f}",
-                ]
-            )
+        for (provider, model), timed_group in by_provider_and_model(timed)
+    ]
     return Table(
         "Timings",
         (
-            "Agent",
             "Provider",
             "Model",
             "Requests",
@@ -317,7 +280,7 @@ def timings_table(present: dict[str, list[Session]]) -> Table:
             "Duration p50 ms",
             "Duration p90 ms",
         ),
-        (False, False, False, True, True, True, True, True),
+        (False, False, True, True, True, True, True),
         rows,
         empty_note=NO_TIMINGS,
     )
@@ -327,15 +290,13 @@ def build_tables(sessions: list[Session], slots: dict[str, int] | None = None) -
     """Every table of the report, in the order both renderers show them;
     `slots` (profile -> context per slot, from the rendered pi model list)
     fills the Profile fit table."""
-    by_agent = {agent: [session for session in sessions if session.agent == agent] for agent in AGENTS}
-    present = {agent: grouped for agent, grouped in by_agent.items() if grouped}
     requests = [request for session in sessions for request in session.requests]
     return [
         profile_fit_table(sessions, slots or {}),
-        sessions_table(present),
-        requests_table(present, requests),
+        sessions_table(sessions),
+        requests_table(requests),
         providers_table(requests),
-        tools_table(present),
-        levels_table(present),
-        timings_table(present),
+        tools_table(sessions),
+        levels_table(requests),
+        timings_table(requests),
     ]

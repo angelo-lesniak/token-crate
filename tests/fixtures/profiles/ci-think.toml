@@ -3,8 +3,8 @@ description = "CPU-only fixture profile with thinking on and the patched templat
 weights = "ci-tiny"
 
 [server]
-# oh-my-pi's first request is about 51K tokens with this model's tiny
-# vocabulary (18K with the Qwen tokenizer).
+# This model's tiny vocabulary spells an agent's first request in about
+# three times the tokens the Qwen tokenizer needs.
 ctx_size = 65536
 n_predict = 64
 parallel = 1

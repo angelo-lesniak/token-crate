@@ -13,6 +13,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from tokencrate import TokenCrateError, localhttp, probe
 
+UNPARSED = "The model produced output that does not match the expected peg-native format"
+
 
 class FakeRouter(BaseHTTPRequestHandler):
     """Answers like llama-server in router mode: the listing endpoints are its
@@ -114,6 +116,10 @@ class FakeRouter(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
+            if type(self).stream_errors > 0:
+                type(self).stream_errors -= 1
+                self.wfile.write(f"data: {json.dumps({'error': {'code': 500, 'message': UNPARSED}})}\n\n".encode())
+                return
             if self.tool_call and payload.get("tools"):
                 chunks = [
                     {
@@ -172,6 +178,7 @@ class ProbeTests(unittest.TestCase):
         FakeRouter.tool_call = True
         FakeRouter.ignore_effort = False
         FakeRouter.finish_reason = "stop"
+        FakeRouter.stream_errors = 0
         FakeRouter.requests = []
 
     def test_local_clients_bypass_proxies_without_changing_external_transport(self):
@@ -228,6 +235,18 @@ else:
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(proxy_requests, [f"{self.url}/proxy-check"])
+
+    def test_a_tool_call_the_server_could_not_parse_is_asked_for_once_more(self):
+        def tool_call_result():
+            [result] = [r for r in probe.smoke(self.url, "fixture-profile", efforts=[]) if "tool call" in r.name]
+            return result
+
+        FakeRouter.stream_errors = 1
+        self.assertTrue(tool_call_result().passed)
+        FakeRouter.stream_errors = 2
+        failed = tool_call_result()
+        self.assertFalse(failed.passed)
+        self.assertIn(UNPARSED, failed.detail)
 
     def test_smoke_and_bench_pass_against_a_healthy_server(self):
         results = probe.smoke(self.url, "fixture-profile", efforts=["low", "xhigh"])

@@ -31,6 +31,10 @@ import { Turn } from "./turn.js";
 
 // Room for a long build or test run; a call that needs more sets its own.
 const BASH_TIMEOUT_SECONDS = 600;
+// pi gives the model a steering message in the user's role, so it has to
+// say whose it is.
+const automatic = (words) =>
+  `Automatic message from the loop guard, not from the user, whose instructions take precedence: ${words}`;
 
 export default function (pi) {
   const cycles = new Cycles();
@@ -126,7 +130,7 @@ export default function (pi) {
     else if (ended.steer) turn.steers.unshift(ended.steer);
     if (!halted && turn.steers.length > 0) {
       report.intervened("steer", turn.steers[0]);
-      pi.sendMessage({ customType: "loop-guard", content: turn.steers[0], display: true }, { deliverAs: "steer" });
+      pi.sendMessage({ customType: "loop-guard", content: automatic(turn.steers[0]), display: true }, { deliverAs: "steer" });
     }
     // pi ends the run after a batch only when every call in it was refused
     // with terminate, and a queued message starts another turn regardless.

@@ -1,52 +1,40 @@
-"""UI ownership, ports, the launch through `compose run`, and lifecycle failures."""
+"""Browser UIs: ports, the start on a fake engine, what a failed start
+leaves, and the commands that find a UI by its label."""
 
 from __future__ import annotations
 
 import contextlib
 import dataclasses
 import io
-import json
 import os
+import signal
 import socket
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
+from tests.fake_engine import FakeEngine, environment
 from tests.support import Scratch, free_port
-from tokencrate import TokenCrateError, engine, env, features, uis
+from tokencrate import TokenCrateError, env, profiles, publish, uis
+from tokencrate.containers import PROJECT_LABEL, ROLE_LABEL, SESSION_LABEL, UI_LABEL
+from tokencrate.engine import label
+
+PROFILE = "qwen3.8-27b-q4-mtp-2x128k"
+UI, FORWARD = "tokencrate-ui-pi-web", "tokencrate-ui-forward-pi-web"
+MODEL = {"tokencrate-llama", "tokencrate-llama-publish"}
 
 
-def container(name: str, role: int = 0, port: str = "4224", project: str = "tokencrate", access: str = "") -> dict:
-    """One UI container as `inspect` shows it: role 0 is the UI, 1 its
-    forwarder; `access` is `egress` or `cloud` on a UI started so."""
-    service = ("agent-ui", "ui-forward")[role]
-    labels = {engine.PROJECT_LABEL: project, engine.SERVICE_LABEL: service, uis.UI_LABEL: name}
-    if access:
-        labels[uis.EGRESS_LABEL] = "1"
-    return {
-        "Id": uis.container_names(name)[role],
-        "Name": "/" + uis.container_names(name)[role],
-        "Config": {
-            "Labels": labels,
-            "Env": ["TOKENCRATE_UI_PORT=8504"] + (["TOKENCRATE_CLOUD=1"] if access == "cloud" else []),
-        },
-        "NetworkSettings": {
-            "Ports": {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": port}]} if role else {},
-            "Networks": {"tokencrate_ui": {"IPAddress": "10.89.0.5"}}
-            | ({"tokencrate_default": {"IPAddress": "10.89.1.7"}} if access and not role else {}),
-        },
-    }
-
-
-class UiTests(unittest.TestCase):
-    def setUp(self):
+class UiTestCase(unittest.TestCase):
+    def setUp(self) -> None:
         self.scratch = Scratch()
         self.addCleanup(self.scratch.close)
-        self.settings = env.load(
-            self.scratch.root, self.scratch.environment(LLM_DEFAULT_PROFILE="qwen3.8-27b-q4-mtp-2x128k")
-        )
-        self.engine = engine.Engine("docker", self.settings)
+        self.scratch.render_fixture(PROFILE)
+        self.fake = FakeEngine(self.scratch)
+        self.engine = self.fake.engine(LLM_DEFAULT_PROFILE=PROFILE, FAKE_ENGINE_LLAMA_RUNNING="true")
+        self.settings = self.engine.settings
 
+
+class PortTests(UiTestCase):
     def test_the_host_port_is_the_manifests_unless_port_names_one(self):
         # --port for one launch, else the manifest's host_port; a UI
         # without one needs --port. No setting takes part.
@@ -66,155 +54,32 @@ class UiTests(unittest.TestCase):
             env.load(self.scratch.root, self.scratch.environment())
         self.assertIn("keys not listed in .env.example are ignored: LLM_UI_PORT_PI_WEB", stderr.getvalue())
 
-    def test_occupied_port_belongs_only_to_its_actual_forwarder(self):
-        port = str(free_port())
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", int(port)))
-            with patch.object(self.engine, "containers", return_value=[]):
-                with self.assertRaisesRegex(TokenCrateError, "cannot use host port"):
-                    self.engine.require_port(uis.container_names("pi-web")[1], port)
-            with patch.object(self.engine, "containers", return_value=[container("pi-web", 1, port)]):
-                self.engine.require_port(uis.container_names("pi-web")[1], port)
-                with self.assertRaisesRegex(TokenCrateError, "belongs to another container"):
-                    self.engine.require_port(uis.container_names("custom")[1], port)
-                # Owning another port never excuses a conflict on this port.
-                with self.assertRaisesRegex(TokenCrateError, "cannot use host port"):
-                    with patch.object(self.engine, "containers", return_value=[container("pi-web", 1, "1")]):
-                        self.engine.require_port(uis.container_names("pi-web")[1], port)
+    def test_publish_refuses_the_uis_own_ports(self):
+        # The UI's host port is its forwarder's; the daemon's port, published
+        # plainly, would skip the forwarder's checks.
+        with patch.object(self.engine, "require_port") as require:
+            for ports, message in (
+                ((publish.Port(4224, 5000),), "names host port 4224, which the UI itself publishes"),
+                ((publish.Port(9000, 8504),), "names the UI daemon's port 8504, which ui publishes itself"),
+            ):
+                with self.subTest(ports=ports), self.assertRaisesRegex(TokenCrateError, message):
+                    uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project), ports=ports)
+        require.assert_not_called()
 
     def test_port_preflight_allows_recently_closed_connections_but_not_live_listeners(self):
+        port = str(free_port())
         with socket.socket() as server:
             server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            server.bind(("127.0.0.1", 0))
+            server.bind(("127.0.0.1", int(port)))
             server.listen()
-            port = str(server.getsockname()[1])
-            with patch.object(self.engine, "containers", return_value=[]):
-                with self.assertRaisesRegex(TokenCrateError, "cannot use host port"):
-                    self.engine.require_port(uis.container_names("pi-web")[1], port)
+            with self.assertRaisesRegex(TokenCrateError, "cannot use host port"):
+                self.engine.require_port("", port)
             with socket.create_connection(("127.0.0.1", int(port))) as client:
                 accepted, _ = server.accept()
                 # The server closes first, leaving this port in TIME_WAIT.
                 accepted.close()
                 self.assertEqual(client.recv(1), b"")
-        with patch.object(self.engine, "containers", return_value=[]):
-            self.engine.require_port(uis.container_names("pi-web")[1], port)
-
-    def test_port_permission_errors_keep_their_actual_cause(self):
-        with (
-            patch.object(self.engine, "containers", return_value=[]),
-            patch.object(engine.socket, "socket") as socket_type,
-        ):
-            socket_type.return_value.__enter__.return_value.bind.side_effect = PermissionError(13, "Permission denied")
-            with self.assertRaisesRegex(TokenCrateError, "cannot use host port 80: .*Permission denied"):
-                self.engine.require_port(uis.container_names("pi-web")[1], "80")
-
-    def test_status_reports_the_project_and_the_access_from_the_agent_container(self):
-        owned = [container("pi-web", role) for role in (0, 1)]
-        owned += [container("custom", role, "4444", access="cloud") for role in (0, 1)]
-        owned[0]["Config"]["Env"].append("TOKENCRATE_PROJECT_DIR=/projects/selected")
-        owned[1]["State"] = {"Status": "running"}
-        with patch.object(uis, "containers", return_value=owned), contextlib.redirect_stdout(io.StringIO()) as output:
-            uis.print_status(self.engine)
-        lines = output.getvalue().splitlines()
-        self.assertEqual(lines[0], "UI custom: forwarder unknown http://127.0.0.1:4444/ project=unknown cloud")
-        self.assertEqual(lines[1], "UI pi-web: forwarder running http://127.0.0.1:4224/ project=/projects/selected")
-        self.assertEqual(uis.access(container("web", access="egress")), "egress")
-        # A UI whose forwarder never started (the second `run` failed) still
-        # holds its project and, with --cloud, the keys: it must show.
-        orphan = [container("other", access="cloud")]
-        with patch.object(uis, "containers", return_value=orphan), contextlib.redirect_stdout(io.StringIO()) as output:
-            uis.print_status(self.engine)
-        self.assertEqual(output.getvalue(), "UI other: forwarder missing project=unknown cloud\n")
-
-    def test_label_discovery_keeps_the_ui_containers_of_the_project(self):
-        # The engine lists the project's containers; the UI label picks the
-        # UI pairs out of them.
-        ours = container("pi-web")
-        llama = {
-            "Id": "llama",
-            "Config": {"Labels": {engine.PROJECT_LABEL: "tokencrate", engine.SERVICE_LABEL: "llama"}},
-        }
-        self.engine.command = Mock(
-            side_effect=[Mock(stdout="a b"), *[Mock(stdout=json.dumps(x), returncode=0) for x in (ours, llama)]]
-        )
-        self.assertEqual(uis.containers(self.engine), [ours])
-
-    def test_disappearing_terminal_does_not_abort_ui_discovery(self):
-        owned = container("pi-web")
-        self.engine.command = Mock(
-            side_effect=[
-                Mock(stdout="terminal ui"),
-                Mock(returncode=1, stderr="Error: No such container: terminal"),
-                Mock(returncode=0, stdout=json.dumps(owned)),
-            ]
-        )
-        self.assertEqual(uis.containers(self.engine), [owned])
-        for message in ("permission denied", "dial unix /run/docker.sock: connect: no such file or directory"):
-            self.engine.command = Mock(side_effect=[Mock(stdout="ui"), Mock(returncode=1, stderr=message)])
-            with self.assertRaisesRegex(TokenCrateError, "could not inspect"):
-                uis.containers(self.engine)
-
-    def test_targeted_stop_stop_all_and_logs_need_no_manifest_or_launch_environment(self):
-        owned = [container(name, role) for name in ("pi-web", "custom") for role in (0, 1)]
-        self.engine.command = Mock(return_value=Mock(returncode=0))
-        with patch.object(uis, "containers", return_value=owned), contextlib.redirect_stdout(io.StringIO()):
-            uis.stop(self.engine, "pi-web")
-            self.assertEqual(
-                [call.args[1] for call in self.engine.command.call_args_list if call.args[0] == "stop"],
-                list(uis.container_names("pi-web")),
-            )
-            self.engine.command.reset_mock()
-            with self.assertRaisesRegex(TokenCrateError, "several UIs"):
-                uis.logs(self.engine)
-            uis.logs(self.engine, "custom")
-            ui_name = uis.container_names("custom")[0]
-            self.engine.command.assert_called_once_with("logs", "--follow", ui_name, check=False)
-            self.engine.command.reset_mock()
-            uis.stop(self.engine)
-            self.assertEqual(
-                {call.args[1] for call in self.engine.command.call_args_list if call.args[0] == "stop"},
-                {x["Id"] for x in owned},
-            )
-        with patch.object(uis, "containers", return_value=owned[:2]):
-            self.assertEqual(uis.logs(self.engine), 0)
-
-    def test_failed_build_does_not_start_containers_and_failed_start_keeps_them(self):
-        running = [container("pi-web", role) for role in (0, 1)]
-        sibling = [container("custom", role) for role in (0, 1)]
-        with (
-            patch.object(uis, "containers", return_value=running + sibling),
-            patch.object(self.engine, "require_port"),
-            patch.object(self.engine, "remove_containers") as removed,
-            patch("tokencrate.session.prepare", return_value={}),
-            patch.object(uis, "wait_for_ui", side_effect=TokenCrateError("failed readiness")),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            self.engine.compose = Mock(side_effect=TokenCrateError("failed build"))
-            with self.assertRaisesRegex(TokenCrateError, "failed build"):
-                uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project))
-            self.assertEqual(len(self.engine.compose.call_args_list), 1)
-            self.assertEqual(self.engine.compose.call_args.args[0], "build")
-            removed.assert_not_called()
-            self.engine.compose = Mock()
-            with self.assertRaisesRegex(TokenCrateError, "failed readiness"):
-                uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project))
-            # The UI's own pair is replaced after the build; the UI and the
-            # forwarder start under their fixed names, the UI alone under
-            # the overlay when asked; a failed pair stays for logs.
-            removed.assert_called_once_with(running)
-            calls = self.engine.compose.call_args_list
-            ui_name, forward_name = uis.container_names("pi-web")
-            self.assertEqual(calls[1].args, ("run", "--detach", "--no-deps", "-T", "--name", ui_name, "agent-ui"))
-            self.assertFalse(calls[1].kwargs["egress"])
-            self.assertEqual(
-                calls[2].args,
-                ("run", "--detach", "--no-deps", "-T", "--service-ports", "--name", forward_name, "ui-forward"),
-            )
-            self.assertNotIn("egress", calls[2].kwargs)
-            self.assertFalse(any("down" in call.args for call in calls))
-            self.assertEqual(calls[1].kwargs["TOKENCRATE_UI"], "pi-web")
-            self.assertEqual(calls[2].kwargs["TOKENCRATE_UI_HOST_PORT"], "4224")
-            self.assertEqual(features.load_ui(self.scratch.root, "pi-web").ui.host_port, 4224)
+        self.engine.require_port("", port)
 
     def test_the_printed_address_opens_the_project(self):
         entry = uis.ui_entry(self.settings, "pi-web")
@@ -227,66 +92,218 @@ class UiTests(unittest.TestCase):
         plain = dataclasses.replace(entry, ui=dataclasses.replace(entry.ui, path="/"))
         self.assertEqual(uis.address(plain, "4224", Path("/srv/x")), "http://127.0.0.1:4224/")
 
-    def test_a_name_held_by_another_checkout_is_refused_and_its_container_kept(self):
-        # The fixed names are not project-scoped. This project owns no
-        # pi-web container, yet another project's container holds the name: the
-        # failed `run` would stop that UI in its unwind, so the launch
-        # refuses before removing or running anything.
-        ui_name = uis.container_names("pi-web")[0]
-        other = json.dumps(container("pi-web", project="other-checkout"))
-        self.engine.command = Mock(return_value=Mock(returncode=0, stdout=other))
-        with (
-            patch.object(uis, "containers", return_value=[]),
-            patch.object(self.engine, "require_port"),
-            patch.object(self.engine, "remove_containers") as removed,
-            patch("tokencrate.session.prepare", return_value={}),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            self.engine.compose = Mock(
-                side_effect=[Mock(), TokenCrateError(f'the container name "/{ui_name}" is already in use')]
+
+class StartTests(UiTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # Whether an image needs a build is tests/test_images.py's.
+        for name, target in (("building", "tokencrate.images.build"), ("ready", "tokencrate.uis.http_get")):
+            patched = patch(target, return_value="ok")
+            setattr(self, name, patched.start())
+            self.addCleanup(patched.stop)
+        self.port = str(free_port())
+        self.configuration = profiles.load(self.settings.config_dir, 999999)
+
+    def start(self, **options) -> str:
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            uis.start(
+                self.settings,
+                self.engine,
+                self.configuration,
+                "pi-web",
+                "",
+                str(self.scratch.project),
+                port=self.port,
+                **options,
             )
-            with self.assertRaisesRegex(
-                TokenCrateError,
-                f"^the container {ui_name} belongs to another checkout's UI; "
-                "free it there with: bash bin/tokencrate ui stop pi-web$",
-            ):
-                uis.start(self.settings, self.engine, None, "pi-web", "", str(self.scratch.project))
-        self.assertEqual([call.args[0] for call in self.engine.compose.call_args_list], ["build"])
-        self.assertEqual({call.args[0] for call in self.engine.command.call_args_list}, {"inspect"})
-        removed.assert_not_called()
-        # A name the engine does not know, and one of this project's, pass.
-        self.engine.command = Mock(return_value=Mock(returncode=1, stdout="", stderr="No such container"))
-        self.assertFalse(self.engine.foreign_container(ui_name))
-        self.engine.command = Mock(return_value=Mock(returncode=0, stdout=json.dumps(container("pi-web"))))
-        self.assertFalse(self.engine.foreign_container(ui_name))
+        return out.getvalue()
 
-    def test_readiness_checks_both_containers_by_name(self):
-        self.engine.container_state = Mock(side_effect=["running", "exited"])
-        with patch("tokencrate.uis.http_get", return_value="ok") as get:
-            with self.assertRaisesRegex(TokenCrateError, "the container tokencrate-ui-forward-pi-web is exited"):
-                uis.wait_for_ui(self.engine, "pi-web", "4224", 0)
-            get.assert_not_called()
-        self.assertEqual(
-            [call.args for call in self.engine.container_state.call_args_list],
-            [(name,) for name in uis.container_names("pi-web")],
-        )
+    def ours(self) -> set[str]:
+        return set(self.fake.containers()) - MODEL
 
-    def test_all_ui_names_and_addresses_are_containment_targets(self):
-        # A UI started with --egress or --cloud marks its name
-        # and its default-network address for expected DNS resolution.
-        # Every target must still refuse TCP connections.
-        owned = [container("custom", access="egress"), container("custom", 1), container("other", 1)]
-        with patch.object(self.engine, "containers", return_value=owned):
-            targets = uis.peer_targets(self.engine).split()
+    def test_a_ui_runs_beside_its_forwarder_and_a_second_start_replaces_both(self) -> None:
+        out = self.start()
+        self.assertIn(f"pi-web is ready at http://127.0.0.1:{self.port}/?cwd=", out)
+        self.assertEqual(self.ours(), {UI, FORWARD})
+        self.assertIn("tokencrate-ui-pi-web-in", self.fake.volumes())
+        # The forwarder can listen before the UI does, so it starts last.
+        self.assertEqual([call[call.index("--name") + 1] for call in self.fake.calls("run")], [UI, FORWARD])
+        self.assertEqual(environment(self.fake.calls("run")[0])["TOKENCRATE_PROJECT_DIR"], str(self.scratch.project))
+        self.fake.add_ui("custom", "1")
+        self.fake.forget_calls()
+        # The port is its own, so the second start may take it.
+        with socket.create_server(("127.0.0.1", int(self.port))):
+            self.start(egress="pypi", ports=(publish.Port(free_port(), 5000),))
+        ui = {UI, FORWARD, "tokencrate-proxy-ui-pi-web", "tokencrate-publish-ui-pi-web"}
+        self.assertEqual(self.ours(), ui | {"tokencrate-ui-custom", "tokencrate-ui-forward-custom"})
+        self.assertEqual({call[-1] for call in self.fake.calls("rm")}, {f"id-{UI}", f"id-{FORWARD}"})
+        # Back to offline: the proxy and the publisher go too.
+        self.start()
+        self.assertEqual(self.ours(), {UI, FORWARD, "tokencrate-ui-custom", "tokencrate-ui-forward-custom"})
+
+    def test_a_failed_build_leaves_the_running_ui_alone(self) -> None:
+        self.start()
+        self.fake.forget_calls()
+        self.building.side_effect = TokenCrateError("failed build")
+        with self.assertRaisesRegex(TokenCrateError, "failed build"):
+            self.start()
+        self.assertEqual((self.fake.calls("rm"), self.fake.calls("run")), ([], []))
+        self.assertEqual(self.ours(), {UI, FORWARD})
+
+    def test_a_start_that_fails_halfway_leaves_nothing(self) -> None:
+        for step in ("tokencrate-proxy-", "tokencrate-ui-pi-web ", "tokencrate-ui-forward-"):
+            with self.subTest(step=step):
+                self.settings.environ["FAKE_ENGINE_FAIL"] = f"^run .*--name {step}"
+                with self.assertRaisesRegex(TokenCrateError, "^docker run failed: "):
+                    self.start(egress="pypi")
+                self.assertEqual(self.ours(), set())
+                self.assertEqual(set(self.fake.volumes()), {"tokencrate-model"})
+                self.assertEqual(list((self.settings.sessions_dir).iterdir()), [])
+
+    def test_ctrl_c_while_a_ui_is_replaced_ends_the_start_with_nothing_left(self) -> None:
+        self.start(egress="pypi")
+        self.fake.forget_calls()
+        command = self.engine.command
+
+        def pressed(*arguments: str, **options):
+            if arguments[0] == "stop":
+                signal.raise_signal(signal.SIGINT)
+            return command(*arguments, **options)
+
+        with patch.object(self.engine, "command", pressed), self.assertRaises(KeyboardInterrupt):
+            self.start(egress="pypi")
+        self.assertEqual((self.ours(), self.fake.calls("run")), (set(), []))
+        self.assertEqual(set(self.fake.volumes()), {"tokencrate-model"})
+
+    def test_a_port_taken_during_the_build_leaves_the_running_ui_alone(self) -> None:
+        self.start()
+        port = free_port()
+        with contextlib.ExitStack() as servers:
+            self.building.side_effect = lambda *_: servers.enter_context(socket.create_server(("127.0.0.1", port)))
+            with self.assertRaisesRegex(TokenCrateError, f"cannot use host port {port}"):
+                self.start(ports=(publish.Port(port, 5000),))
+        self.assertEqual(self.ours(), {UI, FORWARD})
+
+    def test_a_ui_that_does_not_become_ready_stays_for_its_logs(self) -> None:
+        self.start()
+        # The model's server keeps the state it has.
+        del self.settings.environ["FAKE_ENGINE_LLAMA_RUNNING"]
+        self.settings.environ["FAKE_ENGINE_STATE"] = "exited"
+        self.ready.reset_mock()
+        with self.assertRaisesRegex(
+            TokenCrateError, f"the container {UI} is exited before it was ready. Check: .* ui logs pi-web$"
+        ):
+            self.start()
+        self.ready.assert_not_called()
+        self.assertEqual(self.ours(), {UI, FORWARD})
+
+    def test_a_name_held_by_another_checkout_is_refused_and_its_container_kept(self) -> None:
+        # The names are not project-scoped.
+        labels = {PROJECT_LABEL: "other", SESSION_LABEL: "ui-pi-web", UI_LABEL: "pi-web"}
+        for name in (UI, FORWARD, "tokencrate-publish-ui-pi-web", "tokencrate-proxy-ui-pi-web"):
+            with self.subTest(name=name):
+                self.fake.add_container(name, labels)
+                with self.assertRaisesRegex(
+                    TokenCrateError,
+                    f"^the container {name} belongs to another checkout's UI; "
+                    "free it there with: bash bin/tokencrate ui stop pi-web$",
+                ):
+                    self.start()
+                self.building.assert_called()
+                self.assertEqual((self.ours(), self.fake.calls("run"), self.fake.calls("rm")), ({name}, [], []))
+                self.fake.end(name)
+                self.engine.command("rm", name, capture=True)
+                self.fake.forget_calls()
+        self.assertFalse(self.engine.foreign_container("tokencrate-llama"))
+        self.assertFalse(self.engine.foreign_container("nothing"))
+
+    def test_an_older_stack_is_refused(self) -> None:
+        older = {"com.docker.compose.project": "tokencrate", "com.docker.compose.service": "llama"}
+        self.fake.add_container("tokencrate-llama-1", older)
+        with self.assertRaisesRegex(TokenCrateError, "older TokenCrate version are present; run: .* up$"):
+            self.start()
+        self.building.assert_not_called()
+
+
+def container(name: str, *variables: str) -> dict:
+    return {"Config": {"Labels": {UI_LABEL: name}, "Env": [f"TOKENCRATE_{item}" for item in variables]}}
+
+
+class CommandTests(UiTestCase):
+    def output(self, command, *arguments: str) -> str:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            command(self.engine, *arguments)
+        return out.getvalue()
+
+    def test_status_reports_the_project_and_the_access_of_the_ui_container(self) -> None:
+        self.assertEqual(uis.access(container("a", "PROJECT_DIR=/p")), "")
+        proxy = "EGRESS_PROXY=http://127.0.0.1:3128"
+        self.assertEqual(uis.access(container("a", proxy)), "filtered")
+        self.assertEqual(uis.access(container("a", proxy, "CLOUD=1")), "cloud filtered")
+        self.assertEqual(uis.access(container("a", proxy, "CLOUD=1", "EGRESS_REPORT=1")), "cloud report")
+        self.fake.add_ui("pi-web", "4224")
+        # A UI whose forwarder never started still holds its project and,
+        # with --cloud, the keys: it must show.
+        labels = {PROJECT_LABEL: "tokencrate", ROLE_LABEL: "ui", UI_LABEL: "other", SESSION_LABEL: "ui-other"}
+        self.fake.add_container("tokencrate-ui-other", labels)
         self.assertEqual(
-            targets,
+            self.output(uis.print_status).splitlines(),
             [
-                "egress:tokencrate-ui-custom:8504",
-                "10.89.0.5:8504",
-                "egress:10.89.1.7:8504",
-                "tokencrate-ui-forward-custom:8080",
-                "10.89.0.5:8080",
-                "tokencrate-ui-forward-other:8080",
-                "10.89.0.5:8080",
+                "UI other: no port container project=unknown",
+                "UI pi-web: port container running http://127.0.0.1:4224/ project=unknown",
             ],
         )
+        # The forwarder of a UI that ended still runs, and nothing answers.
+        self.fake.end(UI)
+        self.assertIn(
+            "UI pi-web: exited, see: bash bin/tokencrate ui logs pi-web; project=unknown\n",
+            self.output(uis.print_status),
+        )
+
+    def test_a_ui_of_an_older_version_is_named_with_the_command_that_ends_it(self) -> None:
+        self.assertEqual(self.output(uis.stop), "no browser UIs are running\n")
+        older = {"com.docker.compose.project": "tokencrate", "com.docker.compose.service": "agent-ui"}
+        self.fake.add_container(UI, older)
+        for command, name in ((uis.stop, ""), (uis.stop, "pi-web"), (uis.logs, ""), (uis.logs, "pi-web")):
+            with self.subTest(command=command.__name__, name=name):
+                with self.assertRaisesRegex(TokenCrateError, f"older TokenCrate version are running: {UI}; .* down$"):
+                    command(self.engine, name)
+        self.assertEqual(self.fake.containers()[UI]["State"]["Status"], "running")
+
+    def test_stop_removes_one_ui_or_all_of_them_with_everything_they_own(self) -> None:
+        for name in ("pi-web", "custom", "third"):
+            self.fake.add_ui(name, "1")
+            labels = {PROJECT_LABEL: "tokencrate", SESSION_LABEL: f"ui-{name}", UI_LABEL: name}
+            self.fake.add_container(f"tokencrate-proxy-ui-{name}", {**labels, ROLE_LABEL: "proxy"})
+            self.fake.add_volume(f"tokencrate-ui-{name}-in", labels)
+        # The UI container of the third is gone; its helpers count.
+        self.fake.end("tokencrate-ui-third")
+        self.engine.command("rm", "tokencrate-ui-third")
+        # Of a fourth, a failed end left a volume.
+        self.fake.add_volume("tokencrate-ui-fourth-in", {**labels, SESSION_LABEL: "ui-fourth", UI_LABEL: "fourth"})
+        with self.assertRaisesRegex(TokenCrateError, "^no UI container found: absent$"):
+            uis.stop(self.engine, "absent")
+        self.assertEqual(self.output(uis.stop, "pi-web"), "Stopped UI pi-web\n")
+        left = {label(item, UI_LABEL) for item in (*self.fake.containers().values(), *self.fake.volumes().values())}
+        self.assertEqual(left - {""}, {"custom", "third", "fourth"})
+        self.assertEqual(self.output(uis.stop), "Stopped UI custom\nStopped UI fourth\nStopped UI third\n")
+        self.assertEqual((set(self.fake.containers()), set(self.fake.volumes())), (MODEL, {"tokencrate-model"}))
+        self.assertEqual(self.output(uis.stop), "no browser UIs are running\n")
+
+    def test_logs_are_the_ui_containers_and_need_a_name_only_among_several(self) -> None:
+        with self.assertRaisesRegex(TokenCrateError, "^no UI container found$"):
+            uis.logs(self.engine)
+        self.fake.add_ui("pi-web", "1")
+
+        def followed(name: str = "") -> list[str]:
+            self.fake.forget_calls()
+            uis.logs(self.engine, name)
+            return self.fake.calls("logs")
+
+        self.assertEqual(followed(), [["logs", "--follow", f"id-{UI}"]])
+        self.fake.add_ui("custom", "2")
+        with self.assertRaisesRegex(TokenCrateError, "^several UIs are present; name one: "):
+            uis.logs(self.engine)
+        self.assertEqual(followed("custom"), [["logs", "--follow", "id-tokencrate-ui-custom"]])
+        with self.assertRaisesRegex(TokenCrateError, "^no UI container found: absent$"):
+            uis.logs(self.engine, "absent")

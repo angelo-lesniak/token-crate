@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -17,11 +15,8 @@ LAUNCHER = SOURCE_ROOT / "config/uis/pi-web/tokencrate-ui-pi-web"
 PACKAGE = "opt/tokencrate/uis/pi-web/node_modules/@agegr/pi-web"
 NEXT_DIR = "run/tokencrate/pi-web-next"
 STATE = "pi-web-session-state.json"
-PUBLISHED = {
-    "previewModeId": "0" * 32,
-    "previewModeSigningKey": "1" * 64,
-    "previewModeEncryptionKey": "2" * 64,
-}
+# The files of the build output that hold pi-web's preview-mode secrets.
+SECRETS = ("prerender-manifest.json", "server/preview-props.json")
 
 
 @unittest.skipUnless(shutil.which("node"), "node is required to run the launcher's startup steps")
@@ -44,16 +39,15 @@ class UiLauncherTests(unittest.TestCase):
         (image / "BUILD_ID").write_text("build")
         (image / ".hidden").write_text("hidden")
         (image / "server/app/page.js").write_text("// page")
-        (image / "prerender-manifest.json").write_text(json.dumps({"version": 4, "preview": PUBLISHED}))
-        (image / "server/preview-props.json").write_text(json.dumps(PUBLISHED))
+        for name in SECRETS:
+            (image / name).write_text("published")
 
     def start(self, then: str = "") -> subprocess.CompletedProcess:
-        """Everything the launcher runs before it reads the container's
-        interfaces, and so before the server or any network request, executed
-        by bash with the container paths below a temporary root; `then` runs
-        after it in the same shell."""
+        """Everything the launcher runs before the server, executed by bash
+        with the container paths below a temporary root; `then` runs after
+        it in the same shell."""
         source = LAUNCHER.read_text()
-        boundary = "address=$(ui_address)"
+        boundary = "pi-web --hostname"
         self.assertIn(boundary, source)
         return subprocess.run(
             ["bash", "-c", source.split(boundary, 1)[0] + then],
@@ -69,32 +63,22 @@ class UiLauncherTests(unittest.TestCase):
             check=False,
         )
 
-    def preview(self) -> tuple[dict, dict]:
-        live = self.prefix / NEXT_DIR
-        for name in ("prerender-manifest.json", "server/preview-props.json"):
-            self.assertFalse((live / name).is_symlink(), name)
-        manifest = json.loads((live / "prerender-manifest.json").read_text())
-        return manifest, json.loads((live / "server/preview-props.json").read_text())
-
-    def test_the_build_output_is_linked_with_fresh_preview_secrets(self) -> None:
-        result = self.start()
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_the_build_output_is_linked_into_directories_pi_web_can_write(self) -> None:
         live, image = self.prefix / NEXT_DIR, self.prefix / PACKAGE / ".next-image"
-        for name in ("BUILD_ID", ".hidden", "static", "server/app"):
-            self.assertEqual((live / name).resolve(), (image / name).resolve(), name)
-        self.assertTrue((live / "server").is_dir() and not (live / "server").is_symlink())
-        manifest, props = self.preview()
-        self.assertEqual(manifest["version"], 4)
-        self.assertEqual(manifest["preview"], props)
-        self.assertEqual(props.keys(), PUBLISHED.keys())
-        for key, value in props.items():
-            self.assertNotEqual(value, PUBLISHED[key], key)
-            self.assertEqual(len(value), len(PUBLISHED[key]), key)
-        # The image's files are left as they are, and every start draws new secrets.
-        self.assertEqual(json.loads((image / "server/preview-props.json").read_text()), PUBLISHED)
-        result = self.start()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotEqual(self.preview()[1], props)
+        for start in ("first", "second"):
+            with self.subTest(start=start):
+                result = self.start()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for name in ("BUILD_ID", ".hidden", "static", "server/app", *SECRETS):
+                    self.assertTrue((live / name).is_symlink(), name)
+                    self.assertEqual((live / name).resolve(), (image / name).resolve(), name)
+                self.assertTrue((live / "server").is_dir() and not (live / "server").is_symlink())
+                # pi-web replaces the files that hold its secrets by a rename,
+                # which leaves the image's own; the next start links them again.
+                for name in SECRETS:
+                    (live / f"{name}.tmp").write_text("fresh")
+                    (live / f"{name}.tmp").rename(live / name)
+                    self.assertEqual((image / name).read_text(), "published", name)
 
     def test_the_sidebar_state_is_restored_and_saved(self) -> None:
         retained, live = self.home / ".pi-web" / STATE, self.home / ".pi/agent" / STATE
@@ -166,19 +150,9 @@ class UiLauncherTests(unittest.TestCase):
                     link.unlink()
                     target.unlink(missing_ok=True)
 
-    def test_the_server_binds_the_ui_network_address_only(self) -> None:
-        # The server listens on the one address the discovery prints, never
-        # on every interface: with --egress or --cloud the container has a
-        # second interface, on the default network, which the forwarder's
-        # Host check does not cover.
+    def test_the_server_listens_on_loopback_alone(self) -> None:
+        # The forwarder checks where a request comes from; a server on
+        # another address would be reachable around it.
         source = LAUNCHER.read_text()
-        match = re.search(r"^ui_address\(\) \{\n.*?^\}\n", source, re.DOTALL | re.MULTILINE)
-        self.assertIsNotNone(match, "the launcher must define ui_address")
-        # Loopback appears only as the discovery's answer for a container
-        # with no network at all; no bind or health check names it.
         self.assertNotIn("0.0.0.0", source)
-        self.assertNotIn("127.0.0.1", source.replace(match.group(0), ""))
-        self.assertIn('console.log("127.0.0.1")', match.group(0))
-        self.assertIn("/proc/net/route", match.group(0))
-        self.assertLess(source.index("address=$(ui_address)"), source.index("listens on $address:$PORT"))
-        self.assertIn('pi-web --hostname "$address" --port "$PORT" --no-open &\n', source)
+        self.assertIn('pi-web --hostname 127.0.0.1 --port "$PORT" --no-open &\n', source)

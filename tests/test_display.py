@@ -5,10 +5,11 @@ from __future__ import annotations
 import unittest
 
 from tokencrate import TokenCrateError, display
+from tokencrate.containers import ROLE_LABEL
 
 
-def container(name: str, service: str) -> dict:
-    return {"Name": f"/{name}", "Config": {"Labels": {"com.docker.compose.service": service}}}
+def container(name: str, role: str) -> dict:
+    return {"Name": f"/{name}", "Config": {"Labels": {ROLE_LABEL: role}}}
 
 
 class FakeEngine:
@@ -23,11 +24,11 @@ class FakeEngine:
 class DisplayViewTests(unittest.TestCase):
     def test_only_agent_sessions_and_ui_containers_are_candidates(self) -> None:
         engine = FakeEngine(
-            container("tokencrate-ui-pi-web", "agent-ui"),
+            container("tokencrate-ui-pi-web", "ui"),
             container("tokencrate-ui-forward-pi-web", "ui-forward"),
-            container("tokencrate-llama-1", "llama"),
-            container("tokencrate-agent-0a1b2c3d4e5f", "agent-pi"),
-            container("tokencrate-agent-omp", "agent-omp"),
+            container("tokencrate-llama", "llama"),
+            container("tokencrate-agent-0a1b2c3d4e5f", "agent"),
+            container("tokencrate-proxy-agent-0a1b2c3d4e5f", "proxy"),
         )
         self.assertEqual(display.agent_containers(engine), ["tokencrate-agent-0a1b2c3d4e5f", "tokencrate-ui-pi-web"])
 

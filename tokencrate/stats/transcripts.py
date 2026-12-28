@@ -4,8 +4,8 @@
 LLM_AGENTS_DIR (the same paths `agenthome.PERSISTENT_DIRECTORIES` binds
 into the containers) and reads usage numbers and metadata from every
 transcript entry: token counts, provider and model names, stop reasons,
-tool names and error flags, and the per-message timings oh-my-pi writes
-and pi writes with the `metrics` feature. Message content, session
+tool names and error flags, and the per-message timings pi writes with
+the `metrics` feature. Message content, session
 names, and working-directory paths stay out of the records. Transcripts
 are agent output, so the reader stays defensive: a file is checked
 through the descriptor it is then read from, and only a regular file
@@ -13,7 +13,10 @@ below the agents directory is read (an agent writes its retained
 directories and could put a link or a pipe in place of a transcript), one
 line at a time and up to LINE_LIMIT characters, and an unreadable file or
 undecodable line is skipped, as a running agent may end a transcript
-mid-line.
+mid-line. pi's `/fork` and `/clone` copy a session's entries into the new
+session's file with their ids and timestamps, so an entry already read
+from another file is not counted again; a session is read before its
+children, which may start with a copy of it.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import math
 import os
 import re
 import stat
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -39,7 +43,7 @@ TOKEN_LIMIT = 2**53
 # An entry's ISO timestamp is at most this long before it is parsed, so a
 # hostile string never reaches the parser (whose error names the input).
 TIMESTAMP_LIMIT = 40
-# A thinking level as pi and oh-my-pi spell them (off, low, xhigh ...).
+# A thinking level as pi spells it (off, low, xhigh ...).
 LEVEL_RE = re.compile(r"[a-z]{1,16}")
 # `--since`: a duration back from now, or an ISO date or date-time.
 DURATION_RE = re.compile(r"([1-9][0-9]{0,5})([mhdw])")
@@ -92,16 +96,29 @@ class Session:
         return first.input + first.cache_read + first.cache_write
 
 
+def printable(value: object) -> str:
+    """`value` on one line: control, format, and surrogate characters, which
+    could steer a terminal or fail to encode, become spaces."""
+    text = "".join(" " if unicodedata.category(character)[0] == "C" else character for character in str(value))
+    return " ".join(text.split())
+
+
 def sessions_directory(agent: str) -> str:
     """The one retained home path that holds transcripts (`.../sessions`)."""
     return next(path for path in PERSISTENT_DIRECTORIES[agent] if path.endswith("/sessions"))
+
+
+def order(path: Path) -> tuple[str, ...]:
+    """A session before its children: pi-subagents writes them below a
+    directory named like the session's own file, without `.jsonl`."""
+    return (*path.parts[:-1], path.name.removesuffix(".jsonl"))
 
 
 def transcript_files(agents_dir: Path, agent: str) -> list[Path]:
     """Every transcript path below the retained sessions directories of
     `agent`, one directory per project home below `agents_dir/<agent>`;
     `open_transcript` decides what each one is when it is read."""
-    return sorted((agents_dir / agent).glob(f"*/{sessions_directory(agent)}/**/*.jsonl"))
+    return sorted((agents_dir / agent).glob(f"*/{sessions_directory(agent)}/**/*.jsonl"), key=order)
 
 
 def open_transcript(path: Path, root: Path):
@@ -202,34 +219,42 @@ def level_name(value: object) -> str:
     return value if isinstance(value, str) and LEVEL_RE.fullmatch(value) else "?"
 
 
-def read_session(path: Path, agent: str, root: Path) -> Session | None:
+def read_session(path: Path, agent: str, root: Path, seen: set[tuple[str, str]]) -> Session | None:
     """The usage records of one transcript; None for a file without an
-    assistant message (opened and abandoned, or not a transcript at all)
-    and for anything `open_transcript` refuses."""
+    assistant message of its own (opened and abandoned, a copy that never
+    went on, or not a transcript at all) and for anything `open_transcript`
+    refuses."""
     result = Session(agent)
     try:
         with open_transcript(path, root) as handle:
             for line in iter(lambda: handle.readline(LINE_LIMIT), ""):
-                read_line(line, result)
+                read_line(line, result, seen)
     except OSError:
         return None
     return result if result.requests else None
 
 
-def read_line(line: str, result: Session) -> None:
-    """One transcript entry into the session's counts; anything that is not
-    a well-formed entry of a known kind is ignored."""
+def read_line(line: str, result: Session, seen: set[tuple[str, str]]) -> None:
+    """One transcript entry into the session's counts, unless `seen` holds
+    its id and timestamp; anything that is not a well-formed entry of a
+    known kind is ignored."""
     try:
         entry = json.loads(line)
     except (ValueError, RecursionError):  # malformed JSON, an integer past the digit limit, or nesting past the stack
         return
     if not isinstance(entry, dict):
         return
-    if entry.get("type") == "compaction":
-        result.compaction_tokens.append(integer(entry.get("tokensBefore")))
-        return
+    # A copied level still applies to the requests after the copy.
     if entry.get("type") == "thinking_level_change":
         result.level = level_name(entry.get("thinkingLevel"))
+        return
+    key = (entry.get("id"), entry.get("timestamp"))
+    if all(isinstance(part, str) for part in key):
+        if key in seen:
+            return
+        seen.add(key)
+    if entry.get("type") == "compaction":
+        result.compaction_tokens.append(integer(entry.get("tokensBefore")))
         return
     message = entry.get("message") if entry.get("type") == "message" else None
     if not isinstance(message, dict):
@@ -252,43 +277,34 @@ def read_line(line: str, result: Session) -> None:
 
 @dataclass(frozen=True)
 class Filter:
-    """What `--since` and `--agent` keep: sessions of one agent, and sessions
-    whose last message is at or after the cutoff (a session counts whole)."""
+    """What `--since` keeps: sessions whose last message is at or after the
+    cutoff (a session counts whole)."""
 
     since: datetime | None = None
-    agent: str = ""
 
     def keeps(self, session: Session) -> bool:
-        if self.agent and session.agent != self.agent:
-            return False
         if self.since is not None:
             return session.last_at is not None and session.last_at >= self.since.timestamp()
         return True
 
     def describe(self) -> str:
-        parts = []
-        if self.agent:
-            parts.append(f"agent {self.agent}")
-        if self.since is not None:
-            parts.append(f"since {self.since.isoformat(timespec='seconds')}")
-        return ", ".join(parts)
+        return f"since {self.since.isoformat(timespec='seconds')}" if self.since is not None else ""
 
 
 def read_sessions(agents_dir: Path, selection: Filter | None = None) -> list[Session]:
     selection = selection or Filter()
     found = False
     sessions = []
+    seen: set[tuple[str, str]] = set()
     root = Path(os.path.realpath(agents_dir))
     for agent in AGENTS:
         for path in transcript_files(agents_dir, agent):
-            if session := read_session(path, agent, root):
+            if session := read_session(path, agent, root, seen):
                 found = True
                 if selection.keeps(session):
                     sessions.append(session)
     if not sessions:
         if found:
             raise TokenCrateError(f"no agent transcripts match {selection.describe()} below {agents_dir}")
-        raise TokenCrateError(
-            f"no agent transcripts below {agents_dir}; they are retained once an agent session answered"
-        )
+        raise TokenCrateError(f"no agent transcripts below {agents_dir}; they are saved once a session answered")
     return sessions

@@ -47,7 +47,6 @@ HOST_RE = re.compile(
 )
 REPOSITORY_PATH_RE = re.compile(r"^/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?:\.git)?$")
 LICENSE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$")
-FRONTMATTER_NAME_RE = re.compile(r"^name:\s*['\"]?([^'\"\s]+)['\"]?\s*$", re.MULTILINE)
 # The source of the private skills; no manifest may take its name.
 LOCAL = "local"
 RESERVED = (LOCAL, "all")
@@ -95,7 +94,7 @@ class SkillSet:
 def load_allowed_hosts(path: Path) -> set[str]:
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as error:
+    except (OSError, UnicodeDecodeError) as error:
         raise TokenCrateError(f"could not read allowed Git hosts: {error}") from error
     hosts = {line.strip().lower() for line in lines if line.strip() and not line.lstrip().startswith("#")}
     if not hosts or any(not HOST_RE.fullmatch(host) for host in hosts):
@@ -240,8 +239,33 @@ def local_skills(local_dir: Path) -> list[str]:
 # --- Git ---------------------------------------------------------------------
 
 
+# What `git rev-parse --local-env-vars` lists: the variables that tie a call to
+# a repository. Git sets GIT_DIR for aliases and hooks, and some shells export
+# it; with it, the calls below would act on the user's own repository.
+GIT_LOCAL_VARIABLES = frozenset(
+    (
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_DIR",
+        "GIT_GRAFT_FILE",
+        "GIT_IMPLICIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_INTERNAL_SUPER_PREFIX",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
+        "GIT_WORK_TREE",
+    )
+)
+
+
 def git_environment() -> dict[str, str]:
-    environment = os.environ.copy()
+    environment = {name: value for name, value in os.environ.items() if name not in GIT_LOCAL_VARIABLES}
     environment.update(
         {
             "GIT_ASKPASS": "/bin/false",
@@ -338,16 +362,18 @@ def validate_skill_document(root: Path, expected_name: str) -> None:
     skill_file = root / "SKILL.md"
     if not skill_file.is_file():
         raise TokenCrateError(f"skill {expected_name} has no SKILL.md")
-    text = skill_file.read_text(encoding="utf-8", errors="replace")
-    if not text.startswith("---"):
+    # Line by line, as link_skill in services/agents/entrypoint.sh reads it.
+    lines = [line.removesuffix("\r") for line in skill_file.read_text(encoding="utf-8", errors="replace").split("\n")]
+    closing = next((index for index, line in enumerate(lines) if index and line.rstrip() == "---"), 0)
+    if lines[0] != "---":
         raise TokenCrateError(f"skill {expected_name}: SKILL.md must start with YAML frontmatter")
-    frontmatter = text.split("---", 2)
-    if len(frontmatter) < 3:
+    if not closing:
         raise TokenCrateError(f"skill {expected_name}: SKILL.md frontmatter is not closed")
-    match = FRONTMATTER_NAME_RE.search(frontmatter[1])
-    if match is None or match.group(1) != expected_name:
+    frontmatter = lines[1:closing]
+    declared = next((line.removeprefix("name:").strip() for line in frontmatter if line.startswith("name:")), "")
+    if re.sub(r"^['\"]|['\"]$", "", declared) != expected_name:
         raise TokenCrateError(f"skill {expected_name}: SKILL.md frontmatter name must equal the directory name")
-    if "description:" not in frontmatter[1]:
+    if not any("description:" in line for line in frontmatter):
         raise TokenCrateError(f"skill {expected_name}: SKILL.md frontmatter needs a description")
 
 
@@ -561,11 +587,15 @@ def installed_state(destination: Path, skill: Skill) -> str:
         return "missing"
     if not destination.is_dir():
         return "conflict (not a directory)"
-    if not any(destination.iterdir()):
-        # An empty directory holds nothing to keep: a fetch fills it.
-        return "missing"
     try:
+        if not any(destination.iterdir()):
+            # An empty directory holds nothing to keep: a fetch fills it.
+            return "missing"
         digest = tree_digest(destination)
+    except FileNotFoundError:
+        # A fetch in another process swaps the skill right now; `ensure`
+        # looks again under the lock.
+        return "missing"
     except TokenCrateError:
         return "conflict (unsafe entries)"
     if digest != skill.sha256:

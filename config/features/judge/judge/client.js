@@ -1,22 +1,19 @@
 // The client of the judge service (llama.cpp's /v1/systemone). The judge
 // answers one request at a time, so this sends one at a time too. Advice is
-// optional: a name that does not resolve means no judge, and it is not asked
-// again in this process. A refused or dropped connection, a timeout, or an
-// HTTP error skips that check only, so a judge that restarts is asked again
-// once it is back; three such failures with no answer in between count as no
-// judge, so an absent or hung one costs three attempts and not one per check.
-// Before every question, /v1/models must name kev-4b: an address on the
-// default network can pass to another container when the judge is
-// recreated, and a server that answers with other models is not the judge
-// and is not asked again; one still loading (503) is asked at the next check.
+// optional: a refused or dropped connection, a timeout, or an HTTP error
+// skips that check only, so a judge that restarts is asked again once it is
+// back; after three such failures with no answer in between it is not asked
+// again in this process, so an absent or hung one costs three attempts and
+// not one per check. HTTP 400 is no such failure: the judge works, and that
+// question is too long for it. Before every question, /v1/models must name
+// MODEL: a server that answers with other models is not the judge and is not
+// asked again; one still loading (503) is asked at the next check.
 // The first failure, and giving up after three, are recorded once each as a
 // `judge` entry in the session file, which the model never reads; `onOff`
 // hears why the judge is not asked again. `timeoutMs` bounds each request.
 
-// The judge service's --alias (compose.yaml).
-const MODEL = "kev-4b";
-// Name lookups that fail: the judge service is off.
-const NO_JUDGE = new Set(["ENOTFOUND", "EAI_AGAIN"]);
+// The judge service's --alias (tokencrate/services.py).
+const MODEL = "nemotron-3.5-decision-8b";
 const MAX_FAILURES = 3;
 
 export class Judge {
@@ -56,7 +53,7 @@ export class Judge {
       );
       if (!response.ok) {
         this.#record(`HTTP ${response.status}: ${(await response.text()).slice(0, 300)}`);
-        this.#failed();
+        if (response.status !== 400) this.#failed();
         return undefined;
       }
       const answers = (await response.json())?.answers;
@@ -66,8 +63,7 @@ export class Judge {
       // An abort is the user's, not the judge's.
       if (error.name === "AbortError") return undefined;
       this.#record(`${error.name}: ${error.cause?.code ?? error.message}`);
-      if (NO_JUDGE.has(error.cause?.code)) this.#stop("no judge service");
-      else this.#failed();
+      this.#failed();
       return undefined;
     } finally {
       this.#pending--;

@@ -1,0 +1,38 @@
+run
+--label 'io.tokencrate.spec=<SPEC>'
+--name tokencrate-proxy-agent-x
+--init
+--read-only
+--cap-drop ALL
+--security-opt no-new-privileges
+--security-opt label=disable
+--user 1001:1002
+--pull never
+--restart no
+--pids-limit 64
+--network crate_out
+--sysctl net.ipv4.ip_forward=0
+--tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
+--volume crate-agent-x-proxy:/run/tc/proxy:rw
+--mount 'type=bind,source=<ROOT>/services/egress,target=/etc/tokencrate/egress,readonly'
+--mount 'type=bind,source=<ROOT>/build/sessions/tokencrate/agent-x,target=/etc/tokencrate/egress-session,readonly'
+--mount type=bind,source=/agents/egress/project-x/agent-x.jsonl,target=/var/log/tokencrate/egress.jsonl
+--mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
+--env http_proxy=
+--env HTTP_PROXY=
+--env https_proxy=
+--env HTTPS_PROXY=
+--env ftp_proxy=
+--env FTP_PROXY=
+--env all_proxy=
+--env ALL_PROXY=
+--env no_proxy=
+--env NO_PROXY=
+--env HOME=/tmp
+--label io.tokencrate.session=agent-x
+--label io.tokencrate.wrapper=7:1
+--label io.tokencrate.project=crate
+--label io.tokencrate.role=proxy
+--entrypoint /bin/bash
+tokencrate/session-proxy:nodenode-tag
+/etc/tokencrate/egress/proxy-start.sh out:/run/tc/proxy/proxy.sock=3128

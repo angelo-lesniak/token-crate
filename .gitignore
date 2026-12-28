@@ -1,5 +1,6 @@
 .env
 cloud-keys.env
+git-tokens.env
 CLAUDE.local.md
 .idea/
 .vscode/

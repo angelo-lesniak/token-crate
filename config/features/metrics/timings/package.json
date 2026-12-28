@@ -2,7 +2,7 @@
   "name": "tokencrate-timings",
   "private": true,
   "type": "module",
-  "description": "Records each request's time to first token and duration on the assistant message, in the fields oh-my-pi writes, so the stats command reads both agents alike.",
+  "description": "Records each request's time to first token and duration on the assistant message, where the stats command reads them.",
   "pi": {
     "extensions": ["./index.js"]
   }

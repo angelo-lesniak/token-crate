@@ -1,35 +1,28 @@
 """Local settings: `.env`, the shell environment, the storage paths, and the
 pins in `pins.env`.
 
-Precedence is the same for the wrapper and for Compose: a shell environment
-variable overrides `.env` for one command, and `.env` overrides the defaults
-in `.env.example`, which is the defaults layer itself (a deleted line
-changes nothing). Every key the example file sets is exported to Compose
-with its effective value, so Compose never applies a fallback of its own; a
-`.env` key the example does not list is reported and not exported. The
-pins in `pins.env` cannot be overridden: every pin key is removed from the
-environment handed to a subprocess so Compose reads the file's value. The
+A shell environment variable overrides `.env` for one command, and `.env`
+overrides the defaults in `.env.example`, which is the defaults layer itself
+(a deleted line changes nothing). A `.env` key the example does not list is
+reported and ignored. The pins in `pins.env` cannot be overridden. The
 Hugging Face token is moved out of the settings, this process's environment
 and the environment of every subprocess into `Settings.hf_token`, which the
 downloader reads. Provider keys are not settings at all: they live in the
-file `LLM_CLOUD_KEYS_FILE` names, which the wrapper never reads (`agents`).
-The container identity (`HOST_UID`, `HOST_GID`) is the calling user, never
-a setting. `.env` and the keys file are the two files that may hold a
-credential; `require_private` is the one check that each is the calling
-user's and readable by that user alone, and `Settings.storage` the one
-list of the host paths the wrapper owns or mounts with the rules that
-apply to each.
+file `LLM_CLOUD_KEYS_FILE` names, and Git tokens in the file
+`LLM_GIT_TOKENS_FILE` names; a session gets a copy of only its lines of
+each (`keyfiles`).
+`Settings.storage` is the one list of the host paths the
+wrapper owns or mounts with the rules that apply to each.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import PROJECT_ROOT, TokenCrateError, warn
+from . import TokenCrateError, warn
 from .names import SHA256_RE
 
 # The model downloader's token: read into `Settings.hf_token`, never a
@@ -40,46 +33,61 @@ TOKEN_KEY = "HF_TOKEN"
 # Host paths, resolved from the repository root when relative and to their
 # real path always, so the mounts below them and the symbolic-link checks
 # above them see one spelling of a directory.
-PATH_KEYS = ("LLM_WEIGHTS_DIR", "LLM_AGENTS_DIR", "LLM_SKILLS_DIR", "LLM_LOCAL_SKILLS_DIR", "LLM_CLOUD_KEYS_FILE")
-# The switches the wrapper itself reads (Compose reads the rest as text):
-# a misspelling must not silently mean false.
-BOOLEAN_KEYS = ("LLM_MODEL_SERVER", "LLM_DASHBOARD", "LLM_MEMORY_SERVER", "LLM_JUDGE_SERVER")
+PATH_KEYS = (
+    "LLM_WEIGHTS_DIR",
+    "LLM_AGENTS_DIR",
+    "LLM_SKILLS_DIR",
+    "LLM_LOCAL_SKILLS_DIR",
+    "LLM_CLOUD_KEYS_FILE",
+    "LLM_GIT_TOKENS_FILE",
+)
+# What must not be empty: a path would name the checkout itself, and a start
+# would go without the limit, or stop at an engine error that names no setting.
+REQUIRED_KEYS = (*PATH_KEYS, "GPU_DEVICE", "LLM_TMPFS_SIZE", "LLM_AGENT_TMPFS_SIZE", "LLM_AGENT_MEMORY_LIMIT")
+# The switches: a misspelling must not silently mean false.
+BOOLEAN_KEYS = ("LLM_MODEL_SERVER", "LLM_DASHBOARD", "LLM_JUDGE_SERVER")
 # The services that read the local model, so LLM_MODEL_SERVER=false refuses them.
-MODEL_CLIENT_KEYS = ("LLM_JUDGE_SERVER", "LLM_MEMORY_SERVER", "LLM_DASHBOARD")
+MODEL_CLIENT_KEYS = ("LLM_JUDGE_SERVER", "LLM_DASHBOARD")
 # Appended where a host without a usable model server first fails.
-CLOUD_ONLY_HINT = "to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud"
+CLOUD_ONLY_HINT = (
+    "to run pi on cloud models only, set LLM_MODEL_SERVER=false in .env and start it with --cloud and the "
+    "provider's allowlist (--cloud anthropic)"
+)
 BOOLEAN_WORDS = {"1": True, "true": True, "yes": True, "on": True} | dict.fromkeys(("0", "false", "no", "off"), False)
 # The devices a model service runs on, and the AMD backends.
 DEVICES = ("nvidia", "amd", "cpu")
 CHOICE_KEYS = {"LLM_DEVICE": DEVICES, "LLM_JUDGE_DEVICE": DEVICES, "LLM_AMD_BACKEND": ("auto", "vulkan", "rocm")}
 # Removed settings, refused with what replaced them rather than ignored.
 REPLACED_KEYS = {"LLM_GPU": "LLM_GPU was replaced by LLM_DEVICE (LLM_GPU=false is LLM_DEVICE=cpu)"}
-# What podman-compose keeps of a project name (Docker Compose's rule is the
-# same); anything else would silently name another project's containers.
+# Settings of an older version that a `.env` may still hold, with what does
+# their job now; ignored, so that such a checkout still starts.
+REMOVED_KEYS = {
+    "LLM_DASHBOARD_PORT": "stats --serve shows the dashboard, on the port of its --port",
+    "LLM_MEMORY_SERVER": "the memory feature needs no server: agent pi --memory project",
+}
+# The project name is part of container, volume, and network names.
 PROJECT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 ENV_LINE_RE = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 # A pin line as written: no prefix, an upper-case key, nothing trimmed.
 PIN_LINE_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
 # A setting `.env.example` documents, commented out or not.
 DOCUMENTED_KEY_RE = re.compile(r"^#?\s*([A-Za-z_][A-Za-z0-9_]*)=")
-# The published address is fixed in compose.yaml; nothing can widen it.
+# The published address (containers.run_arguments); no setting widens it.
 SERVICE_HOST = "127.0.0.1"
-# A port as Compose publishes it and the forwarder's allowed hosts spell it:
-# no leading zero, so the value is used as written and never normalised.
+# A port as the engine's port table and the forwarder's allowed hosts spell
+# it: no leading zero, so the value is used as written and never normalised.
 PORT_RE = re.compile(r"^[1-9][0-9]{0,4}$")
 
 # pins.env is self-describing by its key names: `<NAME>_TAG` is an image tag
 # and pairs with `<NAME>_DIGEST`, the bare sha256 hex of the manifest list the
-# tag points at (the Dockerfiles and compose.yaml add the `@sha256:` prefix),
+# tag points at (the Dockerfiles add the `@sha256:` prefix),
 # because a tag can be moved and the digest is what the build pulls;
 # `<NAME>_VERSION` is a package version; CUDA_MIN_DRIVER_MAJOR is the driver
 # major `doctor` checks. Every key exactly once, a plain value without quotes
-# or whitespace, and no other key shape. Compose reads the file itself through
-# --env-file and interpolates every image from it; the wrapper reads it for
-# the keys below and for `pins check`.
+# or whitespace, and no other key shape.
 PIN_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*_(TAG|DIGEST|VERSION)$")
-# The llama.cpp server image of each backend (engine.DEVICE_BACKENDS and
-# devices.amd_backend name the backends).
+# The llama.cpp server image of each backend (devices.model_device
+# chooses one).
 LLAMA_TAG_KEYS = {
     "cuda": "LLAMA_CPP_CUDA_TAG",
     "vulkan": "LLAMA_CPP_VULKAN_TAG",
@@ -104,16 +112,6 @@ def is_true(value: str, key: str) -> bool:
         raise TokenCrateError(f"{key} must be one of 1/true/yes/on or 0/false/no/off, not {value!r}") from None
 
 
-def require_private(path: Path, info: os.stat_result) -> None:
-    """A file that may hold a credential (`.env`, the cloud keys file) is
-    the calling user's and readable by that user alone (SECURITY.md);
-    `info` is its `os.stat`."""
-    if info.st_uid != os.getuid():
-        raise TokenCrateError(f"{path} must be owned by your user (uid {os.getuid()}), since it may hold credentials")
-    if stat.S_IMODE(info.st_mode) & 0o077:
-        raise TokenCrateError(f"{path} must be readable by your user only; run: chmod 600 {path}")
-
-
 def parse_env_file(path: Path, *, plain: bool = False) -> dict[str, str]:
     """Read `KEY=VALUE` lines, each key once. Comment lines start with `#`;
     a value may be wrapped in matching single or double quotes; nothing is
@@ -121,7 +119,11 @@ def parse_env_file(path: Path, *, plain: bool = False) -> dict[str, str]:
     pins file), keys are upper case and a value is a bare token: no quotes,
     no whitespace."""
     values: dict[str, str] = {}
-    for number, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), start=1):
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise TokenCrateError(f"{path} is not UTF-8 text") from None
+    for number, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
@@ -153,8 +155,7 @@ def parse_env_file(path: Path, *, plain: bool = False) -> dict[str, str]:
 
 def documented_keys(example: Path) -> set[str]:
     """Every key `.env.example` lists, commented out or not, so a key that
-    neither the wrapper nor the Compose files read can be reported instead
-    of silently doing nothing."""
+    nothing reads can be reported instead of silently doing nothing."""
     lines = example.read_text(encoding="utf-8").splitlines()
     return {match.group(1) for line in lines if (match := DOCUMENTED_KEY_RE.match(line.strip()))}
 
@@ -187,20 +188,6 @@ def load_pins(path: Path) -> dict[str, str]:
     return values
 
 
-def pin_keys(path: Path) -> tuple[str, ...]:
-    """The keys of the `KEY=VALUE` lines of pins.env, as a scan that refuses
-    nothing: `subprocess_env` removes them whatever else the file holds,
-    since a recovery command (`down`, `status`, `logs`) runs without
-    validating the pins."""
-    lines = path.read_text(encoding="utf-8-sig").splitlines()
-    return tuple(match.group(1) for line in lines if (match := PIN_LINE_RE.match(line)))
-
-
-# The shipped pins.env's keys; the contract tests iterate them.
-PIN_KEYS = pin_keys(PROJECT_ROOT / "pins.env")
-DIGEST_KEYS = tuple(key for key in PIN_KEYS if key.endswith("_DIGEST"))
-
-
 def pinned_llama_build(pinned: dict[str, str]) -> int:
     """The llama.cpp build number the llama.cpp image pins name: one build
     for every backend, so a profile measured on one device starts the same
@@ -225,9 +212,9 @@ class HostPath:
     checkout, whose `.env` would otherwise reach every container),
     `writable` by them (what `doctor` checks, read access otherwise),
     `created_by_init`, `refuses_projects` (a project must not contain it
-    or lie inside it), and `refuses_keys` (the cloud keys file must not
-    lie inside it, since containers or image builds read it). `key` is
-    the setting that names it, if one does."""
+    or lie inside it), and `refuses_keys` (the cloud keys and Git
+    tokens files must not lie inside it, since containers or image builds
+    read it). `key` is the setting that names it, if one does."""
 
     label: str
     path: Path
@@ -243,10 +230,7 @@ class HostPath:
 class Settings:
     root: Path
     values: dict[str, str]
-    # The keys `.env.example` sets: what the wrapper defaults and exports.
-    defaults: dict[str, str]
-    # The `.env` keys the example file lists; the others were reported.
-    file_values: dict[str, str]
+    # The environment of every subprocess: this process's, without the token.
     environ: dict[str, str]
     # The token found in the shell environment or `.env`, if any.
     hf_token: str | None
@@ -273,6 +257,10 @@ class Settings:
     @property
     def cloud_keys_file(self) -> Path:
         return Path(self.values["LLM_CLOUD_KEYS_FILE"])
+
+    @property
+    def git_tokens_file(self) -> Path:
+        return Path(self.values["LLM_GIT_TOKENS_FILE"])
 
     @property
     def default_profile(self) -> str:
@@ -306,16 +294,8 @@ class Settings:
         return is_true(self.values["LLM_DASHBOARD"], "LLM_DASHBOARD")
 
     @property
-    def memory_server(self) -> bool:
-        return is_true(self.values["LLM_MEMORY_SERVER"], "LLM_MEMORY_SERVER")
-
-    @property
     def judge_server(self) -> bool:
         return is_true(self.values["LLM_JUDGE_SERVER"], "LLM_JUDGE_SERVER")
-
-    @property
-    def dashboard_port(self) -> str:
-        return validate_port(self.values["LLM_DASHBOARD_PORT"], "LLM_DASHBOARD_PORT")
 
     @property
     def project_name(self) -> str:
@@ -332,6 +312,17 @@ class Settings:
     @property
     def build_dir(self) -> Path:
         return self.root / "build"
+
+    @property
+    def sessions_dir(self) -> Path:
+        """What this project's sessions mount while they run. Another
+        project of the same checkout has its own, which `down` leaves."""
+        return self.build_dir / "sessions" / self.project_name
+
+    @property
+    def metrics_dir(self) -> Path:
+        """The metrics collector's day files (LLM_DASHBOARD=true)."""
+        return Path(os.path.realpath(self.root)) / "data" / "metrics"
 
     @property
     def config_dir(self) -> Path:
@@ -360,31 +351,9 @@ class Settings:
             HostPath("the services directory", root / "services", refuses_keys=True),
             HostPath("the rendered pi images", root / "build" / "agents" / "pi", refuses_keys=True),
             HostPath("the cloud keys file", self.cloud_keys_file, "LLM_CLOUD_KEYS_FILE", refuses_projects=True),
+            HostPath("the Git tokens file", self.git_tokens_file, "LLM_GIT_TOKENS_FILE", refuses_projects=True),
             HostPath("the reports directory", root / "reports", created_by_init=True),
-            HostPath("the dashboard's samples", root / "data" / "dashboard" / "victoria", created_by_init=True),
-            HostPath("the memory server's database", self.agents_dir / "hindsight", created_by_init=True),
         )
-
-    def subprocess_env(self, **extra: str) -> dict[str, str]:
-        """The environment for every subprocess: the documented `.env`
-        values, the shell environment on top, the pins removed (Compose
-        reads pins.env), every key the wrapper defaults with its effective
-        value, and the calling user as the container identity. The token is
-        in none of those (`load` moved it into `hf_token`). Exporting the
-        effective values keeps Compose from applying a default of its own;
-        otherwise an omitted `LLM_SKILL_SETS` line would make the pre-flight
-        resolve the default skill sets while Compose saw another value."""
-        env = dict(self.file_values)
-        env.update(self.environ)
-        for key in PIN_KEYS:
-            env.pop(key, None)
-        for key in self.defaults:
-            env[key] = self.values[key]
-        env["TOKENCRATE_ROOT"] = str(self.root)
-        env["HOST_UID"] = str(os.getuid())
-        env["HOST_GID"] = str(os.getgid())
-        env.update(extra)
-        return env
 
 
 def load(root: Path, environ: dict[str, str] | None = None) -> Settings:
@@ -404,12 +373,13 @@ def load(root: Path, environ: dict[str, str] | None = None) -> Settings:
         raise TokenCrateError(f"refusing symbolic link for local settings: {env_file}")
     file_values = {}
     if env_file.is_file():
-        # It may hold the token; `init` creates it with mode 0600.
-        require_private(env_file, os.stat(env_file))
         file_values = parse_env_file(env_file)
     for key, message in REPLACED_KEYS.items():
         if key in file_values or key in environ:
             raise TokenCrateError(message)
+    for key, successor in REMOVED_KEYS.items():
+        if file_values.pop(key, None) is not None:
+            warn(f".env: {key} is no longer a setting ({successor}); delete the line")
     documented = documented_keys(example)
     unknown = sorted(key for key in file_values if key not in documented)
     if unknown:
@@ -431,12 +401,13 @@ def load(root: Path, environ: dict[str, str] | None = None) -> Settings:
             f"{project_name!r}"
         )
     values["COMPOSE_PROJECT_NAME"] = project_name
+    for key in REQUIRED_KEYS:
+        if not values[key]:
+            raise TokenCrateError(f"{key} must not be empty; omit the line to take the default ({defaults[key]})")
     # Relative paths are relative to the repository root, whichever
     # directory the wrapper runs from (for example a project, with `agent`).
     for key in PATH_KEYS:
         value = values[key]
-        if not value:
-            raise TokenCrateError(f"{key} must not be empty; omit the line to take the default ({defaults[key]})")
         values[key] = os.path.realpath(value if value.startswith("/") else root / value.removeprefix("./"))
     for key in BOOLEAN_KEYS:
         is_true(values[key], key)
@@ -452,7 +423,7 @@ def load(root: Path, environ: dict[str, str] | None = None) -> Settings:
             raise TokenCrateError(
                 f"{key} must be one of {', '.join(repr(choice) for choice in choices)}, not {values[key]!r}"
             )
-    settings = Settings(root, values, defaults, file_values, environ, hf_token)
+    settings = Settings(root, values, environ, hf_token)
     # The checkout (with .env) is what the next start trusts; a storage
     # directory that is or contains it would be mounted into every agent
     # container.

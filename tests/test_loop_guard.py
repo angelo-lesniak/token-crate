@@ -275,6 +275,75 @@ const editOf = (oldText, result) => ["edit", { path: "src/a.ts", edits: [{ oldTe
   ]).flat();
 }
 
+// A `roles` worker's long run: each file it edits passes the same check.
+{
+  const s = session();
+  out.budgetPassing = range(120, (n) => [
+    s.turn([["edit", { path: `src/${n}.ts`, edits: [{ oldText: "a", newText: "b" }] }, ok("Replaced")]]),
+    s.turn([["bash", { command: "npx tsc --noEmit" }, ok("(no output)")]]),
+  ]).flat();
+  // An orchestrator's: the same gate passes after each worker.
+  const o = session();
+  out.budgetWorkers = range(120, (n) => [
+    o.turn([["subagent", { agent: "worker", task: `T-${n}` }, ok(`T-${n} done`)]]),
+    o.turn([["bash", { command: "make check" }, ok("passed")]]),
+  ]).flat();
+  // Past the soft cap, an edit made and undone while the check fails alike.
+  const u = session();
+  range(100, (n) => u.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  const change = (from, to) => ["edit", { path: "src/a.ts", edits: [{ oldText: from, newText: to }] }, ok("Replaced")];
+  out.budgetUndo = range(6, (n) => [
+    u.turn([n % 2 ? change("x", "y") : change("y", "x")]),
+    u.turn([["bash", { command: "npm test" }, error("Tests: 2 failed\nCommand exited with code 1")]]),
+  ]).flat();
+  // The same with a check whose failure has the exit status 0, behind a pipe.
+  const v = session();
+  range(100, (n) => v.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  out.budgetPipe = range(14, (n) => [
+    v.turn([n % 2 ? change("x", "y") : change("y", "x")]),
+    v.turn([["bash", { command: "npm test | tail" }, ok("Tests: 2 failed")]]),
+  ]).flat();
+  // The same, but with new work in every round.
+  const y = session();
+  range(100, (n) => y.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  out.budgetToggle = range(10, (n) => [
+    y.turn([change("DEBUG=0", "DEBUG=1")]),
+    y.turn([["bash", { command: "npm test" }, ok("passed")]]),
+    y.turn([change("DEBUG=1", "DEBUG=0")]),
+    y.turn([["edit", { path: `src/${n}.ts`, edits: [{ oldText: "a", newText: "b" }] }, ok("Replaced")]]),
+  ]).flat();
+  // A worker that is resumed for each task.
+  const z = session();
+  range(100, (n) => z.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  out.budgetResume = range(10, (n) => [
+    z.turn([["subagent_resume", { id: "w1", message: `T-${n}` }, ok(`T-${n} done`)]]),
+    z.turn([["bash", { command: "make check" }, ok("passed")]]),
+  ]).flat();
+  // One subagent call that returns the same result each time.
+  const w = session();
+  range(100, (n) => w.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  out.budgetSameWorker = range(8, (n) => [
+    w.turn([["subagent", { agent: "worker", task: "T-1" }, ok("blocked: nothing done")]]),
+    w.turn([["bash", { command: `ls ${n}` }, ok(`${n}`)]]),
+  ]).flat();
+  // An edit that fails forgets nothing.
+  const x = session();
+  range(100, (n) => x.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  out.budgetFailedEdit = range(7, (n) => [
+    x.turn([["edit", { path: `src/${n}.ts`, edits: [{ oldText: "a", newText: "b" }] }, error(`no match ${n}`)]]),
+    x.turn([["bash", { command: "npx tsc --noEmit" }, ok("(no output)")]]),
+  ]).flat();
+  // The user's next prompt forgets the results past the soft cap.
+  const p = session();
+  const check = () => p.turn([["bash", { command: "./check.sh" }, ok("2 failing")]]);
+  const others = (count) => range(count, (n) => p.turn([["bash", { command: `echo ${n}` }, ok(`${n}`)]]));
+  others(100);
+  range(5, (n) => [check(), p.turn([["bash", { command: `ls ${n}` }, ok(`${n}`)]])]);
+  p.input("interactive");
+  others(100);
+  out.budgetNewPrompt = check();
+}
+
 // The user's next prompt starts over; a message an extension sends does not.
 {
   const s = session();
@@ -427,6 +496,7 @@ class LoopGuardTests(unittest.TestCase):
         self.assertEqual(steer["message"]["customType"], "loop-guard")
         self.assertTrue(steer["message"]["display"])
         self.assertIn("Could not find the exact text in src/a.ts", steer["message"]["content"])
+        self.assertIn("not from the user, whose instructions take precedence", steer["message"]["content"])
         self.assertEqual(self.blocked(turns), [9])
         self.assertEqual(self.terminated(turns), [9])
         self.assertEqual(turns[8]["notices"], ["loop guard: edit on src/a.ts failed 8 times in a row; the run stops"])
@@ -482,6 +552,29 @@ class LoopGuardTests(unittest.TestCase):
         progress = self.out["budgetProgress"]
         self.assertEqual(self.noted(progress), [])
         self.assertEqual(self.blocked(progress), [])
+
+    def test_a_check_that_passes_after_each_edit_or_worker_never_ends_the_run(self) -> None:
+        for name in ("budgetPassing", "budgetWorkers"):
+            turns = self.out[name]
+            self.assertEqual(self.noted(turns), [100], f"{name}: the soft cap's note alone")
+            self.assertEqual(self.blocked(turns), [], name)
+            self.assertEqual(self.steered(turns), [], name)
+        for name in ("budgetToggle", "budgetResume"):
+            self.assertEqual((self.noted(self.out[name]), self.blocked(self.out[name])), ([], []), name)
+
+    def test_a_check_that_fails_alike_after_an_edit_and_its_undo_ends_the_run(self) -> None:
+        turns = self.out["budgetUndo"]
+        self.assertEqual(self.noted(turns), [8])
+        self.assertEqual(self.terminated(turns), [12])
+
+    def test_work_that_goes_in_circles_ends_the_run(self) -> None:
+        for name, last in (("budgetPipe", 23), ("budgetSameWorker", 11), ("budgetFailedEdit", 12)):
+            with self.subTest(name):
+                self.assertEqual(self.terminated(self.out[name])[:1], [last])
+
+    def test_the_users_next_prompt_forgets_the_repeats_past_the_soft_cap(self) -> None:
+        turn = self.out["budgetNewPrompt"]
+        self.assertEqual((turn["block"], turn["notes"]), (False, []))
 
     def test_the_users_next_prompt_starts_over(self) -> None:
         self.assertEqual(self.blocked(self.out["afterInput"]), [])

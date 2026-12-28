@@ -15,7 +15,8 @@ from pathlib import Path
 from unittest import mock
 
 from tests.support import shipped
-from tokencrate import PROJECT_ROOT, TokenCrateError, agentmodels, files, models, profiles
+from tokencrate import PROJECT_ROOT, TokenCrateError, agentmodels, files, models, profiles, services
+from tokencrate.models import library
 
 CONFIG = PROJECT_ROOT / "config"
 GPT_OSS_20B_WEIGHTS = "ggml-org/gpt-oss-20b-GGUF/gpt-oss-20b-MXFP4.gguf"
@@ -125,7 +126,8 @@ class ProfileTests(unittest.TestCase):
         check = overrides.pop("check", False)
         arguments.update(overrides)
         configuration = profiles.load(config_dir, pinned_build)
-        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+        # The stand-in files above are outdated by their size.
+        with contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
             if check:
                 rendered = profiles.validate(configuration, default_profile=arguments["default_profile"])
             else:
@@ -168,13 +170,10 @@ class ProfileTests(unittest.TestCase):
         for name in LOADABLE_PROFILES:
             self.assertTrue(records[name].loadable, name)
             self.assertEqual(records[name].missing, [], name)
-            self.assertIn(f"{name}: loadable\n", stdout)
         for name in GATED_PROFILES:
             self.assertEqual((records[name].loadable, records[name].wait), (False, WAITS[name]))
-            self.assertIn(f"{name}: {WAITS[name]}\n", stdout)
-        self.assertIn(
-            f"Rendered {len(LOADABLE_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into {output}.\n", stdout
-        )
+        self.assertEqual(stdout.splitlines()[0], f"Profiles that can load: {', '.join(LOADABLE_PROFILES)}.")
+        self.assertTrue(stdout.splitlines()[1].startswith(f"{len(GATED_PROFILES)} more wait for a download"), stdout)
         self.assertEqual(profiles.rendered_model_ids(output), set(LOADABLE_PROFILES))
         # The MTP variants differ from the 160K profile in a few keys: the f16
         # one in the KV cache type, the uncensored one in the
@@ -210,15 +209,14 @@ class ProfileTests(unittest.TestCase):
         flash = config["qwen3.8-flash-next-q4-128k"]
         self.assertEqual(flash["chat-template-file"], config["qwen3.8-27b-q4-mtp-2x128k"]["chat-template-file"])
         self.assertNotIn("spec-type", flash)
-        # One entry per loadable profile in each agent's list, no per-effort
-        # entries: the agents switch effort per turn.
+        # One entry per loadable profile in pi's list, no per-effort
+        # entries: pi switches effort per turn.
         pi_models = read_json(output / "agents" / "pi" / "models.json")
         self.assertEqual(pi_models["providers"]["tokencrate"]["api"], "openai-completions")
-        omp_models = read_json(output / "agents" / "omp" / "models.yml")
-        self.assertEqual(omp_models["providers"]["tokencrate"]["baseUrl"], "http://llama:8080/v1")
-        for document in (pi_models, omp_models):
-            ids = [model["id"] for model in document["providers"]["tokencrate"]["models"]]
-            self.assertEqual(ids, LOADABLE_PROFILES)
+        self.assertEqual(pi_models["providers"]["tokencrate"]["baseUrl"], f"http://llama:{services.MODEL_PORT}/v1")
+        ids = [model["id"] for model in pi_models["providers"]["tokencrate"]["models"]]
+        self.assertEqual(ids, LOADABLE_PROFILES)
+        self.assertEqual(sorted(path.name for path in (output / "agents").iterdir()), ["pi"])
 
     def test_the_renderer_maps_every_profile_key_to_its_router_option(self):
         # One profile that sets every typed key: its section holds each key's
@@ -274,7 +272,7 @@ class ProfileTests(unittest.TestCase):
         plain = PROFILE_HEAD.replace("qwen3.8-27b-ud-q4-k-xl", "gpt-oss-20b-mxfp4") + (
             'reasoning_effort = "medium"\nreasoning_efforts = ["low", "medium", "high"]\nthinking_toggle = false\n'
         )
-        _, _, output = self.render(self.config_with_cases(think=think, plain=plain))
+        _, _, output = self.render(self.config_with_cases(think=think, plain=plain, switch=PROFILE_HEAD))
         pi_models = read_json(output / "agents" / "pi" / "models.json")
         pi_entries = {model["id"]: model for model in pi_models["providers"]["tokencrate"]["models"]}
         self.assertNotIn("think:low", pi_entries)
@@ -291,29 +289,13 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(
             think_entry["thinkingLevelMap"], {"minimal": None, "high": None, "xhigh": "xhigh", "max": None}
         )
+        # A template with the switch alone still gets it.
+        self.assertEqual(
+            pi_entries["switch"]["compat"]["chatTemplateKwargs"], {"enable_thinking": {"$var": "thinking.enabled"}}
+        )
         plain_entry = pi_entries["plain"]
         self.assertNotIn("enable_thinking", plain_entry["compat"]["chatTemplateKwargs"])
         self.assertEqual(plain_entry["thinkingLevelMap"], {"off": None, "minimal": None, "xhigh": None, "max": None})
-        # oh-my-pi reads models.yml as YAML; the file is JSON text.
-        omp_models = read_json(output / "agents" / "omp" / "models.yml")
-        omp_entries = {model["id"]: model for model in omp_models["providers"]["tokencrate"]["models"]}
-        self.assertNotIn("think:low", omp_entries)
-        self.assertEqual(omp_entries["think"]["compat"]["thinkingFormat"], "qwen-chat-template")
-        self.assertEqual(
-            omp_entries["think"]["thinking"],
-            {"mode": "effort", "efforts": ["low", "medium", "high", "xhigh"], "requiresEffort": False},
-        )
-        self.assertEqual(omp_entries["think"]["compat"]["reasoningDisableMode"], "qwen-template-false")
-        self.assertTrue(omp_entries["think"]["compat"]["qwenTemplateReasoningEffort"])
-        self.assertEqual(
-            omp_entries["think"]["compat"]["reasoningEffortMap"], {"minimal": "low", "high": "xhigh", "max": "xhigh"}
-        )
-        self.assertEqual(omp_entries["plain"]["thinking"], {"mode": "effort", "efforts": ["low", "medium", "high"]})
-        self.assertNotIn("reasoningDisableMode", omp_entries["plain"]["compat"])
-        self.assertNotIn("thinkingFormat", omp_entries["plain"]["compat"])
-        self.assertEqual(
-            omp_entries["plain"]["compat"]["reasoningEffortMap"], {"minimal": "low", "xhigh": "high", "max": "high"}
-        )
 
     def test_require_files_skips_profiles_whose_files_are_missing(self):
         rendered, stdout, output = self.render(models=[GPT_OSS_20B_WEIGHTS])
@@ -324,11 +306,53 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(states["qwen3.8-27b-q4-mtp-2x128k"].loadable)
         self.assertEqual(states["qwen3.8-27b-q4-mtp-2x128k"].missing, [QWEN_Q4_WEIGHTS, QWEN_Q4_PROJECTOR])
         self.assertTrue(states["gpt-oss-20b-2x128k"].loadable)
-        self.assertIn(f"qwen3.8-27b-q4-mtp-2x128k: skipped (missing {QWEN_Q4_WEIGHTS}, {QWEN_Q4_PROJECTOR})", stdout)
-        self.assertIn(f"Rendered {len(GPT_OSS_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into", stdout)
+        waiting = len(SHIPPED_PROFILES) - len(GPT_OSS_PROFILES)
+        self.assertEqual(
+            stdout,
+            f"Profiles that can load: {', '.join(GPT_OSS_PROFILES)}.\n{waiting} more wait for a download of their "
+            "weights or a newer llama.cpp build (bash bin/tokencrate profiles list).\n",
+        )
         self.assertEqual(profiles.rendered_model_ids(output), set(GPT_OSS_PROFILES))
         pi_models = read_json(output / "agents" / "pi" / "models.json")
         self.assertEqual([model["id"] for model in pi_models["providers"]["tokencrate"]["models"]], GPT_OSS_PROFILES)
+
+    def test_a_render_names_each_outdated_file_once_and_reads_no_model_file(self):
+        workdir = self.workdir()
+        weights = self.weights_catalog["gpt-oss-20b-mxfp4"]
+        pinned = weights.main
+        path = workdir / pinned.destination
+        path.parent.mkdir(parents=True)
+
+        def warnings(size: int, sha256: str = "", *, touched: bool = False) -> str:
+            """What a render says about a file of this size, with a stamp of this checksum."""
+            path.unlink(missing_ok=True)
+            library.stamp_path(path).unlink(missing_ok=True)
+            path.touch()
+            os.truncate(path, size)
+            path.chmod(0)  # Opening it fails.
+            if sha256:
+                library.write_stamp(path, path.stat(), sha256)
+            if touched:
+                os.utime(path, (1, 1))
+            configuration = profiles.load(CONFIG, 10920)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                rendered = profiles.render(
+                    configuration, output_dir=workdir / "build", models_root=workdir, default_profile=""
+                )
+            self.assertEqual([item.profile.name for item in rendered if item.loadable], GPT_OSS_PROFILES)
+            return stderr.getvalue()
+
+        outdated = (
+            f"TokenCrate: {path} is not the pinned version; it is still served. To update, "
+            "move it aside, run: bash bin/tokencrate weights fetch gpt-oss-20b-mxfp4 "
+            f"({pinned.size / 1e9:.1f} GB), then down and up\n"
+        )
+        self.assertEqual(warnings(pinned.size, "0" * 64), outdated)
+        self.assertEqual(warnings(pinned.size, pinned.sha256), "")
+        self.assertEqual(warnings(pinned.size), "")
+        # A stamp left behind by the file that was here before says nothing.
+        self.assertEqual(warnings(pinned.size, "0" * 64, touched=True), "")
+        self.assertEqual(warnings(pinned.size - 1), outdated)
 
     def test_a_profile_loads_its_weights_projector_unless_it_opts_out(self):
         gpt = PROFILE_HEAD.replace('weights = "qwen3.8-27b-ud-q4-k-xl"', 'weights = "gpt-oss-20b-mxfp4"')
@@ -345,23 +369,21 @@ class ProfileTests(unittest.TestCase):
             self.assertEqual(config[name]["mmproj"], f"/models/{QWEN_Q4_PROJECTOR}", name)
         for name in ("text", "gpt", "gpt-text"):
             self.assertNotIn("mmproj", config[name], name)
-        for agent, path in (("pi", "models.json"), ("omp", "models.yml")):
-            entries = {
-                model["id"]: model
-                for model in read_json(output / "agents" / agent / path)["providers"]["tokencrate"]["models"]
-            }
-            for name in cases:
-                expected = ["text", "image"] if name in ("default", "stated") else ["text"]
-                self.assertEqual(entries[name]["input"], expected, f"{agent} {name}")
+        entries = {
+            model["id"]: model
+            for model in read_json(output / "agents" / "pi" / "models.json")["providers"]["tokencrate"]["models"]
+        }
+        for name in cases:
+            expected = ["text", "image"] if name in ("default", "stated") else ["text"]
+            self.assertEqual(entries[name]["input"], expected, name)
         # Only a profile that loads the projector waits for its file.
-        rendered, stdout, _ = self.render(
+        rendered, _, _ = self.render(
             self.config_with_cases(default=PROFILE_HEAD, text=cases["text"]), models=[QWEN_Q4_WEIGHTS]
         )
         states = {item.profile.name: item for item in rendered}
         self.assertEqual(states["default"].missing, [QWEN_Q4_PROJECTOR])
         self.assertTrue(states["text"].loadable)
         self.assertTrue(states["qwen3.8-27b-q4-mtp-3x56k"].loadable)
-        self.assertIn(f"default: skipped (missing {QWEN_Q4_PROJECTOR})", stdout)
         self.profile_error(gpt + "mmproj = true\n", 'mmproj needs weights with a file of role = "mmproj"')
         self.profile_error(PROFILE_HEAD + 'mmproj = "yes"\n', "mmproj must be true or false")
         self.profile_error(PROFILE_HEAD + '[server.extra]\nmmproj = "/models/x.gguf"\n', "cannot set mmproj")
@@ -453,7 +475,7 @@ class ProfileTests(unittest.TestCase):
             ("", False, 3, "qwen3.8-27b-agent.jinja"),
         )
 
-    def test_glm_efforts_map_onto_the_agents_thinking_levels(self):
+    def test_glm_efforts_map_onto_pis_thinking_levels(self):
         # The GLM template takes low, high, and max with no thinking switch;
         # the profiles are gated, so the maps are checked on the entries the
         # renderer would write once the gate opens.
@@ -466,14 +488,6 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(
             pi_entry["thinkingLevelMap"], {"off": None, "minimal": None, "medium": None, "xhigh": None, "max": "max"}
         )
-        omp_entry = agentmodels.omp_model_entry(model)
-        self.assertEqual(
-            omp_entry["thinking"], {"mode": "effort", "efforts": ["low", "medium", "high", "xhigh", "max"]}
-        )
-        self.assertEqual(
-            omp_entry["compat"]["reasoningEffortMap"], {"minimal": "low", "medium": "high", "xhigh": "max"}
-        )
-        self.assertNotIn("reasoningDisableMode", omp_entry["compat"])
 
     def gated_config(self, llama_build: str) -> Path:
         """A copy of the shipped configuration whose gpt-oss weights require a build."""
@@ -490,15 +504,10 @@ class ProfileTests(unittest.TestCase):
         # child server on an unknown architecture.
         wait = "waits for an unreleased llama.cpp build (pinned: b10920)"
         config_dir = self.gated_config("unreleased")
-        rendered, stdout, output = self.render(config_dir)
+        rendered, _, output = self.render(config_dir)
         states = {item.profile.name: item for item in rendered}
         self.assertEqual((states["gpt-oss-20b-2x128k"].loadable, states["gpt-oss-20b-2x128k"].wait), (False, wait))
         self.assertTrue(states["qwen3.8-27b-q4-mtp-2x128k"].loadable)
-        self.assertIn(f"gpt-oss-20b-2x128k: {wait}\n", stdout)
-        self.assertIn(
-            f"Rendered {len(LOADABLE_PROFILES) - len(GPT_OSS_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into",
-            stdout,
-        )
         self.assertNotIn("gpt-oss-20b-2x128k", profiles.rendered_model_ids(output))
         pi_models = read_json(output / "agents" / "pi" / "models.json")
         self.assertNotIn(
@@ -513,15 +522,14 @@ class ProfileTests(unittest.TestCase):
             self.render(config_dir, default_profile="gpt-oss-20b-2x128k")
         self.assertEqual(
             str(caught.exception),
-            f"profile gpt-oss-20b-2x128k {wait}; bash bin/tokencrate profiles list shows the loadable ones",
+            f"profile gpt-oss-20b-2x128k {wait}; bash bin/tokencrate profiles list shows the others",
         )
         # A build number gates until the pin reaches it.
         gpt_oss = models.catalog(self.gated_config("b10921"))["gpt-oss-20b-mxfp4"]
         self.assertEqual(profiles.build_wait(gpt_oss, 10920), "waits for llama.cpp build b10921 (pinned: b10920)")
         self.assertEqual(profiles.build_wait(gpt_oss, 10921), "")
-        rendered, stdout, _ = self.render(self.gated_config("b10920"))
+        rendered, _, _ = self.render(self.gated_config("b10920"))
         self.assertTrue({item.profile.name: item for item in rendered}["gpt-oss-20b-2x128k"].loadable)
-        self.assertIn(f"Rendered {len(LOADABLE_PROFILES)} of {len(SHIPPED_PROFILES)} profile(s) into", stdout)
         self.assertEqual(profiles.build_wait(self.weights_catalog["gpt-oss-20b-mxfp4"], 1), "")
 
     def test_load_rejects_a_missing_chat_template(self):
@@ -561,9 +569,7 @@ class ProfileTests(unittest.TestCase):
         # run tools, proxy MCP servers, or spell a typed key, and not an
         # option the list does not know.
         for key in ("host", "m", "api-key", "ctx-size", "hf-repo", "docker-repo", "rpc", "tools", "agent", "min-p"):
-            self.profile_error(
-                head + f'[server.extra]\n{key} = "x"\n', f"cannot set {key}; the renderer passes through"
-            )
+            self.profile_error(head + f'[server.extra]\n{key} = "x"\n', f"cannot set {key}; it takes only")
         self.profile_error(
             head.replace('flash_attn = "auto"', 'flash_attn = "off"').replace(
                 'cache_type_v = "f16"', 'cache_type_v = "q8_0"'
@@ -593,6 +599,11 @@ class ProfileTests(unittest.TestCase):
         self.profile_error(head + 'spec_type = "ngram-simple"\n', "spec_type must be one of none, draft-mtp")
         self.profile_error(head + "[sampling]\nrepeat_penalty = 1.1\n", "unknown [sampling] key(s): repeat_penalty")
         self.profile_error(head + "[sampling]\ntemperature = true\n", "temperature must be a number")
+        self.profile_error(head + "[sampling]\ntemperature = nan\n", "temperature must be a number")
+        self.profile_error(head + "[sampling]\ntop_k = 20.5\n", "top_k must be an integer")
+        self.profile_error(head + "n_cpu_moe = 99999999999\n", "n_cpu_moe must be between -2147483647 and 2147483647")
+        self.profile_error(head + "[sampling]\ntop_k = -99999999999\n", "top_k must be between")
+        self.profile_error(head + f"[sampling]\ntemperature = 1{'0' * 400}\n", "temperature must be a number")
         self.profile_error(head + "[requires]\nvram_gib = 0\n", "vram_gib must be at least 1")
         self.profile_error(head + "[requires]\nram_gib = 0\n", "ram_gib must be at least 1")
         self.profile_error(head + "n_cpu_moe = -1\n", "n_cpu_moe must be at least 0")

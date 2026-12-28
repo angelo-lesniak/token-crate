@@ -121,22 +121,25 @@ class TranscriptLogTests(unittest.TestCase):
         self.assertEqual(transcriptlog.main_argument({"tasks": [1, 2]}), "2 tasks")
         self.assertEqual(transcriptlog.main_argument({"other": 1}), '{"other": 1}')
 
-    def test_dir_agent_and_since_select_transcripts(self) -> None:
+    def test_dir_and_since_select_transcripts(self) -> None:
         other = write_home(self.agents_dir, Path("/srv/elsewhere"))
-        write_home(self.agents_dir, agent="omp")
+        # A home below the agents directory that is no agent's (a removed
+        # agent's) is never read.
+        write_home(self.agents_dir, agent="retired")
         self.assertIn("elsewhere", shown(transcriptlog.Selection(self.agents_dir)))
         text = shown(transcriptlog.Selection(self.agents_dir, project=PROJECT))
         self.assertNotIn("elsewhere", text)
-        self.assertIn("omp/", text)
-        self.assertNotIn("omp/", shown(transcriptlog.Selection(self.agents_dir, agent="pi", project=PROJECT)))
+        self.assertNotIn("retired/", text)
         old = 1_000_000_000
-        for path in [*self.sessions.rglob("*.jsonl"), *other.rglob("*.jsonl")]:
+        for path in other.rglob("*.jsonl"):
             os.utime(path, (old, old))
         text = shown(transcriptlog.Selection(self.agents_dir, since=old + 1))
-        self.assertIn("== omp/", text)
-        self.assertNotIn("== pi/", text)
-        with self.assertRaisesRegex(TokenCrateError, "no pi transcripts below .* written since .* with an entry"):
-            shown(transcriptlog.Selection(self.agents_dir, agent="pi", since=old + 1))
+        self.assertIn("== pi/", text)
+        self.assertNotIn("elsewhere", text)
+        for path in self.sessions.rglob("*.jsonl"):
+            os.utime(path, (old, old))
+        with self.assertRaisesRegex(TokenCrateError, "no transcripts below .* written since .* with an entry"):
+            shown(transcriptlog.Selection(self.agents_dir, since=old + 1))
 
     def test_a_planted_link_and_an_overlong_line_are_skipped(self) -> None:
         with TemporaryDirectory(prefix="tokencrate-outside-") as outside:
@@ -171,7 +174,7 @@ class TranscriptLogTests(unittest.TestCase):
             steps.pop(0)()
             out.write("--poll--\n")
 
-        transcriptlog.follow(transcriptlog.Selection(self.agents_dir, agent="pi"), out, sleep=sleep, rounds=4)
+        transcriptlog.follow(transcriptlog.Selection(self.agents_dir), out, sleep=sleep, rounds=4)
         polls = out.getvalue().split("--poll--\n")
         self.assertEqual(polls[0], "")
         self.assertEqual(polls[1], "")
@@ -182,7 +185,7 @@ class TranscriptLogTests(unittest.TestCase):
 
     def test_follow_with_since_prints_recent_transcripts_whole_first(self) -> None:
         out = io.StringIO()
-        transcriptlog.follow(transcriptlog.Selection(self.agents_dir, agent="pi", since=0), out, rounds=1)
+        transcriptlog.follow(transcriptlog.Selection(self.agents_dir, since=0), out, rounds=1)
         self.assertIn("user: Build the game", out.getvalue())
         self.assertIn("child c0ffee12", out.getvalue())
 
@@ -207,8 +210,8 @@ class TranscriptsCommandTests(unittest.TestCase):
         self.assertIn("no transcripts below", result.stderr)
         result = self.scratch.run("transcripts", "--since", "yesterday")
         self.assertIn("--since requires a duration such as 30m", result.stderr)
-        result = self.scratch.run("transcripts", "--agent", "claude")
-        self.assertIn("--agent requires pi or omp", result.stderr)
+        result = self.scratch.run("transcripts", "--agent", "pi")
+        self.assertIn("--agent is only valid with smoke", result.stderr)
         result = self.scratch.run("transcripts", "extra")
         self.assertIn("unexpected argument for transcripts: extra", result.stderr)
         result = self.scratch.run("stats", "--follow")
