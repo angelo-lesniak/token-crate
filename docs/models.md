@@ -55,7 +55,7 @@ every setting.
 | `gpt-oss-20b-igpu-32k` | 32K | 1 | 15 GiB | ~8 / ~7 | not measured | testing `LLM_DEVICE=amd` on an integrated GPU; chat and `bench`, not agent work |
 | `qwen3.8-27b-q4-uncensored-mtp-160k` | 160K | 1 | 27 GiB | ~150 / ~160 | ~70 | the 160K profile, [uncensored](#uncensored-profiles) |
 | `qwen3.8-27b-q4-uncensored-mtp-256k` | 256K | 1 | 31 GiB | ~150 / ~160 | not measured | a single agent, uncensored |
-| `glm-5.3-flash-q2-128k` | 128K | 1 | 32 GiB and 96 GiB RAM | ~10 / ~20 | ~20 | the [96 GB RAM tier](#the-96-gb-ram-tier) |
+| `glm-5.3-flash-q2-128k` | 128K | 1 | 32 GiB and 96 GiB RAM | ~20 / ~20 | ~20 | the [96 GB RAM tier](#the-96-gb-ram-tier) |
 | `glm-5.3-flash-q2-uncensored-64k` | 64K | 1 | 30 GiB and 96 GiB RAM | not measured | not measured | uncensored, no memory margin; waits behind the [build gate](#build-gate) |
 | `qwen3.8-flash-next-q4-128k` | 128K | 1 | 29 GiB and 96 GiB RAM | ~40 / ~40 | ~30 | the 96 GB RAM tier |
 | `qwen3.8-flash-next-q4-uncensored-128k` | 128K | 1 | 29 GiB and 96 GiB RAM | ~40 / ~40 | not measured | the 96 GB RAM tier, uncensored |
