@@ -162,7 +162,8 @@ Each also selects `coding`, `refs`, `metrics`, `roles`, `guard` and the
 bash bin/tokencrate ui pi-web --stack web-game --dir ~/src/my-game
 ```
 
-A private stack is `local/stacks/<name>.toml`:
+A private stack is `local/stacks/<name>.toml`, with at least one feature
+and one skill set or skill:
 
 ```toml
 schema = 1

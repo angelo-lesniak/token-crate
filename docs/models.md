@@ -216,9 +216,8 @@ checks it on the running server.
 2. Copy the closest profile under `config/profiles/`, point its `weights =
    "<name>"` at the new weights, and adjust the context size and `[requires]
    vram_gib`. The profile id is the file name without `.toml`. The
-   `[server.extra]` table passes a short list of further llama-server
-   options through as `name = value`; another option joins the list by a
-   code change in `tokencrate/profiles.py`.
+   `[server.extra]` table passes the llama-server options of `EXTRA_KEYS` in
+   [`profiles.py`](../tokencrate/profiles.py) through as `name = value`.
 
 3. Check, fetch, start, and measure:
 

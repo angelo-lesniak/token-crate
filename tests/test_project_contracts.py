@@ -293,6 +293,14 @@ class ProjectContractTests(unittest.TestCase):
             if line.startswith("  bin/tokencrate "):
                 self.assertIn(line.strip(), cli_page, f"docs/cli.md must show the usage line verbatim: {line.strip()}")
 
+    def test_no_image_check_ends_the_ones_after_it(self) -> None:
+        # The check lines of one manifest form one script, so an `exit` at
+        # the end of a line hides the lines below it.
+        for manifest in sorted((PROJECT_ROOT / "config").glob("*/*/*.toml")):
+            for command in tomllib.loads(manifest.read_text(encoding="utf-8")).get("check", []):
+                with self.subTest(manifest=str(manifest.relative_to(PROJECT_ROOT)), check=command[:80]):
+                    self.assertNotRegex(command, r"(^|[;&|\s])exit(\s+\S+)?\s*$")
+
     @unittest.skipUnless(shutil.which("node"), "node is required to run the image checks")
     def test_image_checks_that_drive_a_features_own_code_pass_against_the_tree(self) -> None:
         # An image check that imports a feature's extension, and nothing from

@@ -96,8 +96,8 @@ bin/tokencrate status
 ```
 
 Shows the containers of this `COMPOSE_PROJECT_NAME`; each browser UI with
-its address, project, and access (`cloud` for cloud keys, `filtered` for
-an allowlist, or `report`); the published ports of each session; and the
+its address, its project, and, unless it is offline, its access (`cloud`
+for cloud keys, `filtered` for an allowlist, or `report`); the published ports of each session; and the
 state of each profile the model server can load.
 
 ## logs
@@ -119,8 +119,9 @@ bin/tokencrate smoke --agent pi [--profile id] [--stack name] [--features names]
 
 **Model checks:** without `--agent`, runs the API probes of
 [`probe.py`](../tokencrate/probe.py) for one profile, and writes the
-report to `reports/smoke-<timestamp>.md`. The first chat completion loads
-the profile, which can take minutes for a large model.
+report to `reports/smoke-<timestamp>.md`. `--basic` skips the checks that
+need a capable model. The first chat completion loads the profile, which
+can take minutes for a large model.
 
 **Agent checks:** with `--agent`, starts the container the way
 [`agent`](#agent) does, against a scratch project and home, and checks
@@ -277,7 +278,7 @@ providers](agents.md#cloud-providers)). With both flags, the session
 reaches the hosts of both values and gets the keys of both; `--cloud`
 without a value uses the value of `--egress`.
 
-`--memory project|global` keeps the store of the `memory` feature
+`--memory project|global` needs the `memory` feature and keeps its store
 ([Memory between sessions](agents.md#memory-between-sessions)). With
 `--cloud`, the store's notes go to the cloud model; with `--memory global`
 and a route out, the session can send every project's notes off the
@@ -465,7 +466,7 @@ into `LLM_SKILLS_DIR/<source>/<skill>` and checks its tree digest. It then
 deletes every other skill directory in the source's folder, so a skill you
 put there yourself is lost. A session start fetches the missing skills it
 selects by itself; run `fetch` to move fetched skills to a changed pin.
-`status` exits with status 1 when a fetched file does not match its
+`status` exits with status 1 when a skill is missing or does not match its
 pinned digest.
 
 ```bash

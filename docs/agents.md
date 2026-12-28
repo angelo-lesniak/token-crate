@@ -226,8 +226,8 @@ Skills come from sources:
   `LLM_LOCAL_SKILLS_DIR/<skill>`, form the source `local`. They are
   never fetched or committed, and load only when selected.
 
-A skill set, `config/skill-sets/<set>.toml` or a private one in
-`local/skill-sets/`, names `<source>/<skill>` entries for one use case. The
+A skill set, `config/skill-sets/<set>.toml` or a private one of the same
+format in `local/skill-sets/`, names `<source>/<skill>` entries for one use case. The
 shipped skill sets are `core`, the default, with `orchestrating`; `poc`,
 for a throwaway prototype; and `game-dev`, for game development.
 
@@ -250,8 +250,8 @@ skills remain readable by agent tools.
 
 ## Memory between sessions
 
-`agent pi --memory project` keeps the `memory` feature's store for the
-project, `--memory global` one store for all projects. Without
+With the `memory` feature, `agent pi --memory project` keeps its store for
+the project, `--memory global` one store for all projects. Without
 `--memory`, and in a browser UI, the store lasts until the container
 stops. The store holds Markdown files ([Storage
 layout](configuration.md#storage-layout) says where); delete a file to
