@@ -697,9 +697,25 @@ class WeightsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             destination = self.install(Path(directory), model_file, content)
             with mock.patch("os.replace", side_effect=PermissionError("read-only")):
-                library.write_stamp(destination, model_file.sha256)
+                library.write_stamp(destination, destination.stat(), model_file.sha256)
             # The library is left as it was: no stamp and no temporary file.
             self.assertEqual(list(destination.parent.iterdir()), [destination])
+
+    def test_a_file_replaced_while_it_is_hashed_is_not_taken_for_the_verified_one(self):
+        content = b"small pinned model"
+        _, model_file = self.fixture_weights(content)
+        with tempfile.TemporaryDirectory() as directory:
+            destination = self.install(Path(directory), model_file, content)
+
+            def replaced(path: Path) -> str:
+                path.unlink()
+                path.write_bytes(b"other pinned model")
+                os.utime(path, (1, 1))
+                return model_file.sha256
+
+            with mock.patch.object(library, "sha256_file", replaced):
+                library.file_state(destination, model_file)
+            self.assertEqual(library.file_state(destination, model_file), "wrong checksum")
 
     def test_status_verify_rehashes_a_recorded_file(self):
         content = b"small pinned model"
@@ -708,7 +724,7 @@ class WeightsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             models_root = Path(directory)
             destination = self.install(models_root, model_file, content)
-            library.write_stamp(destination, model_file.sha256)
+            library.write_stamp(destination, destination.stat(), model_file.sha256)
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(models.status([weights], models_root, verify=True), 0)
             self.assertEqual(hashing.call_count, 1)
@@ -716,7 +732,7 @@ class WeightsTests(unittest.TestCase):
 
             # A stamp never makes a wrong file ready once the file is hashed.
             destination.write_bytes(b"other pinned model")
-            library.write_stamp(destination, model_file.sha256)
+            library.write_stamp(destination, destination.stat(), model_file.sha256)
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(models.status([weights], models_root, verify=True), 1)
             self.assertIn("wrong checksum", output.getvalue())
@@ -780,6 +796,13 @@ class WeightsTests(unittest.TestCase):
         self.assertNotIn("mmproj-notes.md", text)
         self.assertNotIn('\nrole = "mmproj"', text)
         self.assertIn('upstream_model = "example/base"', text)
+        # Whatever the card says stays inside its string.
+        payload["cardData"] = {"license": 'other"\nmtp = true', "base_model": "a\\b\n\x7f"}
+        odd = tomllib.loads(models.draft("hf:example/model:model-00001-of-00002.gguf", None))
+        self.assertEqual(odd["upstream_model"], "a\\b\n\x7f")
+        payload["siblings"] = None
+        with self.assertRaisesRegex(TokenCrateError, "is not in example/model"):
+            models.draft("hf:example/model:model-00001-of-00002.gguf", None)
         self.assertIn('name = "TODO: apache-2.0 (example/model)"', text)
         self.assertIn("/blob/" + "d" * 40 + "/README.md", text)
         with tempfile.TemporaryDirectory() as directory:

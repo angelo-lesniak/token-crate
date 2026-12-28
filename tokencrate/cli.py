@@ -430,6 +430,8 @@ def cmd_up(context: Context, options: Options, _names: list[str]) -> None:
     # No proxy with a route out outlives its session.
     stale.sweep(engine)
     if weights_catalog:
+        # So must weights the start needs and nobody named.
+        runtime.render_for_start(settings, loaded, tuple(weights_catalog))
         run_weights(settings, "fetch", weights_catalog)
     runtime.start_stack(settings, engine, loaded, int(options.get("--timeout", 600)))
 

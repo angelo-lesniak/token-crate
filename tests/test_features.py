@@ -537,6 +537,12 @@ class FeatureTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "tool names both a feature and a UI"):
             features.load_feature(self.root, "tool")
 
+    def test_a_linked_entry_is_refused(self) -> None:
+        elsewhere = self.write_entry("elsewhere", "schema = 1\n")
+        elsewhere.with_name("linked").symlink_to(elsewhere)
+        with self.assertRaisesRegex(TokenCrateError, "config/features/linked is a symbolic link"):
+            features.load_feature(self.root, "linked")
+
     def test_manifests_are_validated(self) -> None:
         head = 'schema = 1\ndescription = "x"\ncheck = []\n'
         ui = '[ui]\ncommand = "x"\nport = 8080\nstate = ".x"\n'
@@ -554,6 +560,7 @@ class FeatureTests(unittest.TestCase):
             head + '[[asset]]\nurl = "https://x/y.tgz"\ninto = "/opt/y"\n': "exactly one of sha256",
             head + f'[[asset]]\nurl = "https://x/y.tgz"\nsha256 = "{digest}"\ninto = "opt/y"\n': "absolute path",
             head + zipped + "strip = 1\n": "tar.gz assets only",
+            head + zipped + "strip = true\n": "strip is a non-negative integer",
             head + tgz + 'mode = "0755"\n': "plain files only",
             head + tgz + 'members = ["a"]\n': "members applies to .zip assets only",
             head + zipped + 'members = "a"\n': "members must be a list of strings",
@@ -562,7 +569,7 @@ class FeatureTests(unittest.TestCase):
             head + zipped + 'members = ["-x"]\n': "members entry must be a relative path",
             head + 'pi_packages = ["../escape"]\n': "pi_packages entry must be a relative path",
             head + "pi_lens = 1\n": "pi_lens must be a table",
-            head + "[pi_lens]\nsince = 2026-10-20\n": "may not contain TOML dates or times",
+            head + "[pi_lens]\nsince = 2026-10-20\n": "may not contain TOML dates, times, inf, or nan",
             head + '[env]\npath = "/x"\n': "not a variable name",
             head + '[env]\nX = "a b"\n': "may not contain whitespace",
             # An empty value renders `ENV PATH=${PATH}:`, and that trailing
@@ -595,6 +602,7 @@ class FeatureTests(unittest.TestCase):
             head + "pids_limit = 256\n": "pids_limit must be an integer from 512 to 32768",
             head + "pids_limit = 40000\n": "pids_limit must be an integer from 512 to 32768",
             head + "pids_limit = true\n": "pids_limit must be an integer",
+            head + "[pi_lens]\nx = nan\n": "may not contain TOML dates, times, inf, or nan",
             head + 'pids_limit = "4096"\n': "pids_limit must be an integer",
             # A render node is named by vendor, and only AMD's is offered.
             head + 'render_node = "nvidia"\n': "render_node must be one of: amd",

@@ -91,10 +91,12 @@ def read_stamp(path: Path) -> dict | None:
         return None
 
 
-def write_stamp(path: Path, sha256: str) -> None:
-    """Record the verified file beside it; a library that cannot be written is hashed again next time."""
+def write_stamp(path: Path, path_stat: os.stat_result, sha256: str) -> None:
+    """Record the verified file beside it, as it was before it was hashed: a
+    file that replaced it since then is hashed again. So is one in a library
+    that cannot be written."""
     with contextlib.suppress(OSError):
-        write_atomic(stamp_path(path), json.dumps(stamp_of(path.stat(), sha256)), mode=0o600)
+        write_atomic(stamp_path(path), json.dumps(stamp_of(path_stat, sha256)), mode=0o600)
 
 
 def is_stamped(path: Path, path_stat: os.stat_result, expected: ModelFile) -> bool:
@@ -133,7 +135,7 @@ def file_state(path: Path, expected: ModelFile, *, verify: bool = False) -> str:
     if verify or not is_stamped(path, path_stat, expected):
         if sha256_file(path) != expected.sha256:
             return "wrong checksum"
-        write_stamp(path, expected.sha256)
+        write_stamp(path, path_stat, expected.sha256)
     return "ready"
 
 

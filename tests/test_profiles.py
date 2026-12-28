@@ -272,7 +272,7 @@ class ProfileTests(unittest.TestCase):
         plain = PROFILE_HEAD.replace("qwen3.8-27b-ud-q4-k-xl", "gpt-oss-20b-mxfp4") + (
             'reasoning_effort = "medium"\nreasoning_efforts = ["low", "medium", "high"]\nthinking_toggle = false\n'
         )
-        _, _, output = self.render(self.config_with_cases(think=think, plain=plain))
+        _, _, output = self.render(self.config_with_cases(think=think, plain=plain, switch=PROFILE_HEAD))
         pi_models = read_json(output / "agents" / "pi" / "models.json")
         pi_entries = {model["id"]: model for model in pi_models["providers"]["tokencrate"]["models"]}
         self.assertNotIn("think:low", pi_entries)
@@ -288,6 +288,10 @@ class ProfileTests(unittest.TestCase):
         )
         self.assertEqual(
             think_entry["thinkingLevelMap"], {"minimal": None, "high": None, "xhigh": "xhigh", "max": None}
+        )
+        # A template with the switch alone still gets it.
+        self.assertEqual(
+            pi_entries["switch"]["compat"]["chatTemplateKwargs"], {"enable_thinking": {"$var": "thinking.enabled"}}
         )
         plain_entry = pi_entries["plain"]
         self.assertNotIn("enable_thinking", plain_entry["compat"]["chatTemplateKwargs"])
@@ -327,7 +331,7 @@ class ProfileTests(unittest.TestCase):
             os.truncate(path, size)
             path.chmod(0)  # Opening it fails.
             if sha256:
-                library.write_stamp(path, sha256)
+                library.write_stamp(path, path.stat(), sha256)
             if touched:
                 os.utime(path, (1, 1))
             configuration = profiles.load(CONFIG, 10920)
@@ -595,6 +599,9 @@ class ProfileTests(unittest.TestCase):
         self.profile_error(head + 'spec_type = "ngram-simple"\n', "spec_type must be one of none, draft-mtp")
         self.profile_error(head + "[sampling]\nrepeat_penalty = 1.1\n", "unknown [sampling] key(s): repeat_penalty")
         self.profile_error(head + "[sampling]\ntemperature = true\n", "temperature must be a number")
+        self.profile_error(head + "[sampling]\ntemperature = nan\n", "temperature must be a number")
+        self.profile_error(head + "[sampling]\ntop_k = 20.5\n", "top_k must be an integer")
+        self.profile_error(head + "n_cpu_moe = 99999999999\n", "n_cpu_moe must be at most 2147483647")
         self.profile_error(head + "[requires]\nvram_gib = 0\n", "vram_gib must be at least 1")
         self.profile_error(head + "[requires]\nram_gib = 0\n", "ram_gib must be at least 1")
         self.profile_error(head + "n_cpu_moe = -1\n", "n_cpu_moe must be at least 0")

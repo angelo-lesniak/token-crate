@@ -164,6 +164,26 @@ class SkillManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(TokenCrateError, "must equal the directory name"):
             skills.validate_skill_document(root, "wrong")
 
+    def test_the_frontmatter_is_read_as_the_container_reads_it(self):
+        root = self.workdir / "demo"
+        root.mkdir()
+        cases = {
+            "---\nname: demo\ndescription: x\n---\n": "",
+            "---\r\nname: 'demo' \r\ndescription: x\r\n---\r\n": "",
+            '---\ndescription: x --- y\nname: "demo"\n---\n': "",
+            "--- \nname: demo\ndescription: x\n---\n": "must start with YAML frontmatter",
+            "---\nname:\n  demo\ndescription: x\n---\n": "must equal the directory name",
+            "---\nname: demo\ndescription: x\n": "is not closed",
+        }
+        for document, refusal in cases.items():
+            (root / "SKILL.md").write_bytes(document.encode())
+            with self.subTest(document=document):
+                if refusal:
+                    with self.assertRaisesRegex(TokenCrateError, refusal):
+                        skills.validate_skill_document(root, "demo")
+                else:
+                    skills.validate_skill_document(root, "demo")
+
 
 class ResolveTests(unittest.TestCase):
     def setUp(self):
@@ -382,6 +402,25 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(hidden.is_dir())
         self.assertTrue(linked.is_symlink())
         self.assertEqual(plain_file.read_text(), "keep")
+
+    def test_a_fetch_leaves_the_repository_git_points_at_alone(self):
+        repository, commit, _ = self.make_repository()
+        own = self.workdir / "own"
+        subprocess.run(["git", "init", "-q", str(own)], check=True, env=skills.git_environment())
+        before = sorted((path, path.read_bytes()) for path in own.rglob("*") if path.is_file())
+        with mock.patch.dict(os.environ, GIT_DIR=str(own / ".git"), GIT_WORK_TREE=str(own)):
+            subtree = skills.checkout_subtree(repository, commit, "skills/demo", self.workdir)
+        self.assertTrue((subtree / "SKILL.md").is_file())
+        self.assertEqual(before, sorted((path, path.read_bytes()) for path in own.rglob("*") if path.is_file()))
+        listed = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=True)
+        self.assertLessEqual(set(listed.stdout.split()), skills.GIT_LOCAL_VARIABLES)
+
+    def test_a_skill_swapped_during_the_look_counts_as_missing(self):
+        destination = self.workdir / "demo"
+        destination.mkdir()
+        (destination / "SKILL.md").write_text("x")
+        with mock.patch.object(skills, "tree_digest", side_effect=FileNotFoundError("SKILL.md")):
+            self.assertEqual(skills.installed_state(destination, skill("demo", "one")), "missing")
 
     def test_every_git_call_disables_repository_programs_and_prompts(self):
         hardening = {

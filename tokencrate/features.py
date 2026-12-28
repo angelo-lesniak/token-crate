@@ -257,7 +257,7 @@ def read_asset(entry: dict, context: str) -> Asset:
     into = absolute_path(entry.get("into"), "asset into", context)
     kind = asset_kind(url)
     strip = entry.get("strip", 0)
-    if not isinstance(strip, int) or strip < 0 or (strip and kind != "tar"):
+    if not isinstance(strip, int) or isinstance(strip, bool) or strip < 0 or (strip and kind != "tar"):
         raise fail(context, f"asset {url}: strip is a non-negative integer and applies to .tar.gz assets only")
     mode = entry.get("mode", "0644")
     if not isinstance(mode, str) or not MODE_RE.fullmatch(mode) or ("mode" in entry and kind != "file"):
@@ -368,9 +368,9 @@ def read_manifest(directory: Path, source: str, kind: str = "feature") -> Featur
     if not isinstance(pi_lens, dict):
         raise fail(context, "pi_lens must be a table")
     try:
-        json.dumps(pi_lens)
-    except TypeError:
-        raise fail(context, "pi_lens is written as JSON and may not contain TOML dates or times") from None
+        json.dumps(pi_lens, allow_nan=False)
+    except (TypeError, ValueError):
+        raise fail(context, "pi_lens is written as JSON and may not contain TOML dates, times, inf, or nan") from None
 
     if kind == "ui" and {"requires", "skills", "brings", "egress"} & set(table):
         raise fail(context, "a UI has no requires, skills, brings, or egress; name them in a feature")
@@ -428,6 +428,9 @@ def entry_directories(root: Path, name: str, kind: str = "feature") -> list[tupl
     for prefix in PREFIXES:
         directory = root / prefix / folder / name
         if (directory / manifest).is_file():
+            # The image build copies the link, not what it names.
+            if directory.is_symlink():
+                raise TokenCrateError(f"{prefix}/{folder}/{name} is a symbolic link; move the directory there")
             found.append((directory, f"{prefix}/{folder}/{name}"))
     return found
 

@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from . import TokenCrateError, devices, images, legacy, profiles, services
+from . import TokenCrateError, devices, images, legacy, models, profiles, services
 from .agenthome import AGENTS
 from .containers import PROJECT_LABEL, SESSION_LABEL
 from .engine import Engine, label, name_of, state_of
@@ -116,6 +116,31 @@ def shares_memory(settings: Settings) -> bool:
     return memory is not None and memory.integrated
 
 
+def judge_files(configuration: profiles.Configuration) -> list[models.ModelFile]:
+    return [item for item in configuration.weights_catalog[JUDGE_WEIGHTS].files if item.role != "mmproj"]
+
+
+def render_for_start(settings: Settings, configuration: profiles.Configuration, fetching: tuple[str, ...] = ()) -> None:
+    """`render`, refused without the weights of the judge service or of the
+    default profile, unless `fetching`, what `up` is about to download,
+    names them."""
+    if settings.judge_server and JUDGE_WEIGHTS not in fetching:
+        if profiles.missing_files(judge_files(configuration), weights_directory(settings)):
+            raise TokenCrateError(
+                f"LLM_JUDGE_SERVER needs the weights {JUDGE_WEIGHTS} "
+                f"(run: bash bin/tokencrate weights fetch {JUDGE_WEIGHTS}, or set LLM_JUDGE_SERVER=false)"
+            )
+    rendered = render(settings, configuration)
+    name = settings.default_profile
+    if name and name not in {item.profile.name for item in rendered if item.loadable}:
+        weights = configuration.find(name).weights
+        if weights not in fetching:
+            raise TokenCrateError(
+                f"the weights of the default profile {name} are not downloaded; run: bash bin/tokencrate up "
+                f"--weights {weights}; or set LLM_DEFAULT_PROFILE to a profile that can load"
+            )
+
+
 def start_stack(settings: Settings, engine: Engine, configuration: profiles.Configuration, timeout: int) -> None:
     """Render profiles against the downloaded model files, build the image
     of each model service unless the engine has it from the same inputs,
@@ -135,23 +160,10 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
         raise TokenCrateError(
             "LLM_JUDGE_SERVER needs LLM_DEFAULT_PROFILE, the profile doctor and up keep room for the judge beside"
         )
+    render_for_start(settings, configuration)
     if settings.judge_server:
-        weights = configuration.weights_catalog[JUDGE_WEIGHTS]
-        files = [model_file for model_file in weights.files if model_file.role != "mmproj"]
-        if profiles.missing_files(files, weights_directory(settings)):
-            raise TokenCrateError(
-                f"LLM_JUDGE_SERVER needs the weights {JUDGE_WEIGHTS} "
-                f"(run: bash bin/tokencrate weights fetch {JUDGE_WEIGHTS}, or set LLM_JUDGE_SERVER=false)"
-            )
-        profiles.warn_outdated([(JUDGE_WEIGHTS, model_file) for model_file in files], weights_directory(settings))
-    rendered = render(settings, configuration)
-    default_profile = settings.default_profile
-    if default_profile and default_profile not in {item.profile.name for item in rendered if item.loadable}:
-        raise TokenCrateError(
-            f"the weights of the default profile {default_profile} are not downloaded; run: bash bin/tokencrate up "
-            f"--weights {configuration.find(default_profile).weights}; or set LLM_DEFAULT_PROFILE to a profile "
-            "that can load"
-        )
+        files = [(JUDGE_WEIGHTS, model_file) for model_file in judge_files(configuration)]
+        profiles.warn_outdated(files, weights_directory(settings))
     if settings.dashboard:
         prepare_metrics_directory(settings)
     device = devices.model_device(settings, "LLM_DEVICE")

@@ -109,7 +109,7 @@ def select_entries(catalog: dict, names: list[str], kind: str) -> list:
         raise TokenCrateError(f"provide one or more {kind} names, or all")
     if "all" in names:
         if len(names) != 1:
-            raise TokenCrateError(f"all cannot be combined with named {kind}s")
+            raise TokenCrateError(f"all cannot be combined with {kind} names")
         return list(catalog.values())
     selected: list = []
     seen: set[str] = set()

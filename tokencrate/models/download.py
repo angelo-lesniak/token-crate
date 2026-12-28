@@ -154,7 +154,8 @@ def fetch(selected: list[Weights], models_root: Path, token: str | None) -> None
         # A complete download that is not the pinned file is discarded. A
         # verified one is moved into place; when that fails, it stays in
         # staging and the next run publishes it without downloading again.
-        if downloaded.stat().st_size != model_file.size:
+        downloaded_stat = downloaded.stat()
+        if downloaded_stat.st_size != model_file.size:
             remove_staging_directory(staging, staging_root)
             raise TokenCrateError(f"downloaded size does not match the manifest: {model_file.destination}")
         if sha256_file(downloaded) != model_file.sha256:
@@ -167,7 +168,7 @@ def fetch(selected: list[Weights], models_root: Path, token: str | None) -> None
                 )
         else:
             os.replace(downloaded, destination)
-            write_stamp(destination, model_file.sha256)
+            write_stamp(destination, downloaded_stat, model_file.sha256)
         remove_staging_directory(staging, staging_root)
         print(f"installed: {model_file.destination}")
     print("The selected weights are ready.")

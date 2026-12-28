@@ -65,14 +65,15 @@ def pi_model_entry(model: dict) -> dict:
         "maxTokens": model["max_tokens"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
-    if model["reasoning"] and model["efforts"]:
+    if model["reasoning"] and (model["efforts"] or model["thinking_toggle"]):
         # pi's chat-template thinking format sends the selected level as
         # chat_template_kwargs.reasoning_effort (omitted when thinking is
         # off) and, for templates with a switch, enable_thinking.
         kwargs: dict = {}
         if model["thinking_toggle"]:
             kwargs["enable_thinking"] = {"$var": "thinking.enabled"}
-        kwargs["reasoning_effort"] = {"$var": "thinking.effort", "omitWhenOff": True}
+        if model["efforts"]:
+            kwargs["reasoning_effort"] = {"$var": "thinking.effort", "omitWhenOff": True}
         # llama-server ends the reasoning after the budget pi sends per level
         # (16,384 tokens at xhigh), which pi caps to leave at least 1,024
         # tokens of the turn for the answer: without it a turn near the end
