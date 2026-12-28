@@ -92,7 +92,7 @@ link_skill() {
   declared=$(awk '
     { sub(/\r$/, "") }
     NR == 1 { if ($0 != "---") exit; next }
-    $0 == "---" { exit }
+    /^---[[:space:]]*$/ { exit }
     /^name:/ {
       sub(/^name:[[:space:]]*/, ""); sub(/[[:space:]]+$/, "")
       gsub(/^["'"'"']|["'"'"']$/, ""); print; exit

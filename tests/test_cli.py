@@ -291,15 +291,28 @@ class CliTests(unittest.TestCase):
             LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k",
             LLM_DEVICE="cpu",
         )
-        # Nor does it download other weights first.
-        self.expect_failure(
-            "are not downloaded; run: bash bin/tokencrate up --weights gpt-oss-20b-mxfp4",
-            "up",
-            "--weights",
-            "nemotron-3.5-decision-8b-q4-k-m",
-            LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k",
-            LLM_DEVICE="cpu",
-        )
+        # Nor does it download other weights first; a download it may start
+        # stops at the dead proxy, or before it for want of space, and leaves
+        # models.ini, which the sessions of a running model server depend on,
+        # as it was.
+        fetching = "Review and accept the model licenses before downloading"
+        cases = {
+            "nemotron-3.5-decision-8b-q4-k-m": "are not downloaded; run: bash bin/tokencrate up --weights gpt-oss",
+            "gpt-oss-20b-mxfp4": fetching,
+        }
+        for weights, expected in cases.items():
+            with self.subTest(weights=weights):
+                result = self.scratch.run(
+                    *("up", "--weights", weights),
+                    LLM_DEFAULT_PROFILE="gpt-oss-20b-2x128k",
+                    LLM_DEVICE="cpu",
+                    HTTPS_PROXY="http://127.0.0.1:9",
+                )
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, output)
+                self.assertEqual(expected == fetching, fetching in output)
+                self.assertFalse((self.scratch.root / "build" / "models.ini").exists())
         # Nothing listens on the scratch port, so the readiness wait times out
         # after the stack start was traced through the fake engine.
         result = self.scratch.run(

@@ -120,8 +120,13 @@ def judge_files(configuration: profiles.Configuration) -> list[models.ModelFile]
     return [item for item in configuration.weights_catalog[JUDGE_WEIGHTS].files if item.role != "mmproj"]
 
 
-def render_for_start(settings: Settings, configuration: profiles.Configuration, fetching: tuple[str, ...] = ()) -> None:
-    """`render`, refused without the weights of the judge service or of the
+def require_weights(
+    settings: Settings,
+    configuration: profiles.Configuration,
+    rendered: list[profiles.RenderedProfile],
+    fetching: tuple[str, ...] = (),
+) -> None:
+    """Refuse a start without the weights of the judge service or of the
     default profile, unless `fetching`, what `up` is about to download,
     names them."""
     if settings.judge_server and JUDGE_WEIGHTS not in fetching:
@@ -130,7 +135,6 @@ def render_for_start(settings: Settings, configuration: profiles.Configuration, 
                 f"LLM_JUDGE_SERVER needs the weights {JUDGE_WEIGHTS} "
                 f"(run: bash bin/tokencrate weights fetch {JUDGE_WEIGHTS}, or set LLM_JUDGE_SERVER=false)"
             )
-    rendered = render(settings, configuration)
     name = settings.default_profile
     if name and name not in {item.profile.name for item in rendered if item.loadable}:
         weights = configuration.find(name).weights
@@ -139,6 +143,22 @@ def render_for_start(settings: Settings, configuration: profiles.Configuration, 
                 f"the weights of the default profile {name} are not downloaded; run: bash bin/tokencrate up "
                 f"--weights {weights}; or set LLM_DEFAULT_PROFILE to a profile that can load"
             )
+
+
+def check_configuration(settings: Settings, configuration: profiles.Configuration, fetching: tuple[str, ...]) -> None:
+    """What `start_stack` refuses about the configuration, judged before the
+    download and before models.ini is written: a running model server takes
+    no new session once that file differs from the one it started with."""
+    require_judge_profile(settings)
+    rendered, _ = profiles.evaluate(configuration, settings.default_profile, weights_directory(settings))
+    require_weights(settings, configuration, rendered, fetching)
+
+
+def require_judge_profile(settings: Settings) -> None:
+    if shares_memory(settings) and not settings.default_profile:
+        raise TokenCrateError(
+            "LLM_JUDGE_SERVER needs LLM_DEFAULT_PROFILE, the profile doctor and up keep room for the judge beside"
+        )
 
 
 def start_stack(settings: Settings, engine: Engine, configuration: profiles.Configuration, timeout: int) -> None:
@@ -156,11 +176,8 @@ def start_stack(settings: Settings, engine: Engine, configuration: profiles.Conf
     # and again under the lock, which is the judgement that counts.
     if not legacy.holds_port(engine, settings.port):
         engine.require_port(publisher.name, settings.port)
-    if shares_memory(settings) and not settings.default_profile:
-        raise TokenCrateError(
-            "LLM_JUDGE_SERVER needs LLM_DEFAULT_PROFILE, the profile doctor and up keep room for the judge beside"
-        )
-    render_for_start(settings, configuration)
+    require_judge_profile(settings)
+    require_weights(settings, configuration, render(settings, configuration))
     if settings.judge_server:
         files = [(JUDGE_WEIGHTS, model_file) for model_file in judge_files(configuration)]
         profiles.warn_outdated(files, weights_directory(settings))

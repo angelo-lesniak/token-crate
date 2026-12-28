@@ -364,11 +364,12 @@ def validate_skill_document(root: Path, expected_name: str) -> None:
         raise TokenCrateError(f"skill {expected_name} has no SKILL.md")
     # Line by line, as link_skill in services/agents/entrypoint.sh reads it.
     lines = [line.removesuffix("\r") for line in skill_file.read_text(encoding="utf-8", errors="replace").split("\n")]
+    closing = next((index for index, line in enumerate(lines) if index and line.rstrip() == "---"), 0)
     if lines[0] != "---":
         raise TokenCrateError(f"skill {expected_name}: SKILL.md must start with YAML frontmatter")
-    if "---" not in lines[1:]:
+    if not closing:
         raise TokenCrateError(f"skill {expected_name}: SKILL.md frontmatter is not closed")
-    frontmatter = lines[1 : lines.index("---", 1)]
+    frontmatter = lines[1:closing]
     declared = next((line.removeprefix("name:").strip() for line in frontmatter if line.startswith("name:")), "")
     if re.sub(r"^['\"]|['\"]$", "", declared) != expected_name:
         raise TokenCrateError(f"skill {expected_name}: SKILL.md frontmatter name must equal the directory name")

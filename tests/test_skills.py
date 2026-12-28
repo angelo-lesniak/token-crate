@@ -171,6 +171,7 @@ class SkillManifestTests(unittest.TestCase):
             "---\nname: demo\ndescription: x\n---\n": "",
             "---\r\nname: 'demo' \r\ndescription: x\r\n---\r\n": "",
             '---\ndescription: x --- y\nname: "demo"\n---\n': "",
+            "---\nname: demo\ndescription: x\n--- \nbody\n": "",
             "--- \nname: demo\ndescription: x\n---\n": "must start with YAML frontmatter",
             "---\nname:\n  demo\ndescription: x\n---\n": "must equal the directory name",
             "---\nname: demo\ndescription: x\n": "is not closed",

@@ -15,7 +15,6 @@ everything else through typed keys.
 from __future__ import annotations
 
 import json
-import math
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -60,6 +59,8 @@ SPEC_TYPES = ("none", "draft-mtp")
 # validated in read_profile.
 # llama-server reads its integers as C ints.
 INT_MAX = 2**31 - 1
+# And its sampling numbers as C floats.
+FLOAT_MAX = 3.4e38
 INT_KEYS = {
     "ctx_size": 1024,
     "n_predict": -1,
@@ -157,8 +158,8 @@ def expect_int(table: dict, key: str, context: str, *, minimum: int | None = Non
         raise TokenCrateError(f"{context}: {key} must be an integer")
     if minimum is not None and value < minimum:
         raise TokenCrateError(f"{context}: {key} must be at least {minimum}")
-    if value > INT_MAX:
-        raise TokenCrateError(f"{context}: {key} must be at most {INT_MAX}")
+    if abs(value) > INT_MAX:
+        raise TokenCrateError(f"{context}: {key} must be between -{INT_MAX} and {INT_MAX}")
     return value
 
 
@@ -166,7 +167,7 @@ def expect_number(table: dict, key: str, context: str) -> float | None:
     if key not in table:
         return None
     value = table[key]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not abs(value) <= FLOAT_MAX:
         raise TokenCrateError(f"{context}: {key} must be a number")
     return value
 
@@ -248,6 +249,8 @@ def read_profile(path: Path, weights_catalog: dict) -> Profile:
             raise TokenCrateError(f"{context}: [server.extra] {key} must be a string, number, or boolean")
     for key in SAMPLING_KEYS:
         expect_number(sampling, key, context)
+    if isinstance(sampling.get("top_k"), float) and sampling["top_k"].is_integer():
+        sampling["top_k"] = int(sampling["top_k"])
     expect_int(sampling, "top_k", context)
     expect_int(requires, "vram_gib", context, minimum=1)
     expect_int(requires, "ram_gib", context, minimum=1)

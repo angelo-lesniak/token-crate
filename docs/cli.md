@@ -53,9 +53,9 @@ bin/tokencrate up [--weights names] [--timeout seconds]
 In order:
 
 1. Runs the checks of [`doctor`](#doctor) for `LLM_DEFAULT_PROFILE`.
-2. Downloads and verifies the weights named with `--weights`. Plain `up`
-   downloads no weights and fails when the default profile's files are
-   missing.
+2. Fails when the weights of the default profile or of the judge service
+   are neither present nor named with `--weights`, then downloads and
+   verifies the named ones. Plain `up` downloads nothing.
 3. Prepares every profile whose files are present and names them; the
    others wait for a download or, behind the [build
    gate](models.md#build-gate), for a newer llama.cpp build.
