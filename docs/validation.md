@@ -9,18 +9,18 @@ relying on the date.
 
 | Procedure | GPU host, rootless Podman | Virtual machine, rootless Podman | Virtual machine, Docker Engine |
 | --- | --- | --- | --- |
-| [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-12-26 in strict mode | does not apply |
-| [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia`; 2026-11-23 its home and client checks alone | 2026-12-26 | 2026-12-26 |
-| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-12-26 (driver 620.73.04, Podman 6.2.1): the scripted part with the `qwen3.8-27b-ud-q4-k-xl`, `qwen3.8-27b-ud-q6-k-xl`, `qwen3.8-27b-ud-q3-k-xl`, and `gpt-oss-20b-mxfp4` weights, the commit check, and `bench --long` and an image request for every Qwen3.8-27B, Flash-Next, and gpt-oss profile for `nvidia` (an image only with a projector); 2026-12-09 and 2026-11-29: beside the judge service on `cpu` and on `nvidia`; 2026-11-09: the built-in chat UI and the sessions across `down` and `up`; 2026-09-20: several clients | does not apply | does not apply |
-| [AMD iGPU (Vulkan)](#amd-device-check) | 2026-11-27 on a Radeon 610M (gfx1036): `gpt-oss-20b-igpu-32k` and the Qwen3.8-27B Q4 weights, MTP drafts and an image request included, and the judge service on `amd` beside a model on `nvidia` | does not apply | does not apply |
+| [Static gate](#static-gate-and-cpu-integration-check) | not run (no Node.js) | 2026-12-28 in strict mode | does not apply |
+| [CPU integration check](#static-gate-and-cpu-integration-check) | 2026-11-09, `LLM_DEVICE=nvidia`; 2026-11-23 its home and client checks alone | 2026-12-28 | 2026-12-26 |
+| [NVIDIA host baseline](#nvidia-host-baseline) | 2026-12-28 (driver 620.73.04, Podman 6.2.1): the scripted part, the commit check, `bench --long` and an image request for every Qwen3.8-27B and gpt-oss profile for `nvidia` (an image only with a projector), and beside the judge service on `cpu`, `nvidia`, and `amd`; 2026-12-26: the same two requests for the Flash-Next profiles; 2026-11-09: the built-in chat UI and the sessions across `down` and `up`; 2026-09-20: several clients | does not apply | does not apply |
+| [AMD iGPU (Vulkan)](#amd-device-check) | 2026-12-28 on a Radeon 610M (gfx1036), with the metrics collector; 2026-11-27: the Qwen3.8-27B Q4 weights, MTP drafts and an image request included | does not apply | does not apply |
 | [ROCm: build and start without a device](#amd-device-check) | 2026-11-27, with `doctor` and `up` refusing `LLM_AMD_BACKEND=rocm` on the Radeon 610M | does not apply (no room for the image) | does not apply |
-| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-26 offline for every feature but `display`, `godot`, and `igpu`, for `judge` with `kev-4b` on `cpu`, and with `--egress npm`; 2026-12-09 with `--publish` and with `--egress report`; 2026-11-29 for `display`, `godot`, the `godot-game` stack, the judge service on `nvidia`, and `guard` with pi-web; 2026-11-27 for `igpu` and the `web-game` and `odin-game` stacks | 2026-12-26 offline, with `--publish`, `--egress npm`, and `--egress report`, and for each selection of `tests/integration.py`; 2026-12-08 for `judge` (a stand-in model) | 2026-12-26 offline, with `--publish`, `--egress npm`, and `--egress report`, and for each selection of `tests/integration.py`; 2026-12-09 for `judge` (a stand-in model) |
+| [Agent check](#nvidia-host-baseline) (`smoke --agent`) | 2026-12-28 offline for every feature and every stack, for `judge` on `cpu`, `nvidia`, and `amd`, for `guard` with pi-web, and with `--publish`, `--egress npm`, and `--egress report` | 2026-12-28 offline and for each selection of `tests/integration.py`; 2026-12-26 with `--publish`, `--egress npm`, and `--egress report`; 2026-12-08 for `judge` (a stand-in model) | 2026-12-26 offline, with `--publish`, `--egress npm`, and `--egress report`, and for each selection of `tests/integration.py`; 2026-12-09 for `judge` (a stand-in model) |
 | Work in pi sessions, by hand | 2026-11-29: `coding,guard,judge`, and orchestrated builds of a Godot game; 2026-11-27: the vision projector, `playwright-cli` in the three engines, a `@playwright/test` spec, an Odin and a Godot game built and their planted bugs fixed, and `display view` | not run | not run |
 | [Cloud check](#cloud-check) | not run | 2026-12-25 (Podman 6.2.0), steps 1 to 3 and 5; step 4 not run (no real key) | 2026-12-25, steps 1 to 3 and 5; step 4 not run (no real key) |
 | [Cloud-only check](#cloud-only-check) | not run | 2026-12-08 | 2026-12-09 |
-| [Filtered egress check](#filtered-egress-check) | 2026-12-09, without `--dns-log` and with `--cloud-dummy` | 2026-12-26 with `--dns-log`, without the `CLOUD` check (no keys file) | 2026-12-26 with `--dns-log`, without the `CLOUD` check (no keys file) |
-| [Egress contract check](#egress-contract-check) | not run | 2026-12-26, also in the `quay.io/podman/stable` image of the `integration (podman)` job | 2026-12-26 |
-| [Engine contract check](#engine-contract-check) | not run | 2026-12-26, Podman 6.2.1, with a stand-in for the judge's weights; also in the `quay.io/podman/stable` image of the `integration (podman)` job | 2026-12-26, Engine 29.10.2, with a stand-in for the judge's weights |
+| [Filtered egress check](#filtered-egress-check) | 2026-12-28, without `--dns-log` and with `--cloud-dummy` | 2026-12-28 without `--dns-log`, 2026-12-26 with it, both without the `CLOUD` check (no keys file) | 2026-12-26 with `--dns-log`, without the `CLOUD` check (no keys file) |
+| [Egress contract check](#egress-contract-check) | 2026-12-28 | 2026-12-28; 2026-12-26 also in the `quay.io/podman/stable` image of the `integration (podman)` job | 2026-12-26 |
+| [Engine contract check](#engine-contract-check) | 2026-12-28 | 2026-12-28, Podman 6.2.1, with a stand-in for the judge's weights; 2026-12-26 also in the `quay.io/podman/stable` image of the `integration (podman)` job | 2026-12-26, Engine 29.10.2, with a stand-in for the judge's weights |
 | [Stats check](#stats-check) | 2026-12-09 on `nvidia`: step 1 without the `logs` check, and step 5; steps 2 to 4 not run | 2026-12-09 on `cpu` | 2026-12-09 on `cpu` |
 
 ### Known gaps
@@ -42,8 +42,6 @@ No run covers:
 - a host or LAN machine that has a public address, asked for through a
   session proxy, which treats it as a public host;
 - a reverse proxy in front of the loopback ports;
-- pi's project trust: that `defaultProjectTrust: ask` keeps a project's
-  `.pi/` resources from loading until the prompt is accepted;
 - a cloud answer through pi's interactive model picker or a pi-web
   session, a paid provider, and the reported cost: every
   recorded cloud answer came from a scripted prompt on a free model;
@@ -53,17 +51,11 @@ No run covers:
   [build gate](models.md#build-gate), and on the pinned llama.cpp build
   the speed of `glm-5.3-flash-q2-128k` with enough system memory
   available;
-- MTP drafting in the turns after an image turn;
 - `web_search` through `search-providers`, the `mcp` feature with a
-  server, `roles` on a live cloud provider, and the loop guard's
-  thresholds and `bash` time limit in real sessions;
+  server, and `roles` on a live cloud provider;
 - the `igpu` feature beside `odin`, on an AMD GPU other than the Radeon
   610M, and with a render node that only its group may open;
-- the metrics collector on `amd`, and that a profile switched away from
-  stays unloaded while the collector samples;
-- the judge's advice on repeated failures, any of its advice in a session
-  longer than one small edit, and a request for a profile that does not
-  fit beside the running judge;
+- the judge's advice in a session longer than one small edit;
 - answer quality, refusals included: what three bits cost the 27B on
   agent work, and plain pi against the `coding` bundle on the same
   tasks.

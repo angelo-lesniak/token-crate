@@ -47,11 +47,11 @@ every setting.
 | `qwen3.8-27b-q4-mtp-4x64k` | 256K total, 64K per slot | 4 | 32 GiB | ~180 / ~160 | not measured | four clients |
 | `qwen3.8-27b-q4-mtp-2x80k` | 160K total, 80K per slot | 2 | 27 GiB | ~180 / ~160 | not measured | two clients, with the same room left |
 | `qwen3.8-27b-q4-mtp-3x56k` | 168K total, 56K per slot | 3 | 27 GiB | ~180 / ~160 | not measured | three clients without vision, with the same room left |
-| `qwen3.8-27b-q4-mtp-f16kv-160k` | 160K | 1 | 32 GiB | ~180 / ~160 | not measured | an unquantized KV cache, for long documents and tool calls |
-| `qwen3.8-27b-q6-mtp-96k` | 96K | 1 | 32 GiB | ~120 / ~110 | not measured | the larger Q6 quantization |
+| `qwen3.8-27b-q4-mtp-f16kv-160k` | 160K | 1 | 32 GiB | ~180 / ~170 | not measured | an unquantized KV cache, for long documents and tool calls |
+| `qwen3.8-27b-q6-mtp-96k` | 96K | 1 | 32 GiB | ~120 / ~120 | not measured | the larger Q6 quantization |
 | `qwen3.8-27b-q3-32k` | 32K | 1 | 16 GiB | ~100 / ~100 | ~80 | smaller cards with the 27B; quality on agent work is not measured |
-| `gpt-oss-20b-2x128k` | 256K total, 128K per slot | 2 | 23 GiB | ~380 / ~340 | ~170 | fast chat and a tool-calling fallback |
-| `gpt-oss-20b-32k` | 32K | 1 | 15 GiB | ~370 / ~350 | ~230 | [smaller cards](#write-a-profile-for-another-card) |
+| `gpt-oss-20b-2x128k` | 256K total, 128K per slot | 2 | 23 GiB | ~380 / ~350 | ~170 | fast chat and a tool-calling fallback |
+| `gpt-oss-20b-32k` | 32K | 1 | 15 GiB | ~380 / ~350 | ~230 | [smaller cards](#write-a-profile-for-another-card) |
 | `gpt-oss-20b-igpu-32k` | 32K | 1 | 15 GiB | ~8 / ~7 | not measured | testing `LLM_DEVICE=amd` on an integrated GPU; chat and `bench`, not agent work |
 | `qwen3.8-27b-q4-uncensored-mtp-160k` | 160K | 1 | 27 GiB | ~150 / ~160 | ~70 | the 160K profile, [uncensored](#uncensored-profiles) |
 | `qwen3.8-27b-q4-uncensored-mtp-256k` | 256K | 1 | 31 GiB | ~150 / ~160 | not measured | a single agent, uncensored |
