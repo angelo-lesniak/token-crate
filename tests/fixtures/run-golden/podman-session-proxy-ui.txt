@@ -5,6 +5,7 @@ run
 --read-only
 --cap-drop ALL
 --security-opt no-new-privileges
+--security-opt label=disable
 --user 1001:1002
 --userns keep-id:uid=1001,gid=1002
 --sdnotify ignore
@@ -15,7 +16,7 @@ run
 --network pasta
 --sysctl net.ipv4.ip_forward=0
 --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
---volume crate-ui-x-proxy:/run/tc/proxy:rw,z
+--volume crate-ui-x-proxy:/run/tc/proxy:rw
 --mount 'type=bind,source=<ROOT>/services/egress,target=/etc/tokencrate/egress,readonly'
 --mount 'type=bind,source=<ROOT>/build/sessions/tokencrate/ui-x,target=/etc/tokencrate/egress-session,readonly'
 --mount type=bind,source=/agents/egress/project-x/agent-x.jsonl,target=/var/log/tokencrate/egress.jsonl

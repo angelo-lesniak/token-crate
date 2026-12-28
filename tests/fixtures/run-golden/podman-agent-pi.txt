@@ -5,6 +5,7 @@ run
 --read-only
 --cap-drop ALL
 --security-opt no-new-privileges
+--security-opt label=disable
 --user 1001:1002
 --userns keep-id:uid=1001,gid=1002
 --sdnotify ignore
@@ -30,7 +31,7 @@ run
 --mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
 --mount 'type=bind,source=<ROOT>/services/agents/hosts,target=/etc/hosts,readonly'
 --mount 'type=bind,source=<ROOT>/services/agents/resolv.conf,target=/etc/resolv.conf,readonly'
---volume crate-model:/run/tc/model:ro,z
+--volume crate-model:/run/tc/model:ro
 --env HOME=/home/agent
 --env XDG_CONFIG_HOME=/home/agent/.config
 --env XDG_CACHE_HOME=/tmp/cache

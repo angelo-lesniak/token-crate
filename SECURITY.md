@@ -39,7 +39,9 @@ supported.
 
 A flaw in the kernel or the container engine is reachable from the
 container, and with the [`igpu`](docs/features.md#igpu) feature, a flaw
-in the GPU driver too.
+in the GPU driver too. SELinux adds no barrier on a host that enforces
+it: TokenCrate turns its separation off for the containers, because it
+would need new labels on your files.
 
 ### What the agent writes runs on the host later
 

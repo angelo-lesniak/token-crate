@@ -31,8 +31,9 @@ One command downloads and starts the model, and one opens pi in a project.
 The profiles for 24 GB and 16 GB have only been measured on a 32 GB card.
 AMD graphics cards and the CPU can serve the model too
 ([Devices](docs/configuration.md#devices)). Hosts with SELinux in enforcing
-mode, the default on Fedora and RHEL, are not supported: `up` refuses to
-start there.
+mode, the default on Fedora and RHEL, are untested, and the containers run
+[without its protection](SECURITY.md#the-container-shares-the-hosts-kernel)
+there.
 
 ## Start here
 

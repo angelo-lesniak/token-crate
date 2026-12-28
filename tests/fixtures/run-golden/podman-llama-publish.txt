@@ -5,6 +5,7 @@ run
 --read-only
 --cap-drop ALL
 --security-opt no-new-privileges
+--security-opt label=disable
 --user 1001:1002
 --userns keep-id:uid=1001,gid=1002
 --sdnotify ignore
@@ -16,7 +17,7 @@ run
 --publish 127.0.0.1:4207:8080
 --sysctl net.ipv4.ip_forward=0
 --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
---volume crate-model:/run/tc/model:ro,z
+--volume crate-model:/run/tc/model:ro
 --mount 'type=bind,source=<ROOT>/services/agents/http-forward.js,target=/etc/tokencrate/http-forward.js,readonly'
 --env HOME=/tmp
 --label 'io.tokencrate.config-sha256=<DIGEST>'

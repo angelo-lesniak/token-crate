@@ -69,8 +69,8 @@ UNVERIFIED_ROCM = (
 # selinuxfs holds 1 in enforcing mode and 0 in permissive mode; the file is
 # absent when SELinux is disabled or not built in.
 SELINUX_ENFORCE = Path("/sys/fs/selinux/enforce")
-SELINUX_UNSUPPORTED = (
-    "SELinux is enforcing, which is not supported yet: TokenCrate's container mounts carry no SELinux labels"
+SELINUX_UNTESTED = (
+    "SELinux is enforcing: no test has run on such a host; TokenCrate turns SELinux separation off for its containers"
 )
 NVIDIA_SMI_QUERY = [
     "nvidia-smi",
@@ -407,10 +407,8 @@ def _check(condition: bool, good: str, bad: str, level: str = "fail") -> Finding
 def _host_findings(facts: HostFacts) -> list[Finding]:
     """A missing Git and an unsupported platform warn: `up` runs the
     checks and stops on a failure, and it needs neither to start the
-    stack. SELinux in enforcing mode fails: the mounts carry no labels, so the containers
-    would likely be denied their files (unverified); permissive or no
-    SELinux prints nothing."""
-    selinux = [Finding("fail", SELINUX_UNSUPPORTED)] if facts.selinux_enforcing else []
+    stack."""
+    selinux = [Finding("warn", SELINUX_UNTESTED)] if facts.selinux_enforcing else []
     return [
         _check(facts.git_present, "git is available", "git is required by skills fetch", level="warn"),
         _check(

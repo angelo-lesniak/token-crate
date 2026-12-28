@@ -5,6 +5,7 @@ run
 --read-only
 --cap-drop ALL
 --security-opt no-new-privileges
+--security-opt label=disable
 --user 1001:1002
 --security-opt 'seccomp=<ROOT>/services/agents/seccomp.json'
 --pull never
@@ -29,7 +30,7 @@ run
 --mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
 --mount 'type=bind,source=<ROOT>/services/agents/hosts,target=/etc/hosts,readonly'
 --mount 'type=bind,source=<ROOT>/services/agents/resolv.conf,target=/etc/resolv.conf,readonly'
---volume crate-model:/run/tc/model:ro,z
+--volume crate-model:/run/tc/model:ro
 --env http_proxy=
 --env HTTP_PROXY=
 --env https_proxy=

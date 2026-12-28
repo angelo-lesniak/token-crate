@@ -139,10 +139,7 @@ def _labels(labels: tuple[tuple[str, str], ...]) -> list[str]:
 
 def _mount(mount: Mount) -> list[str]:
     if mount.volume:
-        # `z`: with SELinux on, Podman's containers may open a socket on a
-        # tmpfs volume only with the shared label. --mount has no such
-        # option on Docker.
-        return ["--volume", f"{mount.source}:{mount.target}:{'ro' if mount.read_only else 'rw'},z"]
+        return ["--volume", f"{mount.source}:{mount.target}:{'ro' if mount.read_only else 'rw'}"]
     # --mount refuses a missing source, where Docker's --volume creates a
     # directory owned by root. Its value is one CSV record on both engines,
     # so a path may hold a comma or a colon.
@@ -164,7 +161,9 @@ def _description(host: Host, container: Container) -> list[str]:
     """Everything after `run` that is the container's, not one start's."""
     user = f"{host.uid}:{host.gid}"
     arguments = ["--name", container.name, "--init", "--read-only", "--cap-drop", "ALL"]
-    arguments += ["--security-opt", "no-new-privileges", "--user", user]
+    # SELinux would keep the container from the user's files unless they are
+    # relabelled. Without SELinux the second option changes nothing.
+    arguments += ["--security-opt", "no-new-privileges", "--security-opt", "label=disable", "--user", user]
     if host.engine == "podman":
         # The host user keeps its IDs inside, so files in bind mounts keep
         # their owner. Without the other two, Podman passes on the caller's

@@ -60,6 +60,7 @@ def full_arguments(host: Host, identity: list[str], network: str, owner: str, un
         *("--label", f"io.tokencrate.spec={spec_digest(host, FULL, 'sha256:1')}"),
         *("--name", "tokencrate-publish-x"),
         *("--init", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"),
+        *("--security-opt", "label=disable"),
         *("--user", "1001:1002", *identity),
         *("--security-opt", "seccomp=/src/seccomp.json"),
         *("--pull", "missing", "--restart", "unless-stopped"),
@@ -71,7 +72,7 @@ def full_arguments(host: Host, identity: list[str], network: str, owner: str, un
         *("--tmpfs", f"/home/agent:rw,exec,nosuid,nodev,mode=0750,{owner},size=256m"),
         *("--mount", "type=bind,source=/src/a.js,target=/etc/a.js,readonly"),
         *("--mount", 'type=bind,"source=/src/a, b:c",target=/project'),
-        *("--volume", "crate-x-in:/run/tc/in:ro,z", "--volume", "crate-x-proxy:/run/tc/proxy:rw,z"),
+        *("--volume", "crate-x-in:/run/tc/in:ro", "--volume", "crate-x-proxy:/run/tc/proxy:rw"),
         *(argument for name in unset for argument in ("--env", f"{name}=")),
         *("--env", "HOME=/tmp", "--env", "EMPTY="),
         *("--label", "io.tokencrate.session=x"),
@@ -121,7 +122,8 @@ class RunArgumentsTests(unittest.TestCase):
                     self.assertIn("no-new-privileges", values(arguments, "--security-opt"))
                     self.assertEqual(len(values(arguments, "--pids-limit")), 1)
                     for option in values(arguments, "--security-opt"):
-                        self.assertTrue(option == "no-new-privileges" or option.startswith("seccomp=/"), option)
+                        fixed = ("no-new-privileges", "label=disable")
+                        self.assertTrue(option in fixed or option.startswith("seccomp=/"), option)
 
     def test_docker_adds_no_proxy_of_the_users(self) -> None:
         # A value the container sets itself stays, once.

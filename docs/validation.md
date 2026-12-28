@@ -28,6 +28,7 @@ relying on the date.
 No run covers:
 
 - Docker Engine with a GPU;
+- a host with SELinux in enforcing mode;
 - Windows 11 with WSL2 (`doctor` treats it as Linux on x86-64);
 - `amd` on a GPU other than the Radeon 610M, and ROCm with a GPU: on the
   610M (gfx1036), which the ROCm image is not built for, a model load

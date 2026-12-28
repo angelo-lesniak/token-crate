@@ -5,6 +5,7 @@ run
 --read-only
 --cap-drop ALL
 --security-opt no-new-privileges
+--security-opt label=disable
 --user 1001:1002
 --userns keep-id:uid=1001,gid=1002
 --sdnotify ignore
@@ -18,7 +19,7 @@ run
 --sysctl net.ipv4.ip_forward=0
 --sysctl net.ipv4.ip_unprivileged_port_start=0
 --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=16m
---volume crate-agent-x-in:/run/tc/in:ro,z
+--volume crate-agent-x-in:/run/tc/in:ro
 --mount 'type=bind,source=<ROOT>/services/agents/shim.js,target=/etc/tokencrate/shim.js,readonly'
 --env HOME=/tmp
 --label io.tokencrate.session=agent-x

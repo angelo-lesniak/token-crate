@@ -536,16 +536,17 @@ class EvaluateTests(unittest.TestCase):
             ],
         )
 
-    def test_selinux_enforcing_fails_as_not_supported_yet(self) -> None:
+    def test_selinux_enforcing_warns_as_untested(self) -> None:
         lines = evaluate(healthy_facts(selinux_enforcing=True))
+        self.assertEqual(failures(lines), [])
         self.assertEqual(
-            failures(lines),
+            warnings(lines),
             [
-                "[fail] SELinux is enforcing, which is not supported yet: TokenCrate's container mounts carry no "
-                "SELinux labels"
+                "[warn] SELinux is enforcing: no test has run on such a host; TokenCrate turns SELinux separation "
+                "off for its containers"
             ],
         )
-        self.assertEqual(lines.index(failures(lines)[0]), lines.index("[ok] Linux on x86-64") + 1)
+        self.assertEqual(lines.index(warnings(lines)[0]), lines.index("[ok] Linux on x86-64") + 1)
         self.assertFalse([line for line in evaluate(healthy_facts()) if "SELinux" in line])
 
     def test_podman_older_than_6_warns(self) -> None:

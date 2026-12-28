@@ -316,10 +316,10 @@ against its reason.
   Debian 13 and Ubuntu 24.04 ship, and a host port that another session
   reuses reaches that session's proxy. Reconsider if Docker gains the same
   network mode.
-- **SELinux hosts are refused, and only the socket volumes carry a
-  label.** Labelling the project, the weights, and the configuration
-  would rewrite the labels of the user's files. Reconsider for a setting
-  by which the user consents to it, tested on an enforcing host.
+- **Every container runs with `label=disable`.** SELinux separation would
+  need new labels on the project, the weights, and the configuration,
+  which other programs on the host may then be refused. Reconsider for a
+  setting by which the user consents to it, tested on an enforcing host.
 - **Filesystem hardening covers the user's own storage.** The symlink
   refusals also cover the model library, which only the host writes;
   they cost code size, not behavior. Reconsider if a check refuses a

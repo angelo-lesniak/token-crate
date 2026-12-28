@@ -5,6 +5,7 @@ run
 --read-only
 --cap-drop ALL
 --security-opt no-new-privileges
+--security-opt label=disable
 --user 1001:1002
 --userns keep-id:uid=1001,gid=1002
 --sdnotify ignore
@@ -16,7 +17,7 @@ run
 --network none
 --device /dev/dri/renderD128
 --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777,size=2g
---volume crate-judge:/run/tc/judge:rw,z
+--volume crate-judge:/run/tc/judge:rw
 --mount 'type=bind,source=<ROOT>/data/weights,target=/models,readonly'
 --mount 'type=bind,source=<ROOT>/services/agents/hosts,target=/etc/hosts,readonly'
 --mount 'type=bind,source=<ROOT>/services/agents/resolv.conf,target=/etc/resolv.conf,readonly'
