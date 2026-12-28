@@ -26,6 +26,7 @@ run
 --env LLAMA_ARG_CORS_ORIGINS=localhost
 --env HOME=/tmp
 --env LLAMA_CACHE=/tmp/llama-cache
+--env GGML_VK_DISABLE_FUSION=1
 --label io.tokencrate.project=crate
 --label io.tokencrate.role=judge
 --entrypoint /bin/sh
